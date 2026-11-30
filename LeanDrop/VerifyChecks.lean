@@ -82,6 +82,10 @@ theorem loadU8_ok {p o : UInt64} {v : UInt8} {s s' : SvmState} (h : loadU8 p o s
     v = s.readU8 (p + o) ∧ s = s' := by
   unfold loadU8 rawLoadU8 at h; cases h; exact ⟨rfl, rfl⟩
 
+theorem loadU32_ok {p o : UInt64} {v : UInt32} {s s' : SvmState} (h : loadU32 p o s = .ok v s') :
+    v = s.readU32 (p + o) ∧ s = s' := by
+  unfold loadU32 rawLoadU32 at h; cases h; exact ⟨rfl, rfl⟩
+
 theorem loadU64_ok {p o v : UInt64} {s s' : SvmState} (h : loadU64 p o s = .ok v s') :
     v = s.readU64 (p + o) ∧ s = s' := by
   unfold loadU64 rawLoadU64 at h; cases h; exact ⟨rfl, rfl⟩
@@ -247,6 +251,37 @@ theorem claimAccounts_ok (a0 : AccountView) (progId : Ptr) (s s' : SvmState) (c 
 
 /-! ## The checks of an opening -/
 
+/-- `collection` is a Core collection with no plugins: its account is the 49 bytes every collection
+has and its two strings, the name and the URI, and nothing after them, which is where Core keeps a
+collection's plugins. -/
+structure Plain (s : SvmState) (collection : AccountView) : Prop where
+  /-- it has the 49 bytes -/
+  room : (49 : UInt64) ≤ s.readU64 (collection + ABI.accDataLenOffset)
+  /-- its name ends inside it -/
+  name : (s.readU32 (AccountView.dataPtr collection + 33)).toUInt64 ≤
+    s.readU64 (collection + ABI.accDataLenOffset) - 49
+  /-- and it ends with its URI and its two counts -/
+  ends : s.readU64 (collection + ABI.accDataLenOffset) =
+    49 + (s.readU32 (AccountView.dataPtr collection + 33)).toUInt64 +
+      (s.readU32 (AccountView.dataPtr collection +
+        (37 + (s.readU32 (AccountView.dataPtr collection + 33)).toUInt64))).toUInt64
+
+theorem checkPlain_ok {collection : AccountView} {s s' : SvmState} {u : Unit}
+    (h : checkPlain collection s = .ok u s') : s = s' ∧ Plain s collection := by
+  unfold checkPlain at h
+  obtain ⟨len, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := dataLen_ok h1
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h
+  obtain ⟨hroom, rfl⟩ := require_ok' h1
+  obtain ⟨n, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU32_ok h1
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h
+  obtain ⟨hname, rfl⟩ := require_ok' h1
+  obtain ⟨m, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU32_ok h1
+  obtain ⟨hends, rfl⟩ := require_ok' h
+  exact ⟨rfl, ⟨by simpa using hroom, by simpa using hname, by simpa using hends⟩⟩
+
 /-- Everything an opening was checked for. -/
 structure OpenChecked (s : SvmState) (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64)
     (o : OpenArgs) : Prop where
@@ -276,6 +311,8 @@ structure OpenChecked (s : SvmState) (a0 : AccountView) (progId ixPtr : Ptr) (ix
   /-- the collection is an account of Metaplex Core's, and a collection -/
   core_owned : IsCore s (AccountView.ownerPtr o.collection)
   is_collection : s.readU8 (o.collection + (ABI.accDataOffset + 0)) = coreKeyCollection
+  /-- with no plugins: none, then, that would let anyone but its update authority mint into it -/
+  plain : Plain s o.collection
 
 theorem openChecks_ok (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (s s' : SvmState)
     (o : OpenArgs) (h : openChecks a0 progId ixPtr ixLen s = .ok o s') :
@@ -336,6 +373,8 @@ theorem openChecks_ok (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (
   obtain ⟨rfl, rfl⟩ := readDataU8_ok h1
   obtain ⟨_, s1, h1, h⟩ := bind_ok h
   obtain ⟨hkey, rfl⟩ := require_ok' h1
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, hplain⟩ := checkPlain_ok h1
   obtain ⟨rfl, rfl⟩ := pure_ok' h
   simp only [Bool.and_eq_true, decide_eq_true_eq] at hfits
   have hmaxName : (maxName : UInt64).toNat = 32 := rfl
@@ -346,6 +385,6 @@ theorem openChecks_ok (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (
   rw [hmaxUri] at hu
   exact ⟨rfl, ⟨⟨rfl, hdrop⟩, htreasury, hcollection, by simpa [Signed] using hsig,
     by simpa [Writable] using hw, hown ho, by simpa using hlen, by simpa using hm,
-    rfl, rfl, rfl, rfl, hn, hu, by simpa using hixlen, hsome, hsale, hck hcb, by simpa using hkey⟩⟩
+    rfl, rfl, rfl, rfl, hn, hu, by simpa using hixlen, hsome, hsale, hck hcb, by simpa using hkey, hplain⟩⟩
 
 end LeanDrop.VerifyChecks

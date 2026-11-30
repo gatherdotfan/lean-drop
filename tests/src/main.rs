@@ -92,10 +92,47 @@ fn borsh_str(out: &mut Vec<u8>, s: &[u8]) {
 
 /// Core's CreateCollectionV1: a collection whose update authority is `authority`.
 fn create_collection_ix(collection: &Address, authority: &Address, payer: &Address, name: &str) -> Instruction {
+    create_collection_with_ix(collection, authority, payer, name, &[])
+}
+
+/// One of Core's plugins, as CreateCollectionV1 takes it: the plugin, and who its authority is
+/// (`None`: whoever the plugin's kind says, which for the kinds here is the update authority).
+fn plugin(kind: u8, body: &[u8], authority: Option<&Address>) -> Vec<u8> {
+    let mut p = vec![kind];
+    p.extend_from_slice(body);
+    match authority {
+        None => p.push(0),
+        Some(a) => {
+            p.extend_from_slice(&[1, 3]); // Some(Authority::Address)
+            p.extend_from_slice(a.as_ref());
+        }
+    }
+    p
+}
+
+/// Core's UpdateDelegate plugin (kind 4): its body is the list of additional delegates.
+fn update_delegate(additional: &[Address], authority: Option<&Address>) -> Vec<u8> {
+    let mut body = (additional.len() as u32).to_le_bytes().to_vec();
+    for a in additional {
+        body.extend_from_slice(a.as_ref());
+    }
+    plugin(4, &body, authority)
+}
+
+/// Core's CreateCollectionV1, with plugins.
+fn create_collection_with_ix(collection: &Address, authority: &Address, payer: &Address, name: &str, plugins: &[Vec<u8>]) -> Instruction {
     let mut data = vec![1u8];
     borsh_str(&mut data, name.as_bytes());
     borsh_str(&mut data, b"https://example.com/collection.json");
-    data.push(0);
+    if plugins.is_empty() {
+        data.push(0);
+    } else {
+        data.push(1);
+        data.extend_from_slice(&(plugins.len() as u32).to_le_bytes());
+        for p in plugins {
+            data.extend_from_slice(p);
+        }
+    }
     Instruction {
         program_id: CORE,
         accounts: vec![
@@ -590,23 +627,71 @@ fn refusals(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
     let res = claim(&mut c, &never, &buyer);
     r.refused_with("a claim on a drop that was never opened", res, "UninitializedAccount");
 
-    // a drop opened on a collection it has no authority over
+    // a drop on a collection it has no authority over
     let (mut stolen, key) = prepare(&mut c, 5, 0, "A #", "u/");
     stolen.collection = d.collection;
     let res = open(&mut c, &stolen, &key);
-    r.check("a drop can be opened on someone else's collection", res.is_ok(), res.err().unwrap_or_default());
-    let res = claim(&mut c, &stolen, &buyer);
-    r.refused("but Core lets it mint nothing there", res);
-    r.check("and the collection is as it was", collection_counts(&c, &d.collection) == (0, 0), String::new());
+    r.refused_with("a drop on a collection whose update authority is another drop's", res, "InvalidSeeds");
+    let mine = Keypair::new();
+    let payer = c.payer.pubkey();
+    c.send(&[create_collection_ix(&mine.pubkey(), &payer, &payer, "Mine")], &[&mine]).expect("the collection");
+    let (mut kept, key) = prepare(&mut c, 5, 0, "A #", "u/");
+    kept.collection = mine.pubkey();
+    let res = open(&mut c, &kept, &key);
+    r.refused_with("a drop on a collection whose update authority is still its creator", res, "InvalidSeeds");
 
-    // a wrong bump: the drop opens, and can never mint
+    // a wrong bump: the authority it gives is not the collection's
     let (mut wrong, key) = prepare(&mut c, 5, 0, "A #", "u/");
     wrong.bump = wrong.bump.wrapping_sub(1);
     let res = open(&mut c, &wrong, &key);
-    r.check("a drop opened with the wrong bump opens", res.is_ok(), res.err().unwrap_or_default());
-    let res = claim(&mut c, &wrong, &buyer);
-    r.refused("and no claim on it goes through", res);
+    r.refused_with("a drop opened with the wrong bump", res, "InvalidSeeds");
+}
 
+/// Is the collection the drop's alone to mint into? Core lets a collection's update authority mint into
+/// it, and also the authority and delegates of an UpdateDelegate plugin. A drop that opened on such a
+/// collection would have its cap, its price and its numbering gone around, so none does.
+fn around_the_drop(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
+    println!("--- collections someone else could mint into");
+    let mut c = Chain::new(drop_so, core_so);
+    let creator = c.funded(10 * SOL);
+    let who = creator.pubkey();
+    // Core's Royalties plugin (kind 0): 5%, all to the creator, no rule set
+    let royalties = |creator: &Address| {
+        let mut body = 500u16.to_le_bytes().to_vec();
+        body.extend_from_slice(&1u32.to_le_bytes());
+        body.extend_from_slice(creator.as_ref());
+        body.extend_from_slice(&[100, 0]);
+        plugin(0, &body, None)
+    };
+    // what the collection has; whether its update authority is the drop's (or the creator's); its
+    // plugins, given the creator and the drop's authority; the error a drop is refused with
+    type Plugins<'a> = &'a dyn Fn(&Address, &Address) -> Vec<Vec<u8>>;
+    let setups: [(&str, bool, Plugins, &str); 4] = [
+        ("an UpdateDelegate plugin naming the creator as a delegate", true, &|creator, _| vec![update_delegate(&[*creator], None)], "InvalidAccountData"),
+        ("an UpdateDelegate plugin whose authority is the creator", true, &|creator, _| vec![update_delegate(&[], Some(creator))], "InvalidAccountData"),
+        ("the creator as update authority and the drop's authority as UpdateDelegate", false, &|_, auth| vec![update_delegate(&[], Some(auth))], "InvalidAccountData"),
+        ("a Royalties plugin, which lets no one mint", true, &|creator, _| vec![royalties(creator)], "InvalidAccountData"),
+    ];
+    for (what, drop_is_authority, plugins, error) in setups {
+        let key = Keypair::new();
+        let (auth, bump) = Address::find_program_address(&[b"auth", key.pubkey().as_ref()], &c.program);
+        let collection = Keypair::new();
+        let authority = if drop_is_authority { auth } else { who };
+        let ix = create_collection_with_ix(&collection.pubkey(), &authority, &who, "Open Door", &plugins(&who, &auth));
+        c.send(&[ix], &[&creator, &collection]).expect("Core does not make the collection");
+        let d = Drop { key: key.pubkey(), auth, bump, treasury: who, collection: collection.pubkey(), cap: 2, price: 0, name: "Door #".into(), uri: "u/".into() };
+        let res = open(&mut c, &d, &key);
+        r.refused_with(&format!("a drop on a collection with {what}"), res, error);
+    }
+    // and why: on the first of those, Core lets the creator mint with no drop at all
+    let collection = Keypair::new();
+    let auth = Keypair::new().pubkey();
+    let ix = create_collection_with_ix(&collection.pubkey(), &auth, &who, "Open Door", &[update_delegate(&[who], None)]);
+    c.send(&[ix], &[&creator, &collection]).expect("Core does not make the collection");
+    let asset = Keypair::new();
+    let ix = core_create_ix(&asset.pubkey(), &collection.pubkey(), &who, "Not from any drop");
+    let res = c.send(&[ix], &[&creator, &asset]);
+    r.check("which is what Core would allow there: a delegate mints into the collection directly", res.is_ok() && collection_counts(&c, &collection.pubkey()) == (1, 1), res.err().unwrap_or_default());
 }
 
 struct Rng(u64);
@@ -706,6 +791,7 @@ fn main() {
     }
     simple_drop(&mut r, &drop_so, &core_so);
     names(&mut r, &drop_so, &core_so);
+    around_the_drop(&mut r, &drop_so, &core_so);
     refusals(&mut r, &drop_so, &core_so);
     random_run(&mut r, &drop_so, &core_so, 1500);
     println!("\n{} passed, {} failed", r.passed, r.failed);

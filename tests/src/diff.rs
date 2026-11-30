@@ -100,9 +100,11 @@ struct Entry {
 /// How much of each account's data is compared. A drop is 272 bytes; what is sent to Core at most 216.
 const DATA: usize = 280;
 
-/// Keys a transaction cannot have writable, whatever an instruction asks.
+/// Keys a transaction cannot have writable, whatever an instruction asks: the runtime's reserved keys,
+/// of which the system program is the one used here, and the program the transaction calls. Another
+/// program named as an account, such as SPL Token or Metaplex Core, can be writable.
 fn demoted(c: &Chain, key: &Address) -> bool {
-    *key == SYSTEM || *key == TOKEN || *key == c.program
+    *key == SYSTEM || *key == c.program
 }
 
 /// The input Agave hands a program for `ix` (`serialize_parameters_aligned`), from the accounts as
@@ -164,6 +166,7 @@ fn code(err: &str) -> Option<u64> {
         "AccountAlreadyInitialized" => 9,
         "UninitializedAccount" => 10,
         "NotEnoughAccountKeys" => 11,
+        "InvalidSeeds" => 14,
         "IllegalOwner" => 18,
         "ArithmeticOverflow" => 24,
         _ => return None,
@@ -295,7 +298,7 @@ impl World {
             auth,
             bump: if rng.below(10) == 0 { rng.below(256) as u8 } else { bump },
             treasury: self.wallets[rng.below(self.wallets.len() as u64) as usize],
-            collection: if rng.below(6) == 0 { self.pick(rng) } else { self.collections[rng.below(self.collections.len() as u64) as usize] },
+            collection: self.collection_for(rng, &auth),
             cap: caps[rng.below(caps.len() as u64) as usize],
             price: prices[rng.below(prices.len() as u64) as usize],
             name: text(rng, name_len),
@@ -305,6 +308,22 @@ impl World {
         let d = if rng.below(15) == 0 { super::Drop { key: self.drops[0].key, ..d } } else { d };
         self.keys.insert(key.pubkey(), key);
         open_ix(&self.c, &d)
+    }
+
+    /// A collection for a drop about to open whose authority is `auth`: most often a new one that is
+    /// that authority's, as an opening requires; sometimes another drop's, or any account at all.
+    fn collection_for(&mut self, rng: &mut Rng, auth: &Address) -> Address {
+        match rng.below(8) {
+            0 => self.pick(rng),
+            1 => self.collections[rng.below(self.collections.len() as u64) as usize],
+            _ => {
+                let collection = Keypair::new();
+                let payer = self.c.payer.pubkey();
+                let ix = create_collection_ix(&collection.pubkey(), auth, &payer, "Tried");
+                self.c.send(&[ix], &[&collection]).expect("Core does not make the collection");
+                collection.pubkey()
+            }
+        }
     }
 
     /// One thing done to an instruction that it was not written with. Returns what, for the report.

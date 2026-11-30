@@ -38,9 +38,21 @@ Drop account (272 bytes, owned by the program; created by whoever opens the drop
 
 The NFT a claim creates is number `minted + 1`: its name is the name prefix followed by that number,
 its URI the URI prefix, the number and ".json". The asset is a new keypair the buyer signs with; the
-buyer pays its rent and Core's fee. The collection must be a Metaplex Core collection whose update
-authority is the drop's authority, the address `["auth", drop, bump]` of this program: only this
-program can sign for it, so only claims can mint into the collection.
+buyer pays its rent and Core's fee.
+
+## The collection
+
+Core lets a collection's update authority mint into it, and also whoever one of its plugins says: an
+UpdateDelegate plugin's authority and delegates can mint into a collection as its update authority
+can. So a drop opens only on a Metaplex Core collection
+
+* whose update authority is the drop's authority, the address `["auth", drop, bump]` of this program,
+  which the opening works out as Solana does, by hashing, and compares; and
+* that has no plugins at all: its account ends where a collection with none does.
+
+Only this program can sign for that authority, and it signs for nothing but a claim's mint. Only the
+update authority or an UpdateDelegate can add a plugin, and there is none. So while a collection is as
+a drop found it, only claims mint into it.
 -/
 
 open LeanSVM
@@ -83,6 +95,13 @@ abbrev CORE_W3 : UInt64 := 0x48a75b232dbe7ec9
 /-- Metaplex Core's account discriminator of a collection (`Key::CollectionV1`). -/
 abbrev coreKeyCollection : UInt8 := 5
 
+/-- "ProgramDerivedAddress", which Solana hashes last into a program's address: its first eight
+bytes, the next eight, the next four and the last. -/
+abbrev pdaMarker0 : UInt64 := 0x446d6172676f7250
+abbrev pdaMarker1 : UInt64 := 0x6441646576697265
+abbrev pdaMarker2 : UInt32 := 0x73657264
+abbrev pdaMarker3 : UInt8 := 0x73
+
 /-! ## Checks -/
 
 /-- Is the address at `k` Metaplex Core's? -/
@@ -109,6 +128,48 @@ abbrev coreKeyCollection : UInt8 := 5
 /-- That `acc` is the account the drop recorded at `off`. -/
 @[noinline] def requireRecorded (drop acc : AccountView) (off : UInt64) : SolanaM Unit := do
   SolanaM.require (← pubkeyEq (AccountView.dataPtr drop + off) (AccountView.keyPtr acc)) Err.invalidAccountData
+
+/-- A collection with no plugins. Core's collection is its discriminator, its update authority, its
+name and its URI, each a 32-bit length and that many bytes, and two 32-bit counts: 49 bytes and the
+two strings. Anything after that is plugins. -/
+@[noinline] def checkPlain (collection : AccountView) : SolanaM Unit := do
+  let len ← AccountView.dataLen collection
+  let d := AccountView.dataPtr collection
+  SolanaM.require (len >= 49) Err.invalidAccountData
+  let nameLen := (← loadU32 d 33).toUInt64
+  SolanaM.require (nameLen <= len - 49) Err.invalidAccountData
+  let uriLen := (← loadU32 d (37 + nameLen)).toUInt64
+  SolanaM.require (len == 49 + nameLen + uriLen) Err.invalidAccountData
+
+/-- Is the address at `key` the program at `progId`'s address for the seeds "auth", the address at
+`dropKey` and `bump`? That address is the SHA-256 of the seeds, the program's address and
+"ProgramDerivedAddress", one after the other. (Solana also requires the result not to be a point of
+its curve. Nothing here depends on that: for one that is, the runtime lets no program sign.) -/
+@[noinline] def isDropAuthority (key dropKey progId : Ptr) (bump : UInt8) : SolanaM Bool := do
+  -- "auth" and the bump (8 bytes), the marker (24), the hash (32), and five slices (80)
+  let buf ← stackAlloc 144
+  let marker := buf + 8
+  let hash := buf + 32
+  let slices := buf + 64
+  storeU32 buf 0 tagAuth
+  storeU8 buf 4 bump
+  storeU64 marker 0 pdaMarker0
+  storeU64 marker 8 pdaMarker1
+  storeU32 marker 16 pdaMarker2
+  storeU8 marker 20 pdaMarker3
+  storeU64 slices 0  buf
+  storeU64 slices 8  4
+  storeU64 slices 16 dropKey
+  storeU64 slices 24 32
+  storeU64 slices 32 (buf + 4)
+  storeU64 slices 40 1
+  storeU64 slices 48 progId
+  storeU64 slices 56 32
+  storeU64 slices 64 marker
+  storeU64 slices 72 21
+  let rc ← sha256 slices 5 hash
+  SolanaM.require (rc == 0) rc
+  pubkeyEq hash key
 
 /-! ## The arithmetic of each instruction
 
@@ -249,12 +310,18 @@ structure OpenArgs where
   SolanaM.require (← isCoreKey (AccountView.ownerPtr collection)) Err.illegalOwner
   SolanaM.require ((← AccountView.dataLen collection) >= 33) Err.invalidAccountData
   SolanaM.require ((← AccountView.readDataU8 collection 0) == coreKeyCollection) Err.invalidAccountData
+  -- and has no plugins, so that no one but its update authority can mint into it
+  checkPlain collection
   return ⟨drop, treasury, collection, nameLen, uriLen, cap, price⟩
 
 @[noinline] def openDrop (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) : SolanaM Unit := do
   let o ← openChecks a0 progId ixPtr ixLen
   let d := AccountView.dataPtr o.drop
   let bump ← loadU8 ixPtr 1
+  -- the collection's update authority is the drop's own authority
+  SolanaM.require
+    (← isDropAuthority (AccountView.dataPtr o.collection + 1) (AccountView.keyPtr o.drop) progId bump)
+    Err.invalidSeeds
   pubkeyCopy (d + offTreasury) (AccountView.keyPtr o.treasury)
   pubkeyCopy (d + offCollection) (AccountView.keyPtr o.collection)
   memcpy (d + offName) (ixPtr + 20) o.nameLen

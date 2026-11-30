@@ -144,6 +144,8 @@ theorem openDrop_ok (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (s 
   obtain ⟨rfl, ho⟩ := openChecks_ok _ _ _ _ _ _ _ h1
   obtain ⟨bump, s1, h1, h⟩ := bind_ok h
   obtain ⟨rfl, rfl⟩ := loadU8_ok h1
+  obtain ⟨_, s1, _, h⟩ := bind_ok h  -- is the collection's update authority the drop's?
+  obtain ⟨_, s1, _, h⟩ := bind_ok h  -- it must be
   obtain ⟨_, s1, _, h⟩ := bind_ok h  -- the treasury's address
   obtain ⟨_, s1, _, h⟩ := bind_ok h  -- the collection's
   obtain ⟨_, s1, _, h⟩ := bind_ok h  -- the name prefix
