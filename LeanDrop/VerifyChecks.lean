@@ -3,14 +3,14 @@ import LeanDrop.Verify
 /-!
 # The account checks, verified
 
-Each instruction of `LeanDrop.Program` begins with checks that only read: `claimAccounts` for a claim
-and `openChecks` for an opening. These theorems are about those functions as lean-svm runs them on its
-machine state.
+Each instruction of `LeanDrop.Program` begins with checks that only read: `claimAccounts` for a claim,
+`openChecks` for an opening and `handBackAccounts` for a handing back. These theorems are about those
+functions as lean-svm runs them on its machine state.
 
-`claimAccounts_ok` and `openChecks_ok`: the checks change nothing, and if they pass then every one of
-the conditions listed in `ClaimChecked` and `OpenChecked` held of the accounts the instruction was
-given. An instruction goes on to do anything only after its checks pass, so a claim or an opening that
-goes through had all of them.
+`claimAccounts_ok`, `openChecks_ok` and `handBackAccounts_ok`: the checks change nothing, and if they
+pass then every one of the conditions listed in `ClaimChecked`, `OpenChecked` and `HandBackChecked`
+held of the accounts the instruction was given. An instruction goes on to do anything only after its
+checks pass, so a claim, an opening or a handing back that goes through had all of them.
 
 `checkPlain_ok`: the check an opening makes of the collection it has had Metaplex Core create, when no
 royalties were asked for, changes nothing, and a collection that passes it is `Plain`: it has no
@@ -258,6 +258,66 @@ theorem claimAccounts_ok (a0 : AccountView) (progId : Ptr) (s s' : SvmState) (c 
   exact ⟨rfl, ⟨⟨rfl, hbuyer⟩, hdrop, hauth, htreasury, hcollection, hasset, hsys, hcore,
     by simpa [Signed] using hsig, hopen, hsysk, hck hcb, htr, hcr⟩⟩
 
+/-! ## The checks of a handing back -/
+
+/-- Everything a handing back's accounts were checked for. -/
+structure HandBackChecked (s : SvmState) (a0 : AccountView) (progId : Ptr) (h : HandBackAccounts) :
+    Prop where
+  /-- the six accounts are the instruction's first six, in order, each a full entry: none is named
+  twice -/
+  creator : h.creator = a0 ∧ Full s h.creator
+  drop : Follows s h.creator h.drop ∧ Full s h.drop
+  auth : Follows s h.drop h.auth ∧ Full s h.auth
+  collection : Follows s h.auth h.collection ∧ Full s h.collection
+  sysProg : Follows s h.collection h.sysProg ∧ Full s h.sysProg
+  coreProg : Follows s h.sysProg h.coreProg ∧ Full s h.coreProg
+  /-- the creator signed -/
+  signed : Signed s h.creator
+  /-- the drop is an open drop of this program -/
+  open_drop : OpenDrop s h.drop progId
+  /-- the two programs are the system program and Metaplex Core -/
+  system : IsSystem s (AccountView.keyPtr h.sysProg)
+  core : IsCore s (AccountView.keyPtr h.coreProg)
+  /-- the creator and the collection are the ones the drop recorded when it opened -/
+  creator_recorded : SameKey s (AccountView.dataPtr h.drop + offCreator) (AccountView.keyPtr h.creator)
+  collection_recorded :
+    SameKey s (AccountView.dataPtr h.drop + offCollection) (AccountView.keyPtr h.collection)
+
+theorem handBackAccounts_ok (a0 : AccountView) (progId : Ptr) (s s' : SvmState) (b : HandBackAccounts)
+    (h : handBackAccounts a0 progId s = .ok b s') : s = s' ∧ HandBackChecked s a0 progId b := by
+  unfold handBackAccounts at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h
+  obtain ⟨hcreator, rfl⟩ := requireNonDup_ok h1
+  obtain ⟨drop, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, hdrop⟩ := nextDistinct_ok h1
+  obtain ⟨auth, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, hauth⟩ := nextDistinct_ok h1
+  obtain ⟨collection, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, hcollection⟩ := nextDistinct_ok h1
+  obtain ⟨sysProg, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, hsys⟩ := nextDistinct_ok h1
+  obtain ⟨coreProg, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, hcore⟩ := nextDistinct_ok h1
+  obtain ⟨sg, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := isSigner_ok h1
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h
+  obtain ⟨hsig, rfl⟩ := require_ok' h1
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, hopen⟩ := checkDrop_ok h1
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, hsysk⟩ := checkSystemProg_ok h1
+  obtain ⟨ck, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, hck⟩ := isCoreKey_ok h1
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h
+  obtain ⟨hcb, rfl⟩ := require_ok' h1
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, hcr⟩ := requireRecorded_ok h1
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, hcol⟩ := requireRecorded_ok h1
+  obtain ⟨rfl, rfl⟩ := pure_ok' h
+  exact ⟨rfl, ⟨⟨rfl, hcreator⟩, hdrop, hauth, hcollection, hsys, hcore,
+    by simpa [Signed] using hsig, hopen, hsysk, hck hcb, hcr, hcol⟩⟩
+
 /-! ## A collection with no plugins -/
 
 /-- `collection` is a Core collection with no plugins: its account is the 49 bytes every collection
@@ -299,11 +359,11 @@ not among these: the collection does not exist until the opening has had Core cr
 at after that. Those are `LeanDrop.VerifyCollection`'s.) -/
 structure OpenChecked (s : SvmState) (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64)
     (o : OpenArgs) : Prop where
-  /-- the seven accounts are the instruction's first seven, in order, each a full entry: none is named
-  twice -/
+  /-- the six accounts are the instruction's first six, in order, each a full entry: none is named
+  twice. (The treasury is not one of them: an opening is given its address, and the creator's, in its
+  data.) -/
   drop : o.drop = a0 ∧ Full s o.drop
-  treasury : Follows s o.drop o.treasury ∧ Full s o.treasury
-  collection : Follows s o.treasury o.collection ∧ Full s o.collection
+  collection : Follows s o.drop o.collection ∧ Full s o.collection
   authority : Follows s o.collection o.authority ∧ Full s o.authority
   payer : Follows s o.authority o.payer ∧ Full s o.payer
   sysProg : Follows s o.payer o.sysProg ∧ Full s o.sysProg
@@ -340,7 +400,7 @@ structure OpenChecked (s : SvmState) (a0 : AccountView) (progId ixPtr : Ptr) (ix
   coll_name_fits : o.collNameLen.toNat ≤ 32
   coll_uri_fits : o.collUriLen.toNat ≤ 128
   creators_fit : o.creators.toNat ≤ 5
-  /-- and the data is exactly as long as they say: the 48 bytes before the strings, the two prefixes,
+  /-- and the data is exactly as long as they say: the 112 bytes before the strings, the two prefixes,
   the collection's name and URI, and 33 bytes for each creator -/
   length : ixLen = ixHeader + o.nameLen + o.uriLen + o.collNameLen + o.collUriLen + o.creators * 33
   /-- at least one NFT, and a whole sale that fits in 64 bits (`openStep`) -/
@@ -360,8 +420,6 @@ theorem openChecks_ok (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (
   obtain ⟨_, rfl⟩ := require_ok' h1
   obtain ⟨_, s1, h1, h⟩ := bind_ok h
   obtain ⟨hdrop, rfl⟩ := requireNonDup_ok h1
-  obtain ⟨treasury, s1, h1, h⟩ := bind_ok h
-  obtain ⟨rfl, htreasury⟩ := nextDistinct_ok h1
   obtain ⟨collection, s1, h1, h⟩ := bind_ok h
   obtain ⟨rfl, hcollection⟩ := nextDistinct_ok h1
   obtain ⟨authority, s1, h1, h⟩ := bind_ok h
@@ -445,7 +503,7 @@ theorem openChecks_ok (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (
     UInt64.le_iff_toNat_le.mp hcfits.1.2
   have hcc : ((s.readU8 (ixPtr + ixCreators)).toUInt64).toNat ≤ 5 :=
     UInt64.le_iff_toNat_le.mp hcfits.2
-  exact ⟨rfl, ⟨⟨rfl, hdrop⟩, htreasury, hcollection, hauthority, hpayer, hsys, hcore,
+  exact ⟨rfl, ⟨⟨rfl, hdrop⟩, hcollection, hauthority, hpayer, hsys, hcore,
     by simpa [Signed] using hsig, by simpa [Writable] using hw, hown ho, by simpa using hlen,
     by simpa using hm, by simpa [Signed] using hpsig, hsysk, hck hcb,
     rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, hn, hu, hcn, hcu, hcc, by simpa using hixlen,

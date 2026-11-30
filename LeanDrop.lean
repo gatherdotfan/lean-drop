@@ -8,3 +8,4 @@ import LeanDrop.VerifyWindow
 import LeanDrop.VerifyWrites
 import LeanDrop.VerifyCollection
 import LeanDrop.VerifyFrame
+import LeanDrop.VerifyHandBack

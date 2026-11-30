@@ -42,7 +42,7 @@ def over (bytes : ByteArray) (base : UInt64) (mem : UInt64 → UInt8) : UInt64 �
   let off := a - base
   if off < bytes.size.toUInt64 then bytes.get! off.toNat else mem a
 
-/-- lean-svm's model of the system program, and for Metaplex Core, of which there is no model, two
+/-- lean-svm's model of the system program, and for Metaplex Core, of which there is no model, three
 stand-ins.
 
 For CreateV1, a recorder: the instruction's data is written to the first account's data (the new
@@ -51,7 +51,11 @@ asset's), and that account's length set to match, to be compared with the NFT th
 For CreateCollectionV1, which the program looks at the result of, the least that a collection with no
 plugins is: the first account becomes Core's, and its data the discriminator 5, the second account's
 address as update authority, the name and the URI as the instruction gives them, and two counts of
-zero. It answers 1, as lean-svm's own models do, if it was not given the collection writable. -/
+zero. It answers 1, as lean-svm's own models do, if it was not given the collection writable.
+
+For UpdateCollectionV1, which the program also looks at the result of: the address the instruction
+names fourth, as the new update authority, is written over the collection's update authority. Whether
+the one who signed was the collection's authority, which Core checks, it does not ask. -/
 def handler (mem : UInt64 → UInt8) (inv : CpiInvocation) : UInt64 × (UInt64 → UInt8) :=
   if isCore mem inv.progKeyPtr then
     if mem inv.dataPtr == 1 then
@@ -70,6 +74,12 @@ def handler (mem : UInt64 → UInt8) (inv : CpiInvocation) : UInt64 × (UInt64 �
           let m3 := memWriteU64 m2 (collection.lamportsPtr + 8) len
           (0, memWriteU64 m3 (collection.infoPtr + 16) len)
       | _ => (1, mem)
+    else if mem inv.dataPtr == 16 then
+      match inv.infos with
+      | collection :: _ =>
+        if !collection.isWritable then (1, mem)
+        else (0, over (snapshot mem (memReadU64 mem (inv.metasPtr + 48)) 32) (collection.dataPtr + 1) mem)
+      | [] => (1, mem)
     else
       match inv.infos with
       | asset :: _ =>

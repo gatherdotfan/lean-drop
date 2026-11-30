@@ -24,6 +24,12 @@ program's, and `LeanDrop.Verify` proves they agree with `Open`):
 * a drop that may open, because it has no stop or starts before it, is open at some time: it is not
   dead on arrival;
 * once the time is at or past a drop's stop, the drop is never open again.
+
+And of a drop that is over, which is when its collection may be handed back to its creator
+(`LeanDrop.Program.handBackStep` is the program's, and `LeanDrop.Verify` proves it agrees with `Over`):
+
+* it mints no more: from then on every claim is refused, for the drop being sold out or for the time
+  being at or past its stop.
 -/
 
 namespace LeanDrop.Math
@@ -278,5 +284,40 @@ theorem never_open_after_stop {start stop now later : Nat} (h0 : stop ≠ 0) (h 
 theorem open_between {start stop now : Nat} (h1 : start ≤ now) (h2 : now < stop) :
     Open start stop now :=
   ⟨Or.inr h1, Or.inr h2⟩
+
+/-! ## A drop that is over -/
+
+/-- A drop that has minted `minted` of `cap` and stops at `stop` (0: never) is over at time `now`: it
+is sold out, or it has a stop and the time is at or past it. That is when its collection may be handed
+back to its creator. -/
+def Over (minted cap stop now : Nat) : Prop := minted = cap ∨ (stop ≠ 0 ∧ stop ≤ now)
+
+instance (minted cap stop now : Nat) : Decidable (Over minted cap stop now) :=
+  inferInstanceAs (Decidable (_ ∨ _))
+
+/-- A drop that is over is still over at any later time, its count being what it was. -/
+theorem over_later {minted cap stop now later : Nat} (h : Over minted cap stop now)
+    (hl : now ≤ later) : Over minted cap stop later :=
+  h.imp id fun ⟨h0, hs⟩ => ⟨h0, Nat.le_trans hs hl⟩
+
+/-- **A drop that is over mints no more.** At that time and at any later one a claim on it does not go
+through: either the drop is sold out, and the claim is refused; or the time is at or past its stop, and
+the drop is not open, whatever its start. -/
+theorem over_mints_no_more {d : Drop} {start stop now later : Nat}
+    (h : Over d.minted d.cap stop now) (hl : now ≤ later) :
+    claim d = none ∨ ¬ Open start stop later := by
+  rcases h with hm | ⟨h0, hs⟩
+  · exact Or.inl ((claim_refused_iff d).mpr (by omega))
+  · exact Or.inr (never_open_after_stop h0 hs hl)
+
+/-- However many claims are made on a drop that is sold out, none mints and the drop is as it was: the
+count that made it over does not change. -/
+theorem claims_sold_out (k : Nat) (d : Drop) (h : d.cap ≤ d.minted) : claims d k = ([], d) := by
+  induction k with
+  | zero => rfl
+  | succ k ih =>
+    unfold claims
+    rw [(claim_refused_iff d).mpr h]
+    exact ih
 
 end LeanDrop.Math

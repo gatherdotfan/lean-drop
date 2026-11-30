@@ -253,6 +253,8 @@ struct Drop {
     auth: Address,
     bump: u8,
     treasury: Address,
+    /// who may take the collection once the drop is over (zeros: no one)
+    creator: Address,
     /// the collection the opening makes: the program's address for the seeds "coll" and the drop
     collection: Address,
     coll_bump: u8,
@@ -293,6 +295,8 @@ fn open_data(d: &Drop) -> Vec<u8> {
     data.extend_from_slice(&[d.coll_bump, d.coll_name.len() as u8, d.coll_uri.len() as u8, d.creators.len() as u8]);
     data.extend_from_slice(&d.royalty.to_le_bytes());
     data.extend_from_slice(&[0, 0]);
+    data.extend_from_slice(d.treasury.as_ref());
+    data.extend_from_slice(d.creator.as_ref());
     data.extend_from_slice(d.name.as_bytes());
     data.extend_from_slice(d.uri.as_bytes());
     data.extend_from_slice(d.coll_name.as_bytes());
@@ -309,7 +313,6 @@ fn open_ix(c: &Chain, d: &Drop) -> Instruction {
         program_id: c.program,
         accounts: vec![
             AccountMeta::new(d.key, true),
-            AccountMeta::new_readonly(d.treasury, false),
             AccountMeta::new(d.collection, false),
             AccountMeta::new_readonly(d.auth, false),
             AccountMeta::new(d.payer, true),
@@ -337,9 +340,25 @@ fn claim_ix(c: &Chain, d: &Drop, buyer: &Address, asset: &Address) -> Instructio
     }
 }
 
+/// HandBack: the creator takes the collection of a drop that is over.
+fn hand_back_ix(c: &Chain, d: &Drop, creator: &Address) -> Instruction {
+    Instruction {
+        program_id: c.program,
+        accounts: vec![
+            AccountMeta::new(*creator, true),
+            AccountMeta::new(d.key, false),
+            AccountMeta::new_readonly(d.auth, false),
+            AccountMeta::new(d.collection, false),
+            AccountMeta::new_readonly(SYSTEM, false),
+            AccountMeta::new_readonly(CORE, false),
+        ],
+        data: vec![2],
+    }
+}
+
 /// A drop ready to open: a new address for it, and the two addresses of the program's that go with
 /// it, its authority and its collection, which the opening will make. The treasury is a wallet that
-/// already exists, and the chain's payer pays for the collection.
+/// already exists, and the chain's payer pays for the collection and is the drop's creator.
 fn prepare(c: &mut Chain, cap: u64, price: u64, name: &str, uri: &str) -> (Drop, Keypair) {
     let key = Keypair::new();
     let (auth, bump) = Address::find_program_address(&[b"auth", key.pubkey().as_ref()], &c.program);
@@ -350,6 +369,7 @@ fn prepare(c: &mut Chain, cap: u64, price: u64, name: &str, uri: &str) -> (Drop,
         auth,
         bump,
         treasury,
+        creator: c.payer.pubkey(),
         collection,
         coll_bump,
         coll_name: "Lean Apes".into(),
@@ -677,13 +697,13 @@ fn refusals(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
     r.refused_with("an opening without the drop account's signature", res, "MissingRequiredSignature");
     let wallet = c.funded(SOL).pubkey();
     let mut ix = open_ix(&c, &d);
-    ix.accounts[2] = AccountMeta::new_readonly(wallet, false);
+    ix.accounts[1] = AccountMeta::new_readonly(wallet, false);
     let res = c.send(&[ix], &[&key]);
     r.refused("an opening whose collection is some other address (a wallet)", res);
     let mut ix = open_ix(&c, &d);
-    ix.accounts[1] = AccountMeta::new_readonly(d.collection, false);
+    ix.accounts.insert(1, AccountMeta::new_readonly(d.treasury, false));
     let res = c.send(&[ix], &[&key]);
-    r.refused("the collection named as the treasury too", res);
+    r.refused_with("an opening that names its treasury as an account, as openings once did", res, "NotEnoughAccountKeys");
     let mut ix = open_ix(&c, &d);
     ix.accounts.push(AccountMeta::new_readonly(SYSTEM, false));
     let res = c.send(&[ix], &[&key]);
@@ -755,8 +775,10 @@ fn refusals(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
     r.refused_with("a claim with the drop not writable", res, "InvalidAccountData");
     let res = attempt(&mut c, &|ix, _| ix.accounts.pop().map(|_| ()).unwrap());
     r.refused_with("a claim with an account missing", res, "NotEnoughAccountKeys");
-    let res = attempt(&mut c, &|ix, _| ix.data = vec![2]);
+    let res = attempt(&mut c, &|ix, _| ix.data = vec![3]);
     r.refused_with("an instruction the program does not have", res, "InvalidInstructionData");
+    let res = attempt(&mut c, &|ix, _| ix.data = vec![2]);
+    r.refused_with("a claim's accounts sent as a handing back", res, "NotEnoughAccountKeys");
     let res = attempt(&mut c, &|ix, _| ix.data = vec![]);
     r.refused_with("an instruction with no data", res, "InvalidInstructionData");
     r.check("none of which minted, collected or paid anything", counts(&c, &d) == (0, 0) && collection_counts(&c, &d.collection) == (0, 0) && c.balance(&b) == 10 * SOL, String::new());
@@ -987,6 +1009,159 @@ fn window(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
     r.check("a drop whose time has already passed opens", res.is_ok(), res.err().unwrap_or_default());
     let res = claim(&mut c, &d, &buyer);
     r.refused_with("and mints nothing", res, "Custom(6004)");
+}
+
+/// Core's UpdateCollectionV1 with a new name, as a collection's update authority would send it.
+fn core_rename_collection_ix(collection: &Address, authority: &Address, name: &str) -> Instruction {
+    let mut data = vec![16u8, 1];
+    borsh_str(&mut data, name.as_bytes());
+    data.push(0);
+    Instruction {
+        program_id: CORE,
+        accounts: vec![
+            AccountMeta::new(*collection, false),
+            AccountMeta::new(*authority, true),
+            AccountMeta::new_readonly(*authority, true),
+            AccountMeta::new_readonly(CORE, false),
+            AccountMeta::new_readonly(SYSTEM, false),
+            AccountMeta::new_readonly(CORE, false),
+        ],
+        data,
+    }
+}
+
+/// Handing the collection back to the drop's creator, once the drop is over and not before.
+fn hand_back(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
+    println!("--- handing the collection back");
+    let mut c = Chain::new(drop_so, core_so);
+    let t = 1_800_000_000;
+    c.set_time(t);
+    let buyer = c.funded(10 * SOL);
+    let creator = c.funded(10 * SOL);
+    let who = creator.pubkey();
+    let authority_of = |c: &Chain, d: &Drop| c.data(&d.collection)[1..33].to_vec();
+
+    // a drop of two, with no stop: over when it is sold out
+    let (mut d, key) = prepare(&mut c, 2, SOL / 100, "Back #", "u/");
+    d.creator = who;
+    d.treasury = who;
+    d.royalty = 500;
+    d.creators = vec![(who, 100)];
+    let res = open(&mut c, &d, &key);
+    r.check(
+        "a drop opens whose creator is also its treasury, and records both",
+        res.is_ok() && c.data(&d.key)[288..320] == *who.as_ref() && c.data(&d.key)[48..80] == *who.as_ref(),
+        res.err().unwrap_or_default(),
+    );
+    let res = c.send(&[hand_back_ix(&c, &d, &who)], &[&creator]);
+    r.refused_with("handing back a drop that has minted none of its two", res, "Custom(6005)");
+    claim(&mut c, &d, &buyer).expect("a claim");
+    let res = c.send(&[hand_back_ix(&c, &d, &who)], &[&creator]);
+    r.refused_with("and one that has minted one of its two", res, "Custom(6005)");
+    let res = c.send(&[core_rename_collection_ix(&d.collection, &who, "Mine")], &[&creator]);
+    r.refused("the creator renaming the collection before it is theirs", res);
+    let (asset, _) = claim(&mut c, &d, &buyer).expect("a claim");
+    let stranger = c.funded(SOL);
+    let res = c.send(&[hand_back_ix(&c, &d, &stranger.pubkey())], &[&stranger]);
+    r.refused_with("someone else taking the collection of a sold out drop", res, "InvalidAccountData");
+    let mut ix = hand_back_ix(&c, &d, &who);
+    ix.accounts[0] = AccountMeta::new(who, false);
+    let res = c.send(&[ix], &[]);
+    r.refused_with("the creator's address without their signature", res, "MissingRequiredSignature");
+    let other = opened(&mut c, 1, 0, "Other #", "u/");
+    let mut ix = hand_back_ix(&c, &d, &who);
+    ix.accounts[3] = AccountMeta::new(other.collection, false);
+    let res = c.send(&[ix], &[&creator]);
+    r.refused_with("the creator asking for another drop's collection", res, "InvalidAccountData");
+    let mut ix = hand_back_ix(&c, &d, &who);
+    ix.accounts[2] = AccountMeta::new_readonly(other.auth, false);
+    let res = c.send(&[ix], &[&creator]);
+    r.refused("with another drop's authority", res);
+    let mut ix = hand_back_ix(&c, &d, &who);
+    ix.accounts[5] = AccountMeta::new_readonly(TOKEN, false);
+    let res = c.send(&[ix], &[&creator]);
+    r.refused_with("with another program in Core's place", res, "IncorrectProgramId");
+    let mut ix = hand_back_ix(&c, &d, &who);
+    ix.accounts.push(AccountMeta::new_readonly(TOKEN, false));
+    let res = c.send(&[ix], &[&creator]);
+    r.refused_with("with an account too many", res, "NotEnoughAccountKeys");
+    let before = c.data(&d.key);
+    let royalties = c.data(&d.collection)[33..].to_vec();
+    r.check("until then the collection is the drop's authority's", authority_of(&c, &d) == d.auth.as_ref(), String::new());
+    let res = c.send(&[hand_back_ix(&c, &d, &who)], &[&creator]);
+    r.check(
+        "the creator takes the collection of a sold out drop",
+        res.is_ok() && authority_of(&c, &d) == who.as_ref(),
+        res.map(|cu| format!("{cu} CU")).unwrap_or_else(|e| e),
+    );
+    r.check("the drop's account is as it was", c.data(&d.key) == before, String::new());
+    r.check("and so is the rest of the collection: its name, its URI, its counts and its royalties", c.data(&d.collection)[33..] == royalties[..], String::new());
+    let res = c.send(&[core_rename_collection_ix(&d.collection, &who, "Mine")], &[&creator]);
+    r.check("the collection is the creator's to rename", res.is_ok(), res.err().unwrap_or_default());
+    let res = c.send(&[core_rename_ix(&asset, &d.collection, &who, &who, "Renamed")], &[&creator]);
+    r.check(
+        "and so are its NFTs",
+        res.is_ok() && read_asset(&c, &asset).map(|a| a.name) == Some("Renamed".into()),
+        res.err().unwrap_or_default(),
+    );
+    let res = c.send(&[hand_back_ix(&c, &d, &who)], &[&creator]);
+    r.refused("a second handing back, the program's authority being no longer the collection's", res);
+    let res = claim(&mut c, &d, &buyer);
+    r.refused_with("a claim after that", res, "Custom(6001)");
+
+    // a drop with a stop: over at its stop, sold out or not
+    let (mut d, key) = prepare(&mut c, 10, 0, "Timed #", "u/");
+    d.creator = who;
+    d.start = t + 100;
+    d.stop = t + 200;
+    open(&mut c, &d, &key).expect("the drop does not open");
+    let res = c.send(&[hand_back_ix(&c, &d, &who)], &[&creator]);
+    r.refused_with("handing back a drop that has not started", res, "Custom(6005)");
+    c.set_time(t + 150);
+    claim(&mut c, &d, &buyer).expect("a claim");
+    c.set_time(t + 199);
+    let res = c.send(&[hand_back_ix(&c, &d, &who)], &[&creator]);
+    r.refused_with("and a second before its stop", res, "Custom(6005)");
+    c.set_time(t + 200);
+    let res = claim(&mut c, &d, &buyer);
+    r.refused_with("at its stop a claim is refused", res, "Custom(6004)");
+    let res = c.send(&[hand_back_ix(&c, &d, &who)], &[&creator]);
+    r.check(
+        "and the creator takes the collection, one minted of ten",
+        res.is_ok() && authority_of(&c, &d) == who.as_ref() && counts(&c, &d).0 == 1,
+        res.err().unwrap_or_default(),
+    );
+
+    // a drop with a start and no stop is over only when it is sold out
+    c.set_time(t);
+    let (mut d, key) = prepare(&mut c, 2, 0, "Open #", "u/");
+    d.creator = who;
+    d.start = t + 10;
+    open(&mut c, &d, &key).expect("the drop does not open");
+    c.set_time(t + 1_000_000_000);
+    let res = c.send(&[hand_back_ix(&c, &d, &who)], &[&creator]);
+    r.refused_with("a drop with no stop, thirty years on and not sold out", res, "Custom(6005)");
+
+    // no creator: no one
+    c.set_time(t);
+    let (mut d, key) = prepare(&mut c, 1, 0, "Kept #", "u/");
+    d.creator = Address::default();
+    open(&mut c, &d, &key).expect("the drop does not open");
+    claim(&mut c, &d, &buyer).expect("a claim");
+    let res = c.send(&[hand_back_ix(&c, &d, &who)], &[&creator]);
+    r.refused_with("a sold out drop that names no creator: a wallet asking", res, "InvalidAccountData");
+    let mut ix = hand_back_ix(&c, &d, &SYSTEM);
+    ix.accounts[0] = AccountMeta::new_readonly(SYSTEM, false);
+    let res = c.send(&[ix], &[]);
+    r.refused("and the address of 32 zeros, which is the system program's and signs nothing", res);
+    r.check("its collection stays the program's", authority_of(&c, &d) == d.auth.as_ref(), String::new());
+
+    // the chain's payer as creator, as `prepare` has it: one wallet opens, and takes back
+    let d = opened(&mut c, 1, 0, "Solo #", "u/");
+    claim(&mut c, &d, &buyer).expect("a claim");
+    let me = c.payer.pubkey();
+    let res = c.send(&[hand_back_ix(&c, &d, &me)], &[]);
+    r.check("one wallet that pays for the opening and is its creator takes the collection back", res.is_ok() && authority_of(&c, &d) == me.as_ref(), res.err().unwrap_or_default());
 }
 
 /// A limit per wallet.
@@ -1303,6 +1478,7 @@ fn main() {
     names(&mut r, &drop_so, &core_so);
     around_the_drop(&mut r, &drop_so, &core_so);
     window(&mut r, &drop_so, &core_so);
+    hand_back(&mut r, &drop_so, &core_so);
     wallet_limit(&mut r, &drop_so, &core_so);
     after_the_claim(&mut r, &drop_so, &core_so);
     core_counts_in_32_bits(&mut r, &drop_so, &core_so);

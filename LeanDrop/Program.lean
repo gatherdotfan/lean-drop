@@ -32,18 +32,23 @@ Drop account (352 bytes, owned by the program; created by whoever opens the drop
     [112..144] name prefix            [144..272] URI prefix
     [272..280] when claims start, in seconds since 1970 (0: at once)
     [280..288] when they stop (0: never)
-    [288..352] not used
+    [288..320] who may take the collection back once the drop is over (zeros: no one)
+    [320..352] not used
 
     0 OpenDrop   [0, bump, nameLen u8, uriLen u8, cap u64, price u64, perWallet u32, start u64,
                   stop u64, collection bump u8, collection name length u8, collection URI length u8,
                   royalty creators u8, royalty u16 (hundredths of a percent), 2 unused,
+                  treasury (32 bytes), creator (32 bytes),
                   name…, uri…, collection name…, collection URI…, creators (address, percent u8)…]
-                 drop (W,S), treasury, collection (W), authority, payer (W,S),
+                 drop (W,S), collection (W), authority, payer (W,S),
                  system program, Metaplex Core program
     1 Claim      [1]
                  buyer (W,S), drop (W), authority, treasury (W), collection (W), asset (W,S),
                  system program, Metaplex Core program,
                  and, on a drop with a limit per wallet, the buyer's receipt (W)
+    2 HandBack   [2]
+                 creator (W,S), drop (W), authority, collection (W),
+                 system program, Metaplex Core program
 
 The NFT a claim creates is number `minted + 1`: its name is the name prefix followed by that number,
 its URI the URI prefix, the number and ".json". The asset is a new keypair the buyer signs with; the
@@ -74,6 +79,19 @@ sending lamports there beforehand does not stop a drop from opening.
 After the call the opening looks at what Core made, and refuses unless it is Core's, a collection, and
 has the drop's authority as its update authority, which the opening has worked out by hashing as
 Solana does; and, when no royalties were asked for, has no plugins at all.
+
+## Handing the collection back
+
+While a drop can still mint, nobody but the program acts on its collection. Once it is over, whoever
+the opening named as its creator can take the collection: HandBack has Metaplex Core make the creator
+its update authority, the program signing as the authority it was. A drop is over when it is sold out,
+or when it has a stop and that time has come: from then on no claim can go through, so the creator
+taking the collection takes nothing from the drop. An opening that names no creator (zeros) leaves the
+collection with the program for good.
+
+After that the collection is the creator's as any Core collection is its update authority's: they can
+change its name and URI and those of the NFTs in it, and mint into it. The royalties, which have no
+authority, stay as they are.
 
 ## A time to start and a time to stop
 
@@ -117,6 +135,7 @@ abbrev offName       : UInt64 := 112
 abbrev offUri        : UInt64 := 144
 abbrev offStart      : UInt64 := 272
 abbrev offStop       : UInt64 := 280
+abbrev offCreator    : UInt64 := 288
 abbrev dropSize      : UInt64 := 352
 /-- A receipt: how many NFTs of a drop a wallet has claimed. -/
 abbrev receiptSize   : UInt64 := 8
@@ -142,8 +161,11 @@ abbrev ixCollNameLen : UInt64 := 41
 abbrev ixCollUriLen  : UInt64 := 42
 abbrev ixCreators    : UInt64 := 43
 abbrev ixRoyalty     : UInt64 := 44
+/-- The treasury's address, and then the creator's: 32 bytes each. -/
+abbrev ixTreasury    : UInt64 := 48
+abbrev ixCreator     : UInt64 := 80
 /-- The length of an opening's data before its strings. -/
-abbrev ixHeader      : UInt64 := 48
+abbrev ixHeader      : UInt64 := 112
 
 /-- A claim on a drop that has minted its cap: custom error 6001, a number neither the system program
 nor Metaplex Core uses, whose own errors a failed claim can also end with. -/
@@ -152,6 +174,8 @@ abbrev errSoldOut : UInt64 := 6001
 abbrev errNotStarted : UInt64 := 6003
 /-- A claim at or after the drop's stop: custom error 6004. -/
 abbrev errStopped : UInt64 := 6004
+/-- Handing back the collection of a drop that is not over: custom error 6005. -/
+abbrev errNotOver : UInt64 := 6005
 /-- A claim by a wallet that has claimed as many as the drop allows one wallet: custom error 6002. -/
 abbrev errWalletLimit : UInt64 := 6002
 
@@ -272,6 +296,11 @@ Refused before the start, and at or after the stop. -/
 def windowStep (start stop now : UInt64) : SolanaM Unit := do
   SolanaM.require (start == 0 || now >= start) errNotStarted
   SolanaM.require (stop == 0 || now < stop) errStopped
+
+/-- Handing back, at time `now`, the collection of a drop that has minted `minted` of `cap` and stops at
+`stop` (0: never). Refused unless the drop is over: sold out, or at or past a stop it has. -/
+def handBackStep (minted cap stop now : UInt64) : SolanaM Unit := do
+  SolanaM.require (minted == cap || (stop != 0 && now >= stop)) errNotOver
 
 /-- A claim by a wallet that has claimed `count` of a drop allowing `limit` to a wallet: the count
 after. Refused when the wallet has reached the limit. -/
@@ -535,7 +564,6 @@ which only read; the arithmetic above; the name; and the writes. -/
 /-- What an opening was given, once checked. -/
 structure OpenArgs where
   drop : AccountView
-  treasury : AccountView
   collection : AccountView
   authority : AccountView
   payer : AccountView
@@ -557,8 +585,7 @@ structure OpenArgs where
   SolanaM.require (ixLen >= ixHeader) Err.invalidInstructionData
   let drop := a0
   AccountView.requireNonDup drop
-  let treasury ← nextDistinct drop
-  let collection ← nextDistinct treasury
+  let collection ← nextDistinct drop
   let authority ← nextDistinct collection
   let payer ← nextDistinct authority
   let sysProg ← nextDistinct payer
@@ -588,7 +615,7 @@ structure OpenArgs where
     Err.invalidInstructionData
   openStep cap price
   openWindow start stop
-  return ⟨drop, treasury, collection, authority, payer, sysProg, coreProg,
+  return ⟨drop, collection, authority, payer, sysProg, coreProg,
     nameLen, uriLen, cap, price, limit, start, stop, collNameLen, collUriLen, creators⟩
 
 @[noinline] def openDrop (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) : SolanaM Unit := do
@@ -628,7 +655,8 @@ structure OpenArgs where
   -- and, where no royalties were asked for, with no plugins at all
   if o.creators == 0 then
     checkPlain o.collection
-  pubkeyCopy (d + offTreasury) (AccountView.keyPtr o.treasury)
+  pubkeyCopy (d + offTreasury) (ixPtr + ixTreasury)
+  pubkeyCopy (d + offCreator) (ixPtr + ixCreator)
   pubkeyCopy (d + offCollection) (AccountView.keyPtr o.collection)
   memcpy (d + offName) (ixPtr + ixHeader) o.nameLen
   memcpy (d + offUri) (ixPtr + ixHeader + o.nameLen) o.uriLen
@@ -644,6 +672,110 @@ structure OpenArgs where
   storeU64 d offPrice o.price
   storeU64 d offMinted 0
   storeU64 d offCollected 0
+
+/-- Metaplex Core's `UpdateCollectionV1`, signed for the drop's authority `["auth", drop, bump]`: the
+collection's update authority becomes `creator`, who also pays Core for whatever it needs.
+
+`accs` points to five accounts: Core's program, the collection, the creator, the authority and the
+system program. Core's accounts are: collection (W), payer (W,S), authority (S), new update authority,
+system program, log wrapper; the last is left out, which Core reads from its own program's address in
+its place. The data is `[16, 0, 0]`: UpdateCollectionV1, no new name, no new URI. -/
+@[noinline] def coreUpdateCollectionSigned (accs dropKey : Ptr) (bump : UInt8) : SolanaM Unit := do
+  let coreProg   ← loadU64 accs 0
+  let collection ← loadU64 accs 8
+  let creator    ← loadU64 accs 16
+  let auth       ← loadU64 accs 24
+  let sysProg    ← loadU64 accs 32
+  -- 40B instruction + 6 × 16B metas + 5 × 56B infos + 8B data + 72B signer seeds = 496 bytes
+  let buf ← stackAlloc 496
+  let metas := buf + 40
+  let infos := buf + 136
+  let data  := buf + 416
+  let sbuf  := buf + 424
+  storeU8 data 0 16
+  storeU8 data 1 0
+  storeU8 data 2 0
+  writeMeta metas        collection 1 0
+  writeMeta (metas + 16) creator    1 1
+  writeMeta (metas + 32) auth       0 1
+  writeMeta (metas + 48) creator    0 0
+  writeMeta (metas + 64) sysProg    0 0
+  writeMeta (metas + 80) coreProg   0 0
+  writeAccountInfo infos         collection
+  writeAccountInfo (infos + 56)  creator
+  writeAccountInfo (infos + 112) auth
+  writeAccountInfo (infos + 168) sysProg
+  writeAccountInfo (infos + 224) coreProg
+  writeInstruction buf (AccountView.keyPtr coreProg) metas 6 data 3
+  let seedsArr   := sbuf + 8
+  let signersArr := sbuf + 56
+  storeU32 sbuf 0 tagAuth
+  storeU8  sbuf 4 bump
+  storeU64 seedsArr 0  sbuf
+  storeU64 seedsArr 8  4
+  storeU64 seedsArr 16 dropKey
+  storeU64 seedsArr 24 32
+  storeU64 seedsArr 32 (sbuf + 4)
+  storeU64 seedsArr 40 1
+  storeU64 signersArr 0 seedsArr
+  storeU64 signersArr 8 3
+  let rc ← sysInvokeSignedC buf infos 5 signersArr 1
+  SolanaM.require (rc == 0) rc
+
+/-- The accounts of a handing back, once checked. -/
+structure HandBackAccounts where
+  creator : AccountView
+  drop : AccountView
+  auth : AccountView
+  collection : AccountView
+  sysProg : AccountView
+  coreProg : AccountView
+
+/-- The checks of a handing back. They only read. -/
+@[noinline] def handBackAccounts (a0 : AccountView) (progId : Ptr) : SolanaM HandBackAccounts := do
+  let creator := a0
+  AccountView.requireNonDup creator
+  let drop ← nextDistinct creator
+  let auth ← nextDistinct drop
+  let collection ← nextDistinct auth
+  let sysProg ← nextDistinct collection
+  let coreProg ← nextDistinct sysProg
+  SolanaM.require (← AccountView.isSigner creator) Err.missingRequiredSignature
+  checkDrop drop progId
+  checkSystemProg sysProg
+  SolanaM.require (← isCoreKey (AccountView.keyPtr coreProg)) Err.incorrectProgramId
+  requireRecorded drop creator offCreator
+  requireRecorded drop collection offCollection
+  return ⟨creator, drop, auth, collection, sysProg, coreProg⟩
+
+/-- Is the drop over now, by Solana's clock (`handBackStep`)? -/
+@[noinline] def handBackRule (d : Ptr) : SolanaM Unit := do
+  let minted ← loadU64 d offMinted
+  let cap ← loadU64 d offCap
+  let stop ← loadU64 d offStop
+  let clock ← stackAlloc 40
+  let rc ← getClock clock
+  SolanaM.require (rc == 0) Err.unsupportedSysvar
+  let now ← loadU64 clock 32
+  handBackStep minted cap stop now
+
+@[noinline] def handBack (a0 : AccountView) (progId : Ptr) : SolanaM Unit := do
+  let h ← handBackAccounts a0 progId
+  let d := AccountView.dataPtr h.drop
+  -- the drop is over (handBackRule)
+  handBackRule d
+  let bump ← loadU8 d offBump
+  let accs ← stackAlloc 40
+  storeU64 accs 0  h.coreProg
+  storeU64 accs 8  h.collection
+  storeU64 accs 16 h.creator
+  storeU64 accs 24 h.auth
+  storeU64 accs 32 h.sysProg
+  coreUpdateCollectionSigned accs (AccountView.keyPtr h.drop) bump
+  -- and the collection is the creator's
+  SolanaM.require
+    (← pubkeyEq (AccountView.dataPtr h.collection + 1) (AccountView.keyPtr h.creator))
+    Err.invalidAccountData
 
 /-- The accounts of a claim, once checked. -/
 structure ClaimAccounts where
@@ -781,12 +913,15 @@ def entrypoint (input : Ptr) : SolanaM Unit := do
   SolanaM.require (ix.len >= 1) Err.invalidInstructionData
   let op ← loadU8 ix.ptr 0
   if op == 0 then
-    SolanaM.require (n == 7) Err.notEnoughAccountKeys
+    SolanaM.require (n == 6) Err.notEnoughAccountKeys
     openDrop a0 progId ix.ptr ix.len
   else if op == 1 then
     -- eight accounts, or nine with a receipt: which of the two is the drop's to say (walletRule)
     SolanaM.require (n == 8 || n == 9) Err.notEnoughAccountKeys
     claim a0 n progId
+  else if op == 2 then
+    SolanaM.require (n == 6) Err.notEnoughAccountKeys
+    handBack a0 progId
   else
     SolanaM.fail Err.invalidInstructionData
 

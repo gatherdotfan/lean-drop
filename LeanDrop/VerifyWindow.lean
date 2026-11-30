@@ -22,8 +22,15 @@ whose clock is the state's five clock fields, the time being `unixTimestamp`.
   at or after the stop with `errStopped`. `windowRule_succeeds`: while the drop is open it passes. So
   it passes exactly when the drop is open at the clock's time.
 
-The one assumption is that there are 40 bytes of stack to take (for the last three theorems, more than
-40: lean-svm's clock refuses to write at address 0).
+* `handBackRule_ok`: a handing back asks the same clock, to see that the drop is over. If
+  `handBackRule d` passes at a state `s`, then the drop whose data is at `d` is over at the time of
+  `s`, in the model's sense (`LeanDrop.Math.Over`), its count, its cap and its stop being the ones in
+  its account in `s`: it is sold out, or it has a stop and the time is at or past it. Nothing changed
+  but the 40 bytes of stack the clock was written to. `handBackRule_not_over`: of a drop that is not
+  over it refuses, with `errNotOver`. `handBackRule_succeeds`: of one that is, it passes.
+
+The one assumption is that there are 40 bytes of stack to take (for the theorems that run a rule
+forward, more than 40: lean-svm's clock refuses to write at address 0).
 
 What a claim reads after the clock is written, it reads from a state whose stack has changed. The
 last part of this file is for carrying what is read then back to the state the claim began in:
@@ -275,6 +282,123 @@ theorem windowRule_succeeds {d : Ptr} {s : SvmState} (hsp : 40 < s.stackSp.toNat
     refine ok_bind (show loadU64 d offStop s = .ok (s.readU64 (d + offStop)) s from rfl) ?_
     rw [ite_eq_right hc]
     rfl
+
+/-! ## Whether a drop is over
+
+A handing back asks the clock too, and always: `handBackRule` reads the drop's count, its cap and its
+stop, takes 40 bytes of stack for the clock, and checks the three and the time with `handBackStep`. -/
+
+/-- `handBackRule`, step by step: 40 bytes of stack were taken, the clock was asked, and
+`handBackStep` passed on the drop's count, its cap and its stop and the time of the state the rule
+began in. -/
+theorem handBackRule_run {d : Ptr} {u : Unit} {s s' : SvmState} (h : handBackRule d s = .ok u s')
+    (hsp : 40 ≤ s.stackSp.toNat) :
+    s'.stackSp.toNat + 40 = s.stackSp.toNat ∧ TookClock s s' ∧
+    handBackStep (s.readU64 (d + offMinted)) (s.readU64 (d + offCap)) (s.readU64 (d + offStop))
+      s.unixTimestamp s' = .ok () s' := by
+  unfold handBackRule at h
+  obtain ⟨minted, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU64_ok h1
+  obtain ⟨cap, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU64_ok h1
+  obtain ⟨stop, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU64_ok h1
+  clear h1
+  obtain ⟨clock, s1, ha, h⟩ := bind_ok h
+  obtain ⟨hb, hsp1, hmem1, hh1⟩ := stackAlloc_ok (k := 40) ha (by decide) rfl hsp
+  have C1 := stackAlloc_clock ha
+  clear ha
+  have hlt := s.stackSp.toNat_lt
+  obtain ⟨rc, s2, hclk, h⟩ := bind_ok h
+  obtain ⟨T, C2, hnow⟩ := getClock_run hclk (by omega)
+  clear hclk
+  obtain ⟨_, s3, hreq, h⟩ := bind_ok h
+  obtain ⟨hrc, rfl⟩ := require_ok' hreq
+  obtain ⟨now, s3, hl, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU64_ok hl
+  clear hl hreq
+  rw [hnow (by simpa using hrc), C1.time] at h
+  have hsame := (handBackStep_ok _ _ _ _ _ _ h).2.2
+  subst hsame
+  exact ⟨by rw [T.sp, hsp1]; exact hb,
+    ⟨by rw [T.sp, hsp1]; omega, by rw [T.sp, hsp1]; omega, T.handler.trans hh1, C1.trans C2,
+      fun x hx => (T.frame x (by omega)).trans (by rw [hmem1])⟩, h⟩
+
+/-- **Whether a drop is over, as a handing back checks it.** If `handBackRule d` passes at a state
+`s`, then the drop whose data is at `d` is over at the time of `s`: `minted`, `cap` and `stop` being
+the count, the cap and the stop in its account, and the time being `s.unixTimestamp`,
+`LeanDrop.Math.Over` holds of them as unbounded numbers. That is: the drop is sold out, or it has a
+stop and the time is at or past it. And nothing changed but the 40 bytes of stack below the stack
+pointer, which were taken for the clock (`TookClock`): the rest of memory, the clock and the model of
+the other programs are as they were.
+
+The hypothesis: there are 40 bytes of stack to take. Nothing is assumed of where the drop's account
+is: its count, its cap and its stop are read before the clock is written. -/
+theorem handBackRule_ok {d : Ptr} {s s' : SvmState} (h : handBackRule d s = .ok () s')
+    (hsp : 40 ≤ s.stackSp.toNat) :
+    let minted := s.readU64 (d + offMinted)
+    let cap := s.readU64 (d + offCap)
+    let stop := s.readU64 (d + offStop)
+    Math.Over minted.toNat cap.toNat stop.toNat s.unixTimestamp.toNat ∧
+    (minted = cap ∨ (stop ≠ 0 ∧ stop.toNat ≤ s.unixTimestamp.toNat)) ∧
+    s'.stackSp.toNat + 40 = s.stackSp.toNat ∧ TookClock s s' := by
+  intro minted cap stop
+  obtain ⟨hsp', T, hstep⟩ := handBackRule_run h hsp
+  obtain ⟨hover, hcond, -⟩ := handBackStep_ok _ _ _ _ _ _ hstep
+  exact ⟨hover, hcond, hsp', T⟩
+
+/-- `handBackRule` is `handBackStep` on the drop's count, its cap and its stop and the time of the
+state it began in, run after 40 bytes of stack were taken and the clock written there. -/
+theorem handBackRule_eq {d : Ptr} {s : SvmState} (hsp : 40 < s.stackSp.toNat) :
+    ∃ t, TookClock s t ∧ handBackRule d s =
+      handBackStep (s.readU64 (d + offMinted)) (s.readU64 (d + offCap)) (s.readU64 (d + offStop))
+        s.unixTimestamp t := by
+  obtain ⟨clock, s1, ha⟩ : ∃ p s1, stackAlloc 40 s = .ok p s1 := ⟨_, _, rfl⟩
+  obtain ⟨hb, hsp1, hmem1, hh1⟩ := stackAlloc_ok (k := 40) ha (by decide) rfl (by omega)
+  have C1 := stackAlloc_clock ha
+  have hlt := s.stackSp.toNat_lt
+  have hclock : (clock == 0) = false := by
+    rw [beq_eq_false_iff_ne]
+    intro h0
+    rw [h0] at hb
+    have : (0 : UInt64).toNat = 0 := rfl
+    omega
+  obtain ⟨s2, hclk⟩ : ∃ s2, getClock clock s1 = .ok 0 s2 := by
+    unfold getClock sysGetClock
+    rw [hclock]
+    exact ⟨_, rfl⟩
+  obtain ⟨T, C2, hnow⟩ := getClock_run hclk (by omega)
+  refine ⟨s2, ⟨by rw [T.sp, hsp1]; omega, by rw [T.sp, hsp1]; omega, T.handler.trans hh1,
+    C1.trans C2, fun x hx => (T.frame x (by omega)).trans (by rw [hmem1])⟩, ?_⟩
+  unfold handBackRule
+  refine ok_bind (show loadU64 d offMinted s = .ok (s.readU64 (d + offMinted)) s from rfl) ?_
+  refine ok_bind (show loadU64 d offCap s = .ok (s.readU64 (d + offCap)) s from rfl) ?_
+  refine ok_bind (show loadU64 d offStop s = .ok (s.readU64 (d + offStop)) s from rfl) ?_
+  refine ok_bind ha ?_
+  refine ok_bind hclk ?_
+  refine ok_bind (show SolanaM.require ((0 : UInt64) == 0) Err.unsupportedSysvar s2 = .ok () s2
+    from rfl) ?_
+  refine ok_bind (show loadU64 clock 32 s2 = .ok (s2.readU64 (clock + 32)) s2 from rfl) ?_
+  rw [hnow rfl, C1.time]
+
+/-- **A handing back of a drop that is not over is refused**, with `errNotOver`: one that is not
+sold out, and has no stop or has not reached it. -/
+theorem handBackRule_not_over {d : Ptr} {s : SvmState} (hsp : 40 < s.stackSp.toNat)
+    (hm : s.readU64 (d + offMinted) ≠ s.readU64 (d + offCap))
+    (hs : s.readU64 (d + offStop) = 0 ∨
+      s.unixTimestamp.toNat < (s.readU64 (d + offStop)).toNat) :
+    ∃ t, handBackRule d s = .err errNotOver t := by
+  obtain ⟨t, -, he⟩ := handBackRule_eq (d := d) hsp
+  exact ⟨t, he.trans (handBackStep_not_over _ _ _ _ _ hm hs)⟩
+
+/-- **A handing back of a drop that is over passes the rule**: the converse of `handBackRule_ok`. So
+the rule passes exactly when the drop is over at the clock's time. -/
+theorem handBackRule_succeeds {d : Ptr} {s : SvmState} (hsp : 40 < s.stackSp.toNat)
+    (hover : Math.Over (s.readU64 (d + offMinted)).toNat (s.readU64 (d + offCap)).toNat
+      (s.readU64 (d + offStop)).toNat s.unixTimestamp.toNat) :
+    ∃ t, handBackRule d s = .ok () t ∧ TookClock s t := by
+  obtain ⟨t, T, he⟩ := handBackRule_eq (d := d) hsp
+  exact ⟨t, he.trans ((handBackStep_succeeds_iff _ _ _ _ _).mpr hover), T⟩
 
 /-! ## What is read after the clock is written
 

@@ -346,7 +346,7 @@ theorem openDrop_checks_what_it_made (a0 : AccountView) (progId ixPtr : Ptr) (ix
         t.readU8 (AccountView.dataPtr o.collection) = coreKeyCollection ∧
         SameKey t (AccountView.dataPtr o.collection + 1) (AccountView.keyPtr o.authority) ∧
         (o.creators = 0 → Plain t o.collection) := by
-  obtain ⟨o, s1, t0, t, accs, data, dataLen, ho, hauth, hcall, hcore, hlen, hkind, hsame, hplain, -⟩ :=
+  obtain ⟨o, s1, t0, t, accs, data, dataLen, ho, hauth, hcall, hcore, hlen, hkind, hsame, hplain, -, -⟩ :=
     openDrop_run a0 progId ixPtr ixLen s s' h
   exact ⟨o, ho, fun hs => (isDropAuthority_run hauth hs.room).2 hs.authority hs.drop hs.program rfl,
     t0, t, accs, data, dataLen, hcall, hcore, hlen, hkind, hsame, hplain⟩
