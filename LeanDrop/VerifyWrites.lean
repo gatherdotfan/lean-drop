@@ -1,14 +1,15 @@
 import LeanDrop.VerifyReceipts
 import LeanDrop.VerifyWindow
+import LeanDrop.VerifyAllowlist
 
 /-!
 # What the instructions write, verified
 
 `LeanDrop.Verify` is about the arithmetic of a claim and of an opening, `LeanDrop.VerifyChecks` about
-the checks an instruction begins with, `LeanDrop.VerifyWindow` about the time, and
-`LeanDrop.VerifyReceipts` about the limit per wallet. This file joins them to the instructions
-themselves, as lean-svm runs them: what `claim` and `openDrop`
-leave in the drop's account, and what `claim` leaves in the buyer's receipt.
+the checks an instruction begins with, `LeanDrop.VerifyWindow` about the time,
+`LeanDrop.VerifyAllowlist` about the allowlist, and `LeanDrop.VerifyReceipts` about the limit per
+wallet. This file joins them to the instructions themselves, as lean-svm runs them: what `claim` and
+`openDrop` leave in the drop's account, and what `claim` leaves in the buyer's receipt.
 
 `claim_ok`: a claim that goes through passed its checks, read the drop's four counts from its account,
 ran `claimStep` on them, and left in the account's `minted` and `collected` exactly `claimStep`'s two
@@ -18,6 +19,10 @@ before and after are one step of `LeanDrop.Math.claim`.
 `claim_was_in_the_window`: a claim that goes through was made while the drop was open: at the time
 lean-svm's clock gives in the state the claim began in, the drop had started, if it has a start, and
 had not stopped, if it has a stop. That is `LeanDrop.Math.Open`.
+
+`claim_was_allowed`: a claim that goes through on a drop whose root is not zeros carried a proof by
+which the leaf of its buyer, the first account, which signed, climbs to that root
+(`LeanDrop.VerifyAllowlist.climb`).
 
 `claim_counts_the_wallet`: on a drop with no limit per wallet a claim that goes through had eight
 accounts. On a drop with one it had nine; the ninth was the buyer's receipt for that drop, at the
@@ -35,11 +40,15 @@ call to Metaplex Core left (`LeanDrop.VerifyCollection` says what those amount t
 in its data, not as accounts, and an opening that goes through leaves the 32 bytes of each in the
 drop's account, at `offTreasury` and `offCreator`. They are the bytes at `ixTreasury` and `ixCreator`
 of the instruction's data as it is when they are copied, which is after the call to Metaplex Core
-(`pubkeyCopy_run` is the copy). What this assumes is that the drop's 352 bytes and the first 112 of the
-instruction's data do not wrap around `2^64` and do not overlap. What it does not say is that the
-instruction's data is then what it was when the opening began: that the calls an opening makes leave
-it alone is true of Solana, which gives no callee the instruction's data to write, and is not proven
-here.
+(`LeanDrop.VerifyAllowlist.pubkeyCopy_run` is the copy). What this assumes is that the drop's 352
+bytes and the first 112 of the instruction's data do not wrap around `2^64` and do not overlap. What
+it does not say is that the instruction's data is then what it was when the opening began: that the
+calls an opening makes leave it alone is true of Solana, which gives no callee the instruction's data
+to write, and is not proven here.
+
+`openDrop_records_root`: the same of the root of the allowlist, which an opening is given after those
+two: the drop's 32 bytes at `offRoot` are left holding the 32 bytes at `ixRoot` of the instruction's
+data, of which this takes the first 144.
 
 What these do not say is that the rest of the drop's account (its cap, its price, its prefixes, its
 start and its stop) is the same after a claim's calls to the system program and Metaplex Core as
@@ -48,17 +57,19 @@ before them. That is `LeanDrop.VerifyFrame`.
 The one assumption about the drop is that the first 48 bytes of its account's data do not run off the
 end of the 64-bit address space, as no account's can; for an opening, the first 288, which is as far
 as the start and the stop. About the time: that there are 40 bytes of stack for the clock. About the
-receipt: that what a claim reads after it has asked the time (the limit, the receipt, and the
-addresses hashed to check it) is not in the 152 bytes of stack that the clock and that check take
-between them (`WalletSetting`), and that the receipt's data is above the drop's two counts and does
-not run off the end either, as it is in an instruction's input, where the receipt comes after the
-drop.
+allowlist: that the drop's root, the buyer's address and the instruction's data are not in the 160
+bytes of stack that the clock and the check of the proof take between them (`AllowSetting`). About
+the receipt: that what a claim reads after it has asked the time and checked its allowlist (the limit,
+the receipt, and the addresses hashed to check it) is not in the 272 bytes of stack that the clock,
+the proof and that check take between them (`WalletSetting`), and that the receipt's data is above the
+drop's two counts and does not run off the end either, as it is in an instruction's input, where the
+receipt comes after the drop.
 -/
 
 namespace LeanDrop.VerifyWrites
 
 open LeanSVM LeanSVM.CPI LeanDrop.Verify LeanDrop.VerifyChecks LeanDrop.VerifyReceipts
-  LeanDrop.VerifyWindow
+  LeanDrop.VerifyWindow LeanDrop.VerifyAllowlist
 
 /-- Address arithmetic: sums of addresses read as natural numbers, then `omega`. -/
 local macro "aw" : tactic =>
@@ -110,8 +121,8 @@ theorem when_ok {β : Type} {c : Bool} {m : SolanaM Unit} {k : SolanaM β} {s s'
 
 /-- A claim that goes through passed every check; it ran `claimStep` on the four counts in the drop's
 account; and it left that function's two results in the account's `minted` and `collected`. -/
-theorem claim_ok (a0 : AccountView) (n : UInt64) (progId : Ptr) (s s' : SvmState)
-    (h : claim a0 n progId s = .ok () s') :
+theorem claim_ok (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : UInt64)
+    (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ (c : ClaimAccounts) (number newCollected : UInt64),
       ClaimChecked s a0 progId c ∧
       claimStep (s.readU64 (AccountView.dataPtr c.drop + offMinted))
@@ -136,6 +147,7 @@ theorem claim_ok (a0 : AccountView) (n : UInt64) (progId : Ptr) (s s' : SvmState
   obtain rfl := claimStep_same h1
   simp only at h
   obtain ⟨_, sw, _, h⟩ := bind_ok h                           -- the time
+  obtain ⟨_, sa, _, h⟩ := bind_ok h                           -- the allowlist
   obtain ⟨limit, s2, _, h⟩ := bind_ok h                       -- the limit per wallet
   obtain ⟨⟨receiptData, newCount⟩, s3, _, h⟩ := bind_ok h     -- the wallet's rule
   simp only at h
@@ -153,8 +165,8 @@ theorem claim_ok (a0 : AccountView) (n : UInt64) (progId : Ptr) (s s' : SvmState
 /-- So a claim that goes through is one step of the model: the counts in the drop's account before and
 after it are `LeanDrop.Math.claim`'s. The NFT it mints is number `minted + 1`, at most the cap, and
 the account counts one more minted and the price more collected. -/
-theorem claim_is_the_model's (a0 : AccountView) (n : UInt64) (progId : Ptr) (s s' : SvmState)
-    (h : claim a0 n progId s = .ok () s') :
+theorem claim_is_the_model's (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : UInt64)
+    (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧
       ((AccountView.dataPtr c.drop).toNat + 48 < 18446744073709551616 →
         let d := AccountView.dataPtr c.drop
@@ -166,7 +178,7 @@ theorem claim_is_the_model's (a0 : AccountView) (n : UInt64) (progId : Ptr) (s s
         (s'.readU64 (d + offMinted)).toNat = (s.readU64 (d + offMinted)).toNat + 1 ∧
         (s'.readU64 (d + offMinted)).toNat ≤ cap.toNat ∧
         (s'.readU64 (d + offCollected)).toNat = (s.readU64 (d + offCollected)).toNat + price.toNat) := by
-  obtain ⟨c, number, newCollected, hc, hstep, hw⟩ := claim_ok a0 n progId s s' h
+  obtain ⟨c, number, newCollected, hc, hstep, hw⟩ := claim_ok a0 n progId ixPtr ixLen s s' h
   refine ⟨c, hc, fun hd => ?_⟩
   obtain ⟨hm, hcol⟩ := hw hd
   obtain ⟨hmodel, hnum, hcap, hnc, _⟩ := claimStep_ok _ _ _ _ _ _ _ _ hstep
@@ -186,8 +198,8 @@ start, and none at or after its stop.
 The one assumption is that there are 40 bytes of stack for the clock to be written to. Nothing is
 assumed of where the drop's account is: everything a claim does before it checks the time only reads,
 and the two times are read before the clock is written. -/
-theorem claim_was_in_the_window (a0 : AccountView) (n : UInt64) (progId : Ptr) (s s' : SvmState)
-    (h : claim a0 n progId s = .ok () s') :
+theorem claim_was_in_the_window (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
+    (ixLen : UInt64) (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧
       (40 ≤ s.stackSp.toNat →
         let start := s.readU64 (AccountView.dataPtr c.drop + offStart)
@@ -215,34 +227,127 @@ theorem claim_was_in_the_window (a0 : AccountView) (n : UInt64) (progId : Ptr) (
   simp only at hopen ⊢
   exact ⟨hopen, hopen.1.imp (toNat_eq_zero_iff _).mp id, hopen.2.imp (toNat_eq_zero_iff _).mp id⟩
 
-/-! ## A claim, and the wallet's count -/
+/-! ## A claim, and the allowlist -/
 
 /-- What is assumed of the machine a claim runs on, for the check of the time and, after it, the check
-of a receipt's address. Between them the two take 152 bytes of stack, 40 for the clock and 112 for the
-hash. There is room for them, and what a claim reads once the clock is written is in none of them
-(`OffStackOf`): the drop's limit per wallet; the addresses that are hashed and compared, which are the
-buyer's, the drop's and the program's; the entry of Metaplex Core's program in the input, by which
-the one after it is found; and that one, which is the receipt when there is one, as far as a claim
-reads it: its 88 bytes and the 8 of its data. Solana puts the stack at `0x200000000` and everything
-an instruction is given at `0x400000000`. -/
+of the proof. Between them the two take 160 bytes of stack, 40 for the clock and 120 for the hashing.
+There is room for them, and what the check of the proof reads is in none of them (`OffStackOf`): the
+drop's root, the buyer's address, and the instruction's data, which is where the proof is. Solana
+puts the stack at `0x200000000` and everything an instruction is given at `0x400000000`. -/
+structure AllowSetting (s : SvmState) (c : ClaimAccounts) (ixPtr : Ptr) (ixLen : UInt64) : Prop where
+  room : 160 ≤ s.stackSp.toNat
+  root : OffStackOf s 160 (AccountView.dataPtr c.drop + offRoot) 32
+  buyer : OffStackOf s 160 (AccountView.keyPtr c.buyer) 32
+  data : OffStackOf s 160 ixPtr ixLen.toNat
+
+/-- **A claim was allowed.** A claim that goes through at a state `s` passed its checks, so its buyer
+is the instruction's first account and signed (`ClaimChecked`). And if the drop has an allowlist,
+which is a root that is not zeros in the 32 bytes at `offRoot` of its account in `s`, then the claim
+carried a proof for that buyer: its data is 5 bytes and `k` hashes of 32 bytes, `k` at most 32, and
+going up from the leaf of the buyer's address, by the 32-bit number at `ixPtr + 1` and those hashes,
+gives the drop's root. That is `LeanDrop.VerifyAllowlist.climb` from `leaf` of the buyer's address,
+all read in `s`. So no claim goes through on such a drop without a proof that leads from its buyer
+to the root.
+
+`AllowSetting` is what this assumes of where things are: that the root, the buyer's address and the
+instruction's data are not in the stack that the clock and the hashing take.
+
+What this does not say is that the buyer is one of the wallets the list was made from: that no proof
+leads to the root from any other is the collision resistance of SHA-256
+(`LeanDrop.VerifyAllowlist.climb_to_root`). -/
+theorem claim_was_allowed (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : UInt64)
+    (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
+    ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧
+      (AllowSetting s c ixPtr ixLen →
+        let root := s.readBytes (AccountView.dataPtr c.drop + offRoot) 32
+        root ≠ List.replicate 32 0 →
+        ∃ k : Nat, k ≤ 32 ∧ ixLen.toNat = 5 + 32 * k ∧
+          climb (leaf (s.readBytes (AccountView.keyPtr c.buyer) 32)) (s.readU32 (ixPtr + 1)).toNat
+            (chunks s (ixPtr + 5) k) = root) := by
+  unfold claim at h
+  obtain ⟨c, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, hc⟩ := claimAccounts_ok _ _ _ _ _ h1
+  obtain ⟨minted, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU64_ok h1
+  obtain ⟨cap, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU64_ok h1
+  obtain ⟨price, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU64_ok h1
+  obtain ⟨collected, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU64_ok h1
+  obtain ⟨⟨number, newCollected⟩, s1, h1, h⟩ := bind_ok h
+  obtain rfl := claimStep_same h1
+  simp only at h
+  obtain ⟨_, sw, hwin, h⟩ := bind_ok h
+  obtain ⟨_, sa, hallow, -⟩ := bind_ok h
+  refine ⟨c, hc, fun hs => ?_⟩
+  intro root hne
+  -- the time was checked first: what the check of the proof reads, it reads as it was before
+  have hroom := hs.room
+  obtain ⟨-, -, T⟩ := windowRule_ok hwin (by omega)
+  replace T := took_of_clock T
+  have hsp := T.sp_ge
+  have hroot := T.readBytes hs.root (by omega)
+  have hbuyer := T.readBytes hs.buyer (by omega)
+  obtain ⟨hzero, -⟩ := allowRule_ok hallow (by omega) (OffStackOf.after hs.root T)
+    (OffStackOf.after hs.buyer T) (OffStackOf.after hs.data T)
+  rw [hroot, hbuyer] at hzero
+  rcases hzero with ⟨h0, -⟩ | ⟨k, hk, hlen, -, hclimb⟩
+  · exact absurd h0 hne
+  · have hpath : sw.readU32 (ixPtr + 1) = s.readU32 (ixPtr + 1) :=
+      T.readU32 (hs.data.part 1 4 (by rw [hlen]; show 1 + 4 ≤ 5 + 32 * k; omega)) (by omega)
+    have hdata := hs.data
+    have hproof : chunks sw (ixPtr + 5) k = chunks s (ixPtr + 5) k := by
+      obtain ⟨d1, d2⟩ := hdata
+      have e5 : (ixPtr + 5).toNat = (ixPtr.toNat + 5) % 2 ^ 64 := by
+        simp only [UInt64.toNat_add, UInt64.toNat_ofNat]
+      have hilt := ixPtr.toNat_lt
+      exact chunks_congr k (ixPtr + 5) (by omega) fun x h1 h2 => T.frame x (by omega)
+    rw [hpath, hproof] at hclimb
+    exact ⟨k, hk, hlen, hclimb⟩
+
+/-! ## A claim, and the wallet's count -/
+
+/-- What is assumed of the machine a claim runs on, for the check of the time, then of the proof and,
+after them, the check of a receipt's address. Between them the three take 272 bytes of stack, 40 for
+the clock, 120 for the proof and 112 for the hash. There is room for them, and what a claim reads once
+the clock and the proof's hashes are written is in none of them (`OffStackOf`): the drop's limit per
+wallet; the addresses that are hashed and compared, which are the buyer's, the drop's and the
+program's; the entry of Metaplex Core's program in the input, by which the one after it is found; and
+that one, which is the receipt when there is one, as far as a claim reads it: its 88 bytes and the 8
+of its data. Solana puts the stack at `0x200000000` and everything an instruction is given at
+`0x400000000`. -/
 structure WalletSetting (s : SvmState) (c : ClaimAccounts) (progId : Ptr) : Prop where
-  room : 152 ≤ s.stackSp.toNat
-  limit : OffStackOf s 152 (AccountView.dataPtr c.drop + offLimit) 4
-  buyer : OffStackOf s 152 (AccountView.keyPtr c.buyer) 32
-  drop : OffStackOf s 152 (AccountView.keyPtr c.drop) 16
-  program : OffStackOf s 152 progId 32
-  core : OffStackOf s 152 c.coreProg 88
-  receipt : ∀ receipt, Follows s c.coreProg receipt → OffStackOf s 152 receipt 96
+  room : 272 ≤ s.stackSp.toNat
+  limit : OffStackOf s 272 (AccountView.dataPtr c.drop + offLimit) 4
+  buyer : OffStackOf s 272 (AccountView.keyPtr c.buyer) 32
+  drop : OffStackOf s 272 (AccountView.keyPtr c.drop) 16
+  program : OffStackOf s 272 progId 32
+  core : OffStackOf s 272 c.coreProg 88
+  receipt : ∀ receipt, Follows s c.coreProg receipt → OffStackOf s 272 receipt 96
 
 /-- After the clock is written, things are where the check of a receipt's address needs them. -/
 theorem WalletSetting.after_clock {s t : SvmState} {c : ClaimAccounts} {progId : Ptr}
     (hs : WalletSetting s c progId) (T : TookClock s t) : ReceiptSetting t c progId := by
   have h1 := hs.room
   have h2 := T.sp_ge
-  refine ⟨by omega, hs.buyer.after_clock T, hs.drop.after_clock T, hs.program.after_clock T,
-    fun receipt hf => ?_⟩
-  exact ((hs.receipt receipt ((T.follows hs.core (by omega)).mp hf)).part ABI.accKeyOffset 32
+  have m : ∀ {p : Ptr} {k : Nat}, OffStackOf s 272 p k → OffStackOf s 152 p k :=
+    fun h => h.mono (by omega) (Nat.le_refl _)
+  refine ⟨by omega, (m hs.buyer).after_clock T, (m hs.drop).after_clock T,
+    (m hs.program).after_clock T, fun receipt hf => ?_⟩
+  exact ((m (hs.receipt receipt ((T.follows hs.core (by omega)).mp hf))).part ABI.accKeyOffset 32
     (by decide)).after_clock T
+
+/-- And so they are after the clock and the proof's hashes are written: once no more than 160 bytes
+of stack have been taken. -/
+theorem WalletSetting.after {s t : SvmState} {c : ClaimAccounts} {progId : Ptr}
+    (hs : WalletSetting s c progId) (T : Took s t 160) : ReceiptSetting t c progId := by
+  have h1 := hs.room
+  have h2 := T.sp_ge
+  refine ⟨by omega, OffStackOf.after hs.buyer T, OffStackOf.after hs.drop T,
+    OffStackOf.after hs.program T, fun receipt hf => ?_⟩
+  exact OffStackOf.after ((hs.receipt receipt ((T.follows hs.core (by omega)).mp hf)).part
+    ABI.accKeyOffset 32 (by decide)) T
 
 /-- **A claim counts the wallet.** A claim that goes through, on a drop with no limit per wallet, had
 eight accounts. On a drop with a limit it had nine: the ninth was a full entry of the input, the
@@ -251,11 +356,12 @@ derived from the buyer and the drop); the count in it was below the limit; and a
 that count and one more. So the count before and after is one step of `LeanDrop.Math.attempt`.
 
 `WalletSetting` is what this assumes of where things are: that what a claim reads after it has asked
-the time is not in the stack that the clock and the check of the address take. The last part assumes
+the time and checked its allowlist is not in the stack that the clock, the proof and the check of the
+address take. The last part assumes
 that the receipt's data is above the drop's two counts, as it is in an instruction's input, and does
 not run off the end of the address space. -/
-theorem claim_counts_the_wallet (a0 : AccountView) (n : UInt64) (progId : Ptr) (s s' : SvmState)
-    (h : claim a0 n progId s = .ok () s') :
+theorem claim_counts_the_wallet (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
+    (ixLen : UInt64) (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧
       (WalletSetting s c progId →
         let limit := (s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64
@@ -284,6 +390,7 @@ theorem claim_counts_the_wallet (a0 : AccountView) (n : UInt64) (progId : Ptr) (
   obtain rfl := claimStep_same h1
   simp only at h
   obtain ⟨_, sw, hwin, h⟩ := bind_ok h
+  obtain ⟨_, sa, hallow, h⟩ := bind_ok h
   obtain ⟨limit, s2, h2, h⟩ := bind_ok h
   obtain ⟨rfl, rfl⟩ := loadU32_ok h2
   obtain ⟨⟨receiptData, newCount⟩, s3, hrule, h⟩ := bind_ok h
@@ -293,18 +400,20 @@ theorem claim_counts_the_wallet (a0 : AccountView) (n : UInt64) (progId : Ptr) (
   obtain ⟨_, s6, h6, h7⟩ := bind_ok h
   refine ⟨c, hc, fun hs => ?_⟩
   simp only
-  -- the time was checked first: what is read after it is read as it was before
+  -- the time and the allowlist were checked first: what is read after them is read as it was before
   have hroom := hs.room
-  obtain ⟨-, -, T⟩ := windowRule_ok hwin (by omega)
+  obtain ⟨-, -, W⟩ := windowRule_ok hwin (by omega)
+  have hsw := W.sp_ge
+  have T : Took s sa 160 := (took_of_clock W).trans (allowRule_frame hallow (by omega))
   rw [T.readU32 hs.limit (by omega)] at hrule
-  rcases walletRule_ok hrule (hs.after_clock T) with ⟨hl, hn, -, -⟩ |
+  rcases walletRule_ok hrule (hs.after T) with ⟨hl, hn, -, -⟩ |
     ⟨receipt, count, hl, hn, hfol, hfull, hchecked, hlt, hr, hadd, -⟩
   · exact Or.inl ⟨hl, hn⟩
   · replace hfol := (T.follows hs.core (by omega)).mp hfol
     have hoff := hs.receipt receipt hfol
     replace hfull : Full s receipt :=
       (T.mem hoff (by omega) receipt (Nat.le_refl _) (by omega)).symm.trans hfull
-    replace hchecked := ReceiptChecked.before_clock T hoff hs.buyer hs.drop hs.program (by omega)
+    replace hchecked := ReceiptChecked.before T hoff hs.buyer hs.drop hs.program (by omega)
       hchecked
     refine Or.inr ⟨receipt, count, hl, hn, hfol, hfull, hchecked, hlt, fun habove hnw => ?_⟩
     simp only [Prod.mk.injEq] at hr
@@ -337,80 +446,7 @@ theorem claim_counts_the_wallet (a0 : AccountView) (n : UInt64) (progId : Ptr) (
       unfold Math.attempt
       rw [ite_eq_left hlt]
 
-/-! ## Copying an address -/
-
-theorem rawLoadU64_ok {p v : UInt64} {s s' : SvmState} (h : rawLoadU64 p s = .ok v s') :
-    v = s.readU64 p ∧ s = s' := by
-  unfold rawLoadU64 at h; cases h; exact ⟨rfl, rfl⟩
-
-theorem rawStoreU64_ok {p v : UInt64} {s s' : SvmState} {u : Unit}
-    (h : rawStoreU64 p v s = .ok u s') : s' = s.writeU64 p v := by
-  unfold rawStoreU64 at h; cases h; rfl
-
-/-- Four words that are the same are the same 32 bytes, in two states and at two places. -/
-theorem words_bytes {s t : SvmState} {p q : Ptr} (h0 : s.readU64 p = t.readU64 q)
-    (h1 : s.readU64 (p + 8) = t.readU64 (q + 8)) (h2 : s.readU64 (p + 16) = t.readU64 (q + 16))
-    (h3 : s.readU64 (p + 24) = t.readU64 (q + 24)) : s.readBytes p 32 = t.readBytes q 32 := by
-  have e16 : ∀ x : UInt64, x + UInt64.ofNat 8 + UInt64.ofNat 8 = x + 16 := fun x => by
-    rw [UInt64.add_assoc]; rfl
-  have e24 : ∀ x : UInt64, x + 16 + UInt64.ofNat 8 = x + 24 := fun x => by
-    rw [UInt64.add_assoc]; rfl
-  show s.readBytes p (8 + (8 + (8 + 8))) = t.readBytes q (8 + (8 + (8 + 8)))
-  rw [VerifyNames.readBytes_append, VerifyNames.readBytes_append, VerifyNames.readBytes_append,
-    VerifyNames.readBytes_append, VerifyNames.readBytes_append, VerifyNames.readBytes_append,
-    e16, e16, e24, e24]
-  rw [readU64_bytes h0, readU64_bytes (a := p + UInt64.ofNat 8) (b := q + UInt64.ofNat 8) h1,
-    readU64_bytes h2, readU64_bytes h3]
-
-/-- `pubkeyCopy` writes only the 32 bytes at `dst`; and when the 32 bytes at `src` do not wrap around
-`2^64` and are none of those, it leaves at `dst` the 32 bytes that were at `src`. -/
-theorem pubkeyCopy_run {dst src : Ptr} {s s' : SvmState} {u : Unit}
-    (h : pubkeyCopy dst src s = .ok u s') (hd : dst.toNat + 32 ≤ 2 ^ 64) :
-    Touch s s' dst.toNat (dst.toNat + 32) ∧
-    (src.toNat + 32 ≤ 2 ^ 64 → (src.toNat + 32 ≤ dst.toNat ∨ dst.toNat + 32 ≤ src.toNat) →
-      s'.readBytes dst 32 = s.readBytes src 32) := by
-  unfold pubkeyCopy at h
-  obtain ⟨w0, s0, l0, h⟩ := bind_ok h
-  obtain ⟨hw0, rfl⟩ := rawLoadU64_ok l0
-  obtain ⟨_, s1, k0, h⟩ := bind_ok h
-  obtain ⟨w1, s1', l1, h⟩ := bind_ok h
-  obtain ⟨hw1, rfl⟩ := rawLoadU64_ok l1
-  obtain ⟨_, s2, k1, h⟩ := bind_ok h
-  obtain ⟨w2, s2', l2, h⟩ := bind_ok h
-  obtain ⟨hw2, rfl⟩ := rawLoadU64_ok l2
-  obtain ⟨_, s3, k2, h⟩ := bind_ok h
-  obtain ⟨w3, s3', l3, h⟩ := bind_ok h
-  obtain ⟨hw3, rfl⟩ := rawLoadU64_ok l3
-  have e0 := rawStoreU64_ok k0
-  have e1 := rawStoreU64_ok k1
-  have e2 := rawStoreU64_ok k2
-  have e3 := rawStoreU64_ok h
-  clear l0 l1 l2 l3 k0 k1 k2 h
-  have T0 : Touch s s1 dst.toNat (dst.toNat + 8) := by
-    rw [e0]; exact (writeU64_touch _ _ _ (Nat.le_refl _) (Nat.le_refl _) (by omega)).1
-  have T1 : Touch s1 s2 (dst.toNat + 8) (dst.toNat + 16) := by
-    rw [e1]; exact (writeU64_touch _ _ _ (by aw) (by aw) (by omega)).1
-  have T2 : Touch s2 s3 (dst.toNat + 16) (dst.toNat + 24) := by
-    rw [e2]; exact (writeU64_touch _ _ _ (by aw) (by aw) (by omega)).1
-  have T3 : Touch s3 s' (dst.toNat + 24) (dst.toNat + 32) := by
-    rw [e3]; exact (writeU64_touch _ _ _ (by aw) (by aw) (by omega)).1
-  have r0 : s1.readU64 dst = w0 := by rw [e0]; exact readU64_writeU64 _ _ _ (by omega)
-  have r1 : s2.readU64 (dst + 8) = w1 := by rw [e1]; exact readU64_writeU64 _ _ _ (by aw)
-  have r2 : s3.readU64 (dst + 16) = w2 := by rw [e2]; exact readU64_writeU64 _ _ _ (by aw)
-  have r3 : s'.readU64 (dst + 24) = w3 := by rw [e3]; exact readU64_writeU64 _ _ _ (by aw)
-  clear e0 e1 e2 e3
-  refine ⟨(((T0.mono (Nat.le_refl _) (by omega)).trans (T1.mono (by omega) (by omega))).trans
-    (T2.mono (by omega) (by omega))).trans (T3.mono (by omega) (Nat.le_refl _)), fun hs hdis => ?_⟩
-  apply words_bytes
-  · rw [T3.readU64 (by omega) (by omega), T2.readU64 (by omega) (by omega),
-      T1.readU64 (by omega) (by omega), r0, hw0]
-  · rw [T3.readU64 (by aw) (by aw), T2.readU64 (by aw) (by aw), r1, hw1]
-    exact T0.readU64 (by aw) (by aw)
-  · rw [T3.readU64 (by aw) (by aw), r2, hw2]
-    exact (T1.readU64 (by aw) (by aw)).trans (T0.readU64 (by aw) (by aw))
-  · rw [r3, hw3]
-    exact (T2.readU64 (by aw) (by aw)).trans <| (T1.readU64 (by aw) (by aw)).trans
-      (T0.readU64 (by aw) (by aw))
+/-! ## Copying bytes -/
 
 theorem memcpyLoop_touch (dst src len : UInt64) (hd : dst.toNat + len.toNat ≤ 2 ^ 64) :
     ∀ (i : Nat) (st : SvmState), i ≤ len.toNat →
@@ -449,11 +485,13 @@ it found the collection to be an account of Core's, with at least 33 bytes of da
 says it is a collection and the next 32 are the authority account's address, and, when no royalty
 creators were asked for, `Plain`; and then it wrote the drop's account.
 
-The last part is about the two addresses an opening is given in its data, the treasury's and the
-creator's: the drop's account is left holding, at `offTreasury` and at `offCreator`, the 32 bytes that
-were at `ixTreasury` and at `ixCreator` of the instruction's data in `t`, the state the call to Core
-left, which is the state they are copied from. It assumes that the drop's 352 bytes and the 112 bytes
-the data begins with do not wrap around `2^64` and do not overlap. -/
+The last two parts are about the two addresses an opening is given in its data, the treasury's and
+the creator's, and about the root of the allowlist, which it is given after them. The drop's account
+is left holding, at `offTreasury` and at `offCreator`, the 32 bytes that were at `ixTreasury` and at
+`ixCreator` of the instruction's data in `t`, the state the call to Core left, which is the state they
+are copied from. That assumes that the drop's 352 bytes and the 112 bytes the data begins with do not
+wrap around `2^64` and do not overlap. And it is left holding, at `offRoot`, the 32 bytes that were at
+`ixRoot` of the data in `t`; that assumes the same of the 144 bytes the data begins with. -/
 theorem openDrop_run (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (s s' : SvmState)
     (h : openDrop a0 progId ixPtr ixLen s = .ok () s') :
     ∃ (o : OpenArgs) (s1 t0 t : SvmState) (accs data dataLen : UInt64),
@@ -482,7 +520,12 @@ theorem openDrop_run (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (s
         s'.readBytes (AccountView.dataPtr o.drop + offTreasury) 32
           = t.readBytes (ixPtr + ixTreasury) 32 ∧
         s'.readBytes (AccountView.dataPtr o.drop + offCreator) 32
-          = t.readBytes (ixPtr + ixCreator) 32) := by
+          = t.readBytes (ixPtr + ixCreator) 32) ∧
+      ((AccountView.dataPtr o.drop).toNat + 352 ≤ 2 ^ 64 → ixPtr.toNat + 144 ≤ 2 ^ 64 →
+        (ixPtr.toNat + 144 ≤ (AccountView.dataPtr o.drop).toNat ∨
+          (AccountView.dataPtr o.drop).toNat + 352 ≤ ixPtr.toNat) →
+        s'.readBytes (AccountView.dataPtr o.drop + offRoot) 32
+          = t.readBytes (ixPtr + ixRoot) 32) := by
   unfold openDrop at h
   obtain ⟨o, s1, h1, h⟩ := bind_ok h
   obtain ⟨rfl, ho⟩ := openChecks_ok _ _ _ _ _ _ _ h1
@@ -543,6 +586,7 @@ theorem openDrop_run (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (s
   -- the writes to the drop's account
   obtain ⟨_, c1, hc1, h⟩ := bind_ok h  -- the treasury's address
   obtain ⟨_, c2, hc2, h⟩ := bind_ok h  -- the creator's
+  obtain ⟨_, cr, hcr, h⟩ := bind_ok h  -- the root of the allowlist
   obtain ⟨_, c3, hc3, h⟩ := bind_ok h  -- the collection's
   obtain ⟨_, c4, hm1, h⟩ := bind_ok h  -- the name prefix
   obtain ⟨_, c5, hm2, h⟩ := bind_ok h  -- the URI prefix
@@ -557,7 +601,7 @@ theorem openDrop_run (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (s
   obtain ⟨_, s5, h5, h⟩ := bind_ok h
   obtain ⟨_, s6, h6, h⟩ := bind_ok h
   refine ⟨o, _, t0, t, accs, data, dataLen, ho, hauth, hcall, hck hcb,
-    by simpa using hclen, ?_, hsame hsb, hpl, fun hd288 => ?_, fun hd352 hix hdis => ?_⟩
+    by simpa using hclen, ?_, hsame hsb, hpl, fun hd288 => ?_, ?_⟩
   · have e : o.collection + (ABI.accDataOffset + 0) = AccountView.dataPtr o.collection := by
       show o.collection + (ABI.accDataOffset + 0) = o.collection + ABI.accDataOffset
       rw [UInt64.add_zero]
@@ -635,65 +679,92 @@ theorem openDrop_run (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (s
     · exact (X37.readU64 (by omega) (by omega)).trans <| (XB.readU64 (by omega) (by omega)).trans
         (storeU64_read hA (by omega))
     · exact (X37.readU64 (by omega) (by omega)).trans (storeU64_read hB (by omega))
-  · -- the two addresses, read back through everything written after them: the writes that follow are
-    -- to bytes 0 to 48 and 80 to 288 of the drop's data, and they are at 48 to 80 and 288 to 320
+  · -- the three addresses, read back through everything written after them: the writes that follow
+    -- are to bytes 0 to 48 and 80 to 288 of the drop's data, and they are at 48 to 80 and 288 to 352
     generalize AccountView.dataPtr o.drop = d at *
     have hn := ho.name_fits
     have hu := ho.uri_fits
-    have e48 : (d + offTreasury).toNat = d.toNat + 48 := by show (d + 48).toNat = _; aw
-    have e288 : (d + offCreator).toNat = d.toNat + 288 := by show (d + 288).toNat = _; aw
-    have e80 : (d + offCollection).toNat = d.toNat + 80 := by show (d + 80).toNat = _; aw
-    have e112 : (d + offName).toNat = d.toNat + 112 := by show (d + 112).toNat = _; aw
-    have e144 : (d + offUri).toNat = d.toNat + 144 := by show (d + 144).toNat = _; aw
-    have i48 : (ixPtr + ixTreasury).toNat = ixPtr.toNat + 48 := by show (ixPtr + 48).toNat = _; aw
-    have i80 : (ixPtr + ixCreator).toNat = ixPtr.toNat + 80 := by show (ixPtr + 80).toNat = _; aw
-    obtain ⟨C1, B1⟩ := pubkeyCopy_run hc1 (by omega)
-    obtain ⟨C2, B2⟩ := pubkeyCopy_run hc2 (by omega)
-    obtain ⟨C3, -⟩ := pubkeyCopy_run hc3 (by omega)
-    have M1 := memcpy_touch hm1 (by omega)
-    have M2 := memcpy_touch hm2 (by omega)
-    rw [e48] at C1
-    rw [e288] at C2
-    rw [e80] at C3
-    rw [e112] at M1
-    rw [e144] at M2
-    have H1 : Touch c2 c5 (d.toNat + 80) (d.toNat + 288) :=
-      ((C3.mono (by omega) (by omega)).trans (M1.mono (by omega) (by omega))).trans
-        (M2.mono (by omega) (by omega))
-    have L1 : Touch c5 s2 d.toNat (d.toNat + 48) :=
-      (((storeU8_touch hb1 (by show _ ≤ (d + 8).toNat; aw) (by show (d + 8).toNat + 1 ≤ _; aw)).trans
-        (storeU8_touch hb2 (by show _ ≤ (d + 9).toNat; aw) (by show (d + 9).toNat + 1 ≤ _; aw))).trans
-        (storeU8_touch hb3 (by show _ ≤ (d + 10).toNat; aw)
-          (by show (d + 10).toNat + 1 ≤ _; aw))).trans
-        (storeU32_touch hL (by show _ ≤ (d + 12).toNat; aw) (by show (d + 12).toNat + 4 ≤ _; aw)
+    -- everything after the three copies leaves bytes 48 to 80 and 288 to 352 as they were
+    have G : (d.toNat + 352 ≤ 2 ^ 64) → ∀ x : UInt64, (x.toNat < d.toNat ∨
+        (d.toNat + 48 ≤ x.toNat ∧ x.toNat < d.toNat + 80) ∨ d.toNat + 288 ≤ x.toNat) →
+        s'.mem x = cr.mem x := by
+      intro hd352 x hx
+      have e80 : (d + offCollection).toNat = d.toNat + 80 := by show (d + 80).toNat = _; aw
+      have e112 : (d + offName).toNat = d.toNat + 112 := by show (d + 112).toNat = _; aw
+      have e144 : (d + offUri).toNat = d.toNat + 144 := by show (d + 144).toNat = _; aw
+      obtain ⟨C3, -⟩ := pubkeyCopy_run hc3 (by omega)
+      have M1 := memcpy_touch hm1 (by omega)
+      have M2 := memcpy_touch hm2 (by omega)
+      rw [e80] at C3
+      rw [e112] at M1
+      rw [e144] at M2
+      have H1 : Touch cr c5 (d.toNat + 80) (d.toNat + 288) :=
+        ((C3.mono (by omega) (by omega)).trans (M1.mono (by omega) (by omega))).trans
+          (M2.mono (by omega) (by omega))
+      have L1 : Touch c5 s2 d.toNat (d.toNat + 48) :=
+        (((storeU8_touch hb1 (by show _ ≤ (d + 8).toNat; aw) (by show (d + 8).toNat + 1 ≤ _; aw)).trans
+          (storeU8_touch hb2 (by show _ ≤ (d + 9).toNat; aw) (by show (d + 9).toNat + 1 ≤ _; aw))).trans
+          (storeU8_touch hb3 (by show _ ≤ (d + 10).toNat; aw)
+            (by show (d + 10).toNat + 1 ≤ _; aw))).trans
+          (storeU32_touch hL (by show _ ≤ (d + 12).toNat; aw) (by show (d + 12).toNat + 4 ≤ _; aw)
+            (by omega))
+      have H2 : Touch s2 sb (d.toNat + 80) (d.toNat + 288) :=
+        (storeU64_touch hA (by show _ ≤ (d + 272).toNat; aw) (by show (d + 272).toNat + 8 ≤ _; aw)
+          (by omega)).trans
+        (storeU64_touch hB (by show _ ≤ (d + 280).toNat; aw) (by show (d + 280).toNat + 8 ≤ _; aw)
           (by omega))
-    have H2 : Touch s2 sb (d.toNat + 80) (d.toNat + 288) :=
-      (storeU64_touch hA (by show _ ≤ (d + 272).toNat; aw) (by show (d + 272).toNat + 8 ≤ _; aw)
-        (by omega)).trans
-      (storeU64_touch hB (by show _ ≤ (d + 280).toNat; aw) (by show (d + 280).toNat + 8 ≤ _; aw)
-        (by omega))
-    have L2 : Touch sb s' d.toNat (d.toNat + 48) :=
-      ((((storeU64_touch h3 (by show _ ≤ (d + 0).toNat; aw) (by show (d + 0).toNat + 8 ≤ _; aw)
-        (by omega)).trans
-      (storeU64_touch h4 (by show _ ≤ (d + 16).toNat; aw) (by show (d + 16).toNat + 8 ≤ _; aw)
-        (by omega))).trans
-      (storeU64_touch h5 (by show _ ≤ (d + 24).toNat; aw) (by show (d + 24).toNat + 8 ≤ _; aw)
-        (by omega))).trans
-      (storeU64_touch h6 (by show _ ≤ (d + 32).toNat; aw) (by show (d + 32).toNat + 8 ≤ _; aw)
-        (by omega))).trans
-      (storeU64_touch h (by show _ ≤ (d + 40).toNat; aw) (by show (d + 40).toNat + 8 ≤ _; aw)
-        (by omega))
-    have G : ∀ x : UInt64, (x.toNat < d.toNat ∨ (d.toNat + 48 ≤ x.toNat ∧ x.toNat < d.toNat + 80) ∨
-        d.toNat + 288 ≤ x.toNat) → s'.mem x = c2.mem x := fun x hx =>
-      (L2.frame x (by omega)).trans <| (H2.frame x (by omega)).trans <|
+      have L2 : Touch sb s' d.toNat (d.toNat + 48) :=
+        ((((storeU64_touch h3 (by show _ ≤ (d + 0).toNat; aw) (by show (d + 0).toNat + 8 ≤ _; aw)
+          (by omega)).trans
+        (storeU64_touch h4 (by show _ ≤ (d + 16).toNat; aw) (by show (d + 16).toNat + 8 ≤ _; aw)
+          (by omega))).trans
+        (storeU64_touch h5 (by show _ ≤ (d + 24).toNat; aw) (by show (d + 24).toNat + 8 ≤ _; aw)
+          (by omega))).trans
+        (storeU64_touch h6 (by show _ ≤ (d + 32).toNat; aw) (by show (d + 32).toNat + 8 ≤ _; aw)
+          (by omega))).trans
+        (storeU64_touch h (by show _ ≤ (d + 40).toNat; aw) (by show (d + 40).toNat + 8 ≤ _; aw)
+          (by omega))
+      exact (L2.frame x (by omega)).trans <| (H2.frame x (by omega)).trans <|
         (L1.frame x (by omega)).trans (H1.frame x (by omega))
-    refine ⟨?_, ?_⟩
-    · rw [← B1 (by omega) (by omega)]
-      exact VerifyNames.readBytes_eq_of_mem_eq (by omega) fun x h1 h2 =>
-        (G x (by omega)).trans (C2.frame x (by omega))
-    · exact ((VerifyNames.readBytes_eq_of_mem_eq (by omega) fun x h1 h2 => G x (by omega)).trans
-        (B2 (by omega) (by omega))).trans
-        (VerifyNames.readBytes_eq_of_mem_eq (by omega) fun x h1 h2 => C1.frame x (by omega))
+    -- and each copy writes only its own 32 bytes
+    have K : (d.toNat + 352 ≤ 2 ^ 64) → Touch t c1 (d.toNat + 48) (d.toNat + 80) ∧
+        Touch c1 c2 (d.toNat + 288) (d.toNat + 320) ∧ Touch c2 cr (d.toNat + 320) (d.toNat + 352) := by
+      intro hd352
+      have e48 : (d + offTreasury).toNat = d.toNat + 48 := by show (d + 48).toNat = _; aw
+      have e288 : (d + offCreator).toNat = d.toNat + 288 := by show (d + 288).toNat = _; aw
+      have e320 : (d + offRoot).toNat = d.toNat + 320 := by show (d + 320).toNat = _; aw
+      obtain ⟨C1, -⟩ := pubkeyCopy_run hc1 (by omega)
+      obtain ⟨C2, -⟩ := pubkeyCopy_run hc2 (by omega)
+      obtain ⟨CR, -⟩ := pubkeyCopy_run hcr (by omega)
+      rw [e48] at C1
+      rw [e288] at C2
+      rw [e320] at CR
+      exact ⟨C1, C2, CR⟩
+    clear hc3 hm1 hm2 hb1 hb2 hb3 hL hA hB h3 h4 h5 h6 h
+    refine ⟨fun hd352 hix hdis => ?_, fun hd352 hix hdis => ?_⟩
+    · obtain ⟨C1, C2, CR⟩ := K hd352
+      have e48 : (d + offTreasury).toNat = d.toNat + 48 := by show (d + 48).toNat = _; aw
+      have e288 : (d + offCreator).toNat = d.toNat + 288 := by show (d + 288).toNat = _; aw
+      have i48 : (ixPtr + ixTreasury).toNat = ixPtr.toNat + 48 := by show (ixPtr + 48).toNat = _; aw
+      have i80 : (ixPtr + ixCreator).toNat = ixPtr.toNat + 80 := by show (ixPtr + 80).toNat = _; aw
+      have B1 := (pubkeyCopy_run hc1 (by omega)).2
+      have B2 := (pubkeyCopy_run hc2 (by omega)).2
+      refine ⟨?_, ?_⟩
+      · rw [← B1 (by omega) (by omega)]
+        exact VerifyNames.readBytes_eq_of_mem_eq (by omega) fun x h1 h2 =>
+          (G hd352 x (by omega)).trans <| (CR.frame x (by omega)).trans (C2.frame x (by omega))
+      · exact ((VerifyNames.readBytes_eq_of_mem_eq (by omega) fun x h1 h2 =>
+            (G hd352 x (by omega)).trans (CR.frame x (by omega))).trans
+          (B2 (by omega) (by omega))).trans
+          (VerifyNames.readBytes_eq_of_mem_eq (by omega) fun x h1 h2 => C1.frame x (by omega))
+    · obtain ⟨C1, C2, CR⟩ := K hd352
+      have e320 : (d + offRoot).toNat = d.toNat + 320 := by show (d + 320).toNat = _; aw
+      have i112 : (ixPtr + ixRoot).toNat = ixPtr.toNat + 112 := by show (ixPtr + 112).toNat = _; aw
+      have BR := (pubkeyCopy_run hcr (by omega)).2
+      exact ((VerifyNames.readBytes_eq_of_mem_eq (by omega) fun x h1 h2 => G hd352 x (by omega)).trans
+          (BR (by omega) (by omega))).trans
+        (VerifyNames.readBytes_eq_of_mem_eq (by omega) fun x h1 h2 =>
+          (C2.frame x (by omega)).trans (C1.frame x (by omega)))
 
 /-- An opening that goes through passed every check, and left the drop's account marked open, with the
 cap, the price, the limit per wallet, the start and the stop it was given, nothing minted and nothing
@@ -741,9 +812,38 @@ theorem openDrop_records_treasury_and_creator (a0 : AccountView) (progId ixPtr :
           = t.readBytes (ixPtr + ixTreasury) 32 ∧
         s'.readBytes (AccountView.dataPtr o.drop + offCreator) 32
           = t.readBytes (ixPtr + ixCreator) 32) := by
-  obtain ⟨o, _, t0, t, accs, data, dataLen, ho, _, hcall, _, _, _, _, _, _, hrec⟩ :=
+  obtain ⟨o, _, t0, t, accs, data, dataLen, ho, _, hcall, _, _, _, _, _, _, hrec, _⟩ :=
     openDrop_run a0 progId ixPtr ixLen s s' h
   exact ⟨o, t0, t, accs, data, dataLen, ho, hcall, hrec⟩
+
+/-- **An opening records the root of the allowlist it is told.** An opening is given, after the
+treasury's address and the creator's, 32 bytes more in its data: the root of the tree of the wallets
+that may claim, or zeros for a drop anyone may claim from. An opening that goes through leaves them in
+the drop's account, at `offRoot`: they are the 32 bytes at `ixRoot` of the instruction's data, as that
+data is in `t`, the state the call to Metaplex Core left, which is where the opening copies them from.
+That is the root every claim on the drop is then checked against
+(`LeanDrop.VerifyAllowlist.allowRule_ok`).
+
+What is assumed: the drop's 352 bytes of data and the 144 bytes the instruction's data begins with do
+not wrap around `2^64` and do not overlap, as they do not in an instruction's input, where the data
+comes after the accounts.
+
+As with the treasury and the creator, nothing is said here of how the instruction's data in `t`
+relates to the data the opening began with. -/
+theorem openDrop_records_root (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64)
+    (s s' : SvmState) (h : openDrop a0 progId ixPtr ixLen s = .ok () s') :
+    ∃ (o : OpenArgs) (t0 t : SvmState) (accs data dataLen : UInt64),
+      OpenChecked s a0 progId ixPtr ixLen o ∧
+      coreCreateCollectionSigned accs data dataLen (AccountView.keyPtr o.drop)
+        (s.readU8 (ixPtr + ixCollBump)) t0 = .ok () t ∧
+      ((AccountView.dataPtr o.drop).toNat + 352 ≤ 2 ^ 64 → ixPtr.toNat + 144 ≤ 2 ^ 64 →
+        (ixPtr.toNat + 144 ≤ (AccountView.dataPtr o.drop).toNat ∨
+          (AccountView.dataPtr o.drop).toNat + 352 ≤ ixPtr.toNat) →
+        s'.readBytes (AccountView.dataPtr o.drop + offRoot) 32
+          = t.readBytes (ixPtr + ixRoot) 32) := by
+  obtain ⟨o, _, t0, t, accs, data, dataLen, ho, _, hcall, _, _, _, _, _, _, _, hroot⟩ :=
+    openDrop_run a0 progId ixPtr ixLen s s' h
+  exact ⟨o, t0, t, accs, data, dataLen, ho, hcall, hroot⟩
 
 /-- So a drop that opens is the model's `opened` drop of the cap and price it was given, which is
 sound, and whose whole sale fits in 64 bits: `LeanDrop.Verify.claimStep_succeeds` then says no claim on

@@ -6,6 +6,7 @@ import LeanDrop.VerifyCollection
 import LeanDrop.VerifyNames
 import LeanDrop.VerifyReceipts
 import LeanDrop.VerifyWindow
+import LeanDrop.VerifyAllowlist
 import LeanDrop.VerifyFrame
 import LeanDrop.VerifyHandBack
 -- What each theorem rests on: Lean's own axioms at most, and no `sorryAx` anywhere.
@@ -80,6 +81,28 @@ import LeanDrop.VerifyHandBack
 #print axioms LeanDrop.VerifyWindow.handBackRule_eq
 #print axioms LeanDrop.VerifyWindow.handBackRule_not_over
 #print axioms LeanDrop.VerifyWindow.handBackRule_succeeds
+-- The allowlist (LeanDrop.VerifyAllowlist): going up a Merkle tree by SHA-256 (lean-svm's `Sha256.hash`),
+-- the rule as a claim applies it, and what it refuses
+#print axioms LeanDrop.VerifyAllowlist.merkleUp_run
+#print axioms LeanDrop.VerifyAllowlist.merkleUp_ok
+#print axioms LeanDrop.VerifyAllowlist.merkleUp_runs
+#print axioms LeanDrop.VerifyAllowlist.allowRule_run
+#print axioms LeanDrop.VerifyAllowlist.allowRule_frame
+#print axioms LeanDrop.VerifyAllowlist.allowRule_ok
+#print axioms LeanDrop.VerifyAllowlist.allowRule_eq
+#print axioms LeanDrop.VerifyAllowlist.allowRule_passes_or_not_allowed
+#print axioms LeanDrop.VerifyAllowlist.allowRule_not_allowed
+-- the model of the tree: a wallet on the list has a proof, and a proof that climbs to the root from
+-- anywhere else comes with a collision of SHA-256
+#print axioms LeanDrop.VerifyAllowlist.climb_proofFor
+#print axioms LeanDrop.VerifyAllowlist.listed_wallet_has_proof
+#print axioms LeanDrop.VerifyAllowlist.climb_to_root
+#print axioms LeanDrop.VerifyAllowlist.allowed_wallet_is_listed
+-- copying an address, which the allowlist and an opening both do
+#print axioms LeanDrop.VerifyAllowlist.rawLoadU64_ok
+#print axioms LeanDrop.VerifyAllowlist.rawStoreU64_ok
+#print axioms LeanDrop.VerifyAllowlist.words_bytes
+#print axioms LeanDrop.VerifyAllowlist.pubkeyCopy_run
 -- What the instructions write (LeanDrop.VerifyWrites). The two about a claim's counts also rest on
 -- lean-svm's lemmas about reading back an 8-byte write, which lean-svm proved with bv_decide: a SAT
 -- solver whose certificates Lean checks by running compiled code (the `_native.bv_decide.ax_*` entries).
@@ -92,14 +115,14 @@ import LeanDrop.VerifyHandBack
 #print axioms LeanDrop.VerifyWrites.openDrop_opens
 #print axioms LeanDrop.VerifyWrites.claim_counts_the_wallet
 #print axioms LeanDrop.VerifyWrites.claim_was_in_the_window
--- The treasury and the creator an opening records, and the copying they are read back through
-#print axioms LeanDrop.VerifyWrites.rawLoadU64_ok
-#print axioms LeanDrop.VerifyWrites.rawStoreU64_ok
-#print axioms LeanDrop.VerifyWrites.words_bytes
-#print axioms LeanDrop.VerifyWrites.pubkeyCopy_run
+-- and that, on a drop with an allowlist, it carried a proof for its buyer
+#print axioms LeanDrop.VerifyWrites.claim_was_allowed
+-- The treasury, the creator and the allowlist's root an opening records, and the copying they are
+-- read back through
 #print axioms LeanDrop.VerifyWrites.memcpyLoop_touch
 #print axioms LeanDrop.VerifyWrites.memcpy_touch
 #print axioms LeanDrop.VerifyWrites.openDrop_records_treasury_and_creator
+#print axioms LeanDrop.VerifyWrites.openDrop_records_root
 -- The collection an opening makes (LeanDrop.VerifyCollection): the authority's address by SHA-256
 -- (lean-svm's `Sha256.hash`), what an opening checks of the collection once Metaplex Core has made it,
 -- and the bytes handed to Core to make it
@@ -129,6 +152,7 @@ import LeanDrop.VerifyHandBack
 #print axioms LeanDrop.VerifyFrame.claim_keeps_cap_and_price
 #print axioms LeanDrop.VerifyFrame.receipt_above
 #print axioms LeanDrop.VerifyFrame.claim_adds_one_to_the_receipt
+#print axioms LeanDrop.VerifyFrame.claim_carried_a_proof
 #print axioms LeanDrop.VerifyFrame.systemModelled_with
 -- Handing the collection back (LeanDrop.VerifyHandBack): what a handing back checked and found, that
 -- its call to Metaplex Core and the rest of it leave the drop's account alone, and whose the collection

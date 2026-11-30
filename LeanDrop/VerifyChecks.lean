@@ -400,7 +400,7 @@ structure OpenChecked (s : SvmState) (a0 : AccountView) (progId ixPtr : Ptr) (ix
   coll_name_fits : o.collNameLen.toNat ≤ 32
   coll_uri_fits : o.collUriLen.toNat ≤ 128
   creators_fit : o.creators.toNat ≤ 5
-  /-- and the data is exactly as long as they say: the 112 bytes before the strings, the two prefixes,
+  /-- and the data is exactly as long as they say: the 144 bytes before the strings, the two prefixes,
   the collection's name and URI, and 33 bytes for each creator -/
   length : ixLen = ixHeader + o.nameLen + o.uriLen + o.collNameLen + o.collUriLen + o.creators * 33
   /-- at least one NFT, and a whole sale that fits in 64 bits (`openStep`) -/

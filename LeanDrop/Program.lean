@@ -33,16 +33,16 @@ Drop account (352 bytes, owned by the program; created by whoever opens the drop
     [272..280] when claims start, in seconds since 1970 (0: at once)
     [280..288] when they stop (0: never)
     [288..320] who may take the collection back once the drop is over (zeros: no one)
-    [320..352] not used
+    [320..352] the root of the drop's allowlist (zeros: anyone may claim)
 
     0 OpenDrop   [0, bump, nameLen u8, uriLen u8, cap u64, price u64, perWallet u32, start u64,
                   stop u64, collection bump u8, collection name length u8, collection URI length u8,
                   royalty creators u8, royalty u16 (hundredths of a percent), 2 unused,
-                  treasury (32 bytes), creator (32 bytes),
+                  treasury (32 bytes), creator (32 bytes), allowlist root (32 bytes),
                   name…, uri…, collection name…, collection URI…, creators (address, percent u8)…]
                  drop (W,S), collection (W), authority, payer (W,S),
                  system program, Metaplex Core program
-    1 Claim      [1]
+    1 Claim      [1], and on a drop with an allowlist [1, path u32, proof (32 bytes each)…]
                  buyer (W,S), drop (W), authority, treasury (W), collection (W), asset (W,S),
                  system program, Metaplex Core program,
                  and, on a drop with a limit per wallet, the buyer's receipt (W)
@@ -93,6 +93,18 @@ After that the collection is the creator's as any Core collection is its update 
 change its name and URI and those of the NFTs in it, and mint into it. The royalties, which have no
 authority, stay as they are.
 
+## An allowlist
+
+A drop can be opened with the root of a Merkle tree of the wallets that may claim from it; the list
+itself is kept off chain. A claim on such a drop carries a proof for its buyer: the hashes beside the
+path from the buyer's leaf up to the root, lowest first, and a number whose bit `i` says on which side
+the `i`th of them goes (0: the path so far is the left half and the proof's hash the right). A leaf is
+the SHA-256 of a zero byte and the wallet's address, and what is above two hashes is the SHA-256 of a
+one byte and the two of them: the two bytes keep a leaf from being taken for what is above two others.
+`allowRule` works its way up from the buyer's leaf and refuses unless it arrives at the drop's root.
+
+A root of zeros is no allowlist: anyone may claim.
+
 ## A time to start and a time to stop
 
 A drop can say when claims start and when they stop, each in seconds since 1970 as Solana's clock
@@ -136,6 +148,7 @@ abbrev offUri        : UInt64 := 144
 abbrev offStart      : UInt64 := 272
 abbrev offStop       : UInt64 := 280
 abbrev offCreator    : UInt64 := 288
+abbrev offRoot       : UInt64 := 320
 abbrev dropSize      : UInt64 := 352
 /-- A receipt: how many NFTs of a drop a wallet has claimed. -/
 abbrev receiptSize   : UInt64 := 8
@@ -164,8 +177,10 @@ abbrev ixRoyalty     : UInt64 := 44
 /-- The treasury's address, and then the creator's: 32 bytes each. -/
 abbrev ixTreasury    : UInt64 := 48
 abbrev ixCreator     : UInt64 := 80
+/-- The root of the allowlist: 32 bytes, zeros for none. -/
+abbrev ixRoot        : UInt64 := 112
 /-- The length of an opening's data before its strings. -/
-abbrev ixHeader      : UInt64 := 112
+abbrev ixHeader      : UInt64 := 144
 
 /-- A claim on a drop that has minted its cap: custom error 6001, a number neither the system program
 nor Metaplex Core uses, whose own errors a failed claim can also end with. -/
@@ -174,6 +189,10 @@ abbrev errSoldOut : UInt64 := 6001
 abbrev errNotStarted : UInt64 := 6003
 /-- A claim at or after the drop's stop: custom error 6004. -/
 abbrev errStopped : UInt64 := 6004
+/-- A claim, on a drop with an allowlist, whose proof does not lead to the drop's root: custom error 6006. -/
+abbrev errNotAllowed : UInt64 := 6006
+/-- The longest proof a claim may carry: a tree of 2^32 wallets. -/
+abbrev maxProof : UInt64 := 32
 /-- Handing back the collection of a drop that is not over: custom error 6005. -/
 abbrev errNotOver : UInt64 := 6005
 /-- A claim by a wallet that has claimed as many as the drop allows one wallet: custom error 6002. -/
@@ -657,6 +676,7 @@ structure OpenArgs where
     checkPlain o.collection
   pubkeyCopy (d + offTreasury) (ixPtr + ixTreasury)
   pubkeyCopy (d + offCreator) (ixPtr + ixCreator)
+  pubkeyCopy (d + offRoot) (ixPtr + ixRoot)
   pubkeyCopy (d + offCollection) (AccountView.keyPtr o.collection)
   memcpy (d + offName) (ixPtr + ixHeader) o.nameLen
   memcpy (d + offUri) (ixPtr + ixHeader + o.nameLen) o.uriLen
@@ -871,6 +891,71 @@ does for its collection's. Someone who sees a claim before it lands can make it 
     let now ← loadU64 clock 32
     windowStep start stop now
 
+/-- Up a Merkle tree from the hash at `buf + 8`, by the `fuel` hashes at `sib`, 32 bytes each: at each
+level the hash becomes the SHA-256 of a one byte, itself and the next of those hashes, in the order the
+lowest bit of `path` says (0: itself first), and `path` moves on by a bit.
+
+`buf` is 120 bytes: at 0 the byte 1; at 8 the hash; at 40 where the next one is made; and at 72 three
+slices for `sha256`, of which the first (that byte) and the lengths of the other two are already set. -/
+def merkleUp (buf sib : Ptr) (path fuel : UInt64) : SolanaM Unit := do
+  if h : fuel = 0 then
+    return ()
+  else
+    let cur := buf + 8
+    let out := buf + 40
+    let slices := buf + 72
+    if path &&& 1 == 0 then
+      storeU64 slices 16 cur
+      storeU64 slices 32 sib
+    else
+      storeU64 slices 16 sib
+      storeU64 slices 32 cur
+    let rc ← sha256 slices 3 out
+    SolanaM.require (rc == 0) rc
+    pubkeyCopy cur out
+    merkleUp buf (sib + 32) (path >>> 1) (fuel - 1)
+termination_by fuel.toNat
+decreasing_by
+  have h1 : (1 : UInt64).toNat = 1 := rfl
+  have hpos : 0 < fuel.toNat := by
+    have hne : fuel.toNat ≠ 0 := fun hz => h (UInt64.toNat_inj.mp (by rw [hz]; rfl))
+    omega
+  change (fuel - 1).toNat < fuel.toNat
+  rw [UInt64.toNat_sub_of_le, h1]
+  · omega
+  · exact UInt64.le_iff_toNat_le.mpr (by rw [h1]; omega)
+
+/-- The drop's rule on who may claim, applied to a claim by the wallet whose address is at `buyerKey`,
+with the instruction data at `ixPtr`, `ixLen` bytes of it. A drop with no allowlist (a root of zeros)
+asks nothing. On one with an allowlist the data is `[1, path u32, proof…]`, the proof being at most
+`maxProof` hashes of 32 bytes, and going up from the buyer's leaf by that proof must give the drop's
+root (`merkleUp`); a leaf is the SHA-256 of a zero byte and the wallet's address. -/
+@[noinline] def allowRule (d buyerKey ixPtr : Ptr) (ixLen : UInt64) : SolanaM Unit := do
+  let r0 ← loadU64 d offRoot
+  let r1 ← loadU64 d (offRoot + 8)
+  let r2 ← loadU64 d (offRoot + 16)
+  let r3 ← loadU64 d (offRoot + 24)
+  if r0 != 0 || r1 != 0 || r2 != 0 || r3 != 0 then
+    SolanaM.require (ixLen >= 5) Err.invalidInstructionData
+    let k := (ixLen - 5) / 32
+    SolanaM.require (k <= maxProof && ixLen == 5 + 32 * k) Err.invalidInstructionData
+    let path := (← loadU32 ixPtr 1).toUInt64
+    let buf ← stackAlloc 120
+    let slices := buf + 72
+    -- the leaf: a zero byte and the buyer's address
+    storeU8 buf 0 0
+    storeU64 slices 0  buf
+    storeU64 slices 8  1
+    storeU64 slices 16 buyerKey
+    storeU64 slices 24 32
+    let rc ← sha256 slices 2 (buf + 8)
+    SolanaM.require (rc == 0) rc
+    -- and up from it
+    storeU8 buf 0 1
+    storeU64 slices 40 32
+    merkleUp buf (ixPtr + 5) path k
+    SolanaM.require (← pubkeyEq (buf + 8) (d + offRoot)) errNotAllowed
+
 /-- The drop's rule on how many one wallet may claim, applied to a claim given `n` accounts: where to
 write the wallet's new count, and that count. On a drop with no such rule the claim has its eight
 accounts and there is nothing to write, which is `0` for the place. On a drop with one, the ninth
@@ -888,7 +973,7 @@ account is the buyer's receipt (`receiptCount`), and the count must be below the
     let newCount ← receiptStep count limit
     return (AccountView.dataPtr receipt, newCount)
 
-@[noinline] def claim (a0 : AccountView) (n : UInt64) (progId : Ptr) : SolanaM Unit := do
+@[noinline] def claim (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : UInt64) : SolanaM Unit := do
   let c ← claimAccounts a0 progId
   let d := AccountView.dataPtr c.drop
   let minted ← loadU64 d offMinted
@@ -899,6 +984,8 @@ account is the buyer's receipt (`receiptCount`), and the count must be below the
   let (number, newCollected) ← claimStep minted cap price collected
   -- the time, if the drop has a start or a stop (windowRule)
   windowRule d
+  -- whether the buyer is on the drop's allowlist, if it has one (allowRule)
+  allowRule d (AccountView.keyPtr c.buyer) ixPtr ixLen
   -- the wallet's own count, if the drop limits it (walletRule)
   let limit := (← loadU32 d offLimit).toUInt64
   let (receiptData, newCount) ← walletRule c n progId limit
@@ -918,7 +1005,7 @@ def entrypoint (input : Ptr) : SolanaM Unit := do
   else if op == 1 then
     -- eight accounts, or nine with a receipt: which of the two is the drop's to say (walletRule)
     SolanaM.require (n == 8 || n == 9) Err.notEnoughAccountKeys
-    claim a0 n progId
+    claim a0 n progId ix.ptr ix.len
   else if op == 2 then
     SolanaM.require (n == 6) Err.notEnoughAccountKeys
     handBack a0 progId
