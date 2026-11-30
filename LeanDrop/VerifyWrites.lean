@@ -15,10 +15,9 @@ before and after are one step of `LeanDrop.Math.claim`.
 `openDrop_ok` and `openDrop_opens`: an opening that goes through passed its checks and left the drop as
 `LeanDrop.Math.opened` of the cap and price it was given, which is sound.
 
-What these do not say: that the rest of the drop's account (its cap, its price, its prefixes) is the
-same after a claim's calls to the system program and Metaplex Core as before them. `claim` has no write
-to them, and Solana lets no other program write to an account this program owns, but that is the
-runtime's rule and is not proven here.
+What these do not say is that the rest of the drop's account (its cap, its price, its prefixes) is the
+same after a claim's calls to the system program and Metaplex Core as before them. That is
+`LeanDrop.VerifyFrame`.
 
 The one assumption is that the first 48 bytes of the drop account's data do not run off the end of the
 64-bit address space, as no account's can.
