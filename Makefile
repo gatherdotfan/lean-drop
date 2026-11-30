@@ -1,11 +1,10 @@
 # make            the program: build/lean_drop.so (checks every proof first; needs Lean 4.36: lean-toolchain)
 # make test       run it in LiteSVM (Agave's runtime) beside the real Metaplex Core program
 # make proofs     what each theorem rests on
-# make fixtures   Metaplex Core as it is on mainnet, for the tests (needs the Solana CLI)
+# make fixtures   Metaplex Core as it is on mainnet, for the tests
 # make diff       the compiled program beside the Lean definition, on random instructions (N=3000)
 # make onchain PROGRAM=<address> [URL=…]   is that program this commit's build, the one the proofs are about?
 LAKE ?= $(shell command -v lake || echo $(HOME)/.elan/bin/lake)
-CORE := CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d
 
 build/lean_drop.so: LeanDrop.lean LeanDrop/*.lean lakefile.toml lean-toolchain
 	$(LAKE) build
@@ -15,7 +14,7 @@ build/lean_drop.so: LeanDrop.lean LeanDrop/*.lean lakefile.toml lean-toolchain
 
 tests/fixtures/mpl_core.so:
 	mkdir -p tests/fixtures
-	solana program dump $(CORE) tests/fixtures/mpl_core.so --url mainnet-beta
+	python3 scripts/fetch-core.py tests/fixtures/mpl_core.so
 
 fixtures: tests/fixtures/mpl_core.so
 

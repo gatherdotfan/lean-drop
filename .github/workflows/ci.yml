@@ -1,6 +1,8 @@
 # Checks every proof and builds the program on Linux and on macOS, then compares the two builds byte for
 # byte: the program a commit gives must not depend on the machine that built it, or nobody could check
-# that a deployed program is this source's (`make onchain`).
+# that a deployed program is this source's (`make onchain`). On Linux it then runs the program: the
+# LiteSVM checks beside the real Metaplex Core (`make test`), and the compiled program beside the Lean
+# definition on random instructions (`make diff`).
 name: ci
 on:
   push:
@@ -39,6 +41,33 @@ jobs:
           h=$(shasum -a 256 build/lean_drop.so | cut -c1-64)
           echo "${{ matrix.name }}=$h" >> "$GITHUB_OUTPUT"
           echo "\`build/lean_drop.so\` on ${{ matrix.name }}: \`$h\` ($(wc -c < build/lean_drop.so | tr -d ' ') bytes)" >> "$GITHUB_STEP_SUMMARY"
+      - name: Metaplex Core, as on mainnet
+        if: matrix.name == 'linux'
+        uses: actions/cache@v4
+        with:
+          path: tests/fixtures
+          key: mpl-core-${{ github.run_id }}
+          restore-keys: mpl-core-
+      - name: The tests' Rust
+        if: matrix.name == 'linux'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            tests/target
+          key: tests-${{ hashFiles('tests/Cargo.lock') }}
+      - name: The program beside the real Metaplex Core
+        if: matrix.name == 'linux'
+        run: |
+          # as it is on mainnet now, or, if no node answers, the copy kept from an earlier run
+          python3 scripts/fetch-core.py tests/fixtures/mpl_core.fresh && mv tests/fixtures/mpl_core.fresh tests/fixtures/mpl_core.so || echo "mainnet could not be reached: using the copy kept from an earlier run"
+          make fixtures
+          echo "Metaplex Core: \`$(shasum -a 256 tests/fixtures/mpl_core.so | cut -c1-64)\`" >> "$GITHUB_STEP_SUMMARY"
+          make test
+      - name: The compiled program beside the Lean definition
+        if: matrix.name == 'linux'
+        run: make diff
   reproducible:
     needs: build
     runs-on: ubuntu-latest
