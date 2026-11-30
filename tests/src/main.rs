@@ -694,6 +694,56 @@ fn around_the_drop(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
     r.check("which is what Core would allow there: a delegate mints into the collection directly", res.is_ok() && collection_counts(&c, &collection.pubkey()) == (1, 1), res.err().unwrap_or_default());
 }
 
+/// Core's UpdateV1: a new name for an asset of a collection, with `authority` signing.
+fn core_rename_ix(asset: &Address, collection: &Address, payer: &Address, authority: &Address, name: &str) -> Instruction {
+    let mut data = vec![15u8, 1];
+    borsh_str(&mut data, name.as_bytes());
+    data.extend_from_slice(&[0, 0]);
+    Instruction {
+        program_id: CORE,
+        accounts: vec![
+            AccountMeta::new(*asset, false),
+            AccountMeta::new_readonly(*collection, false),
+            AccountMeta::new(*payer, true),
+            AccountMeta::new_readonly(*authority, true),
+            AccountMeta::new_readonly(SYSTEM, false),
+            AccountMeta::new_readonly(CORE, false),
+        ],
+        data,
+    }
+}
+
+/// Who can change an NFT after it is claimed? Core takes an asset's update authority to be its
+/// collection's address, and the collection signed its own creation, so its creator holds that key.
+fn after_the_claim(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
+    println!("--- who can change a claimed NFT");
+    let mut c = Chain::new(drop_so, core_so);
+    let creator = c.funded(10 * SOL);
+    let key = Keypair::new();
+    let (auth, bump) = Address::find_program_address(&[b"auth", key.pubkey().as_ref()], &c.program);
+    let collection = Keypair::new();
+    let ix = create_collection_ix(&collection.pubkey(), &auth, &creator.pubkey(), "Kept Key");
+    c.send(&[ix], &[&creator, &collection]).expect("the collection");
+    let d = Drop { key: key.pubkey(), auth, bump, treasury: creator.pubkey(), collection: collection.pubkey(), cap: 2, price: 0, name: "Mine #".into(), uri: "u/".into() };
+    open(&mut c, &d, &key).expect("the drop does not open");
+    let buyer = c.funded(SOL);
+    let (asset, _) = claim(&mut c, &d, &buyer).expect("a claim");
+    let before = read_asset(&c, &asset).map(|a| a.name).unwrap_or_default();
+    // the creator, signing with the collection's own keypair
+    let ix = core_rename_ix(&asset, &collection.pubkey(), &creator.pubkey(), &collection.pubkey(), "Renamed by the creator");
+    let res = c.send(&[ix], &[&creator, &collection]);
+    let after = read_asset(&c, &asset).map(|a| a.name).unwrap_or_default();
+    println!("      the NFT was \"{before}\"; UpdateV1 signed by the collection's keypair: {}; it is now \"{after}\"", if res.is_ok() { "went through".to_string() } else { format!("refused ({})", res.clone().unwrap_err().chars().take(60).collect::<String>()) });
+    // A known limit, stated in the README: this goes through. The check is that it still does, so that
+    // a change in Core, or a fix here, is noticed.
+    r.check("known limit: the collection's keypair renames a buyer's NFT", res.is_ok() && after == "Renamed by the creator", String::new());
+    // and a stranger, for comparison
+    let stranger = c.funded(SOL);
+    let ix = core_rename_ix(&asset, &collection.pubkey(), &stranger.pubkey(), &stranger.pubkey(), "Renamed by a stranger");
+    let res = c.send(&[ix], &[&stranger]);
+    r.refused("a stranger renaming it", res);
+}
+
 struct Rng(u64);
 impl Rng {
     fn next(&mut self) -> u64 {
@@ -792,6 +842,7 @@ fn main() {
     simple_drop(&mut r, &drop_so, &core_so);
     names(&mut r, &drop_so, &core_so);
     around_the_drop(&mut r, &drop_so, &core_so);
+    after_the_claim(&mut r, &drop_so, &core_so);
     refusals(&mut r, &drop_so, &core_so);
     random_run(&mut r, &drop_so, &core_so, 1500);
     println!("\n{} passed, {} failed", r.passed, r.failed);
