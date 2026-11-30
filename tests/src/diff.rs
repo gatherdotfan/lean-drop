@@ -100,9 +100,11 @@ struct Entry {
 /// How much of each account's data is compared. A drop is 272 bytes; what is sent to Core at most 216.
 const DATA: usize = 280;
 
-/// Keys a transaction cannot have writable, whatever an instruction asks.
+/// Keys a transaction cannot have writable, whatever an instruction asks: the runtime's reserved keys,
+/// of which the system program is the one used here, and the program the transaction calls. Another
+/// program named as an account, such as SPL Token or Metaplex Core, can be writable.
 fn demoted(c: &Chain, key: &Address) -> bool {
-    *key == SYSTEM || *key == TOKEN || *key == c.program
+    *key == SYSTEM || *key == c.program
 }
 
 /// The input Agave hands a program for `ix` (`serialize_parameters_aligned`), from the accounts as
@@ -164,6 +166,7 @@ fn code(err: &str) -> Option<u64> {
         "AccountAlreadyInitialized" => 9,
         "UninitializedAccount" => 10,
         "NotEnoughAccountKeys" => 11,
+        "InvalidSeeds" => 14,
         "IllegalOwner" => 18,
         "ArithmeticOverflow" => 24,
         _ => return None,
@@ -213,17 +216,21 @@ impl World {
         let mut drops = vec![];
         let long_name = "N".repeat(32);
         let long_uri = "u".repeat(128);
-        let shapes: [(u64, u64, &str, &str); 7] = [
-            (3, SOL / 100, "A #", "https://a.example/"),
-            (1, 0, "", ""),
-            (40, 1_000_000, &long_name, &long_uri),
-            (1000, 5, "B", "b"),
-            (2, 3 * SOL, "Dear #", "ar://dear/"),
-            (25, 0, "Free #", "ipfs://free/"),
-            (u64::MAX, 1, "Max #", "m/"),
+        // cap, price, how many to a wallet (0: any number), name and URI prefixes
+        let shapes: [(u64, u64, u32, &str, &str); 9] = [
+            (3, SOL / 100, 0, "A #", "https://a.example/"),
+            (1, 0, 0, "", ""),
+            (40, 1_000_000, 0, &long_name, &long_uri),
+            (1000, 5, 0, "B", "b"),
+            (2, 3 * SOL, 0, "Dear #", "ar://dear/"),
+            (25, 0, 0, "Free #", "ipfs://free/"),
+            (u64::MAX, 1, 0, "Max #", "m/"),
+            (500, 0, 3, "Three #", "t/"),
+            (500, 1_000, 1, "One #", "o/"),
         ];
-        for (cap, price, name, uri) in shapes {
-            let (d, key) = prepare(&mut c, cap, price, name, uri);
+        for (cap, price, limit, name, uri) in shapes {
+            let (mut d, key) = prepare(&mut c, cap, price, name, uri);
+            d.limit = limit;
             open(&mut c, &d, &key).expect("a drop does not open");
             keys.insert(d.key, key);
             drops.push(d);
@@ -267,7 +274,18 @@ impl World {
         let d = self.drops[rng.below(self.drops.len() as u64) as usize].clone();
         let buyer = self.wallets[rng.below(self.wallets.len() as u64) as usize];
         let asset = Keypair::new();
-        let ix = claim_ix(&self.c, &d, &buyer, &asset.pubkey());
+        // on a drop with a limit, the buyer's receipt, made beforehand as a wallet would (if it can pay)
+        if d.limit > 0 {
+            let receipt = receipt_address(&self.c, &d, &buyer);
+            if self.c.svm.get_account(&receipt).is_none() {
+                let ix = create_receipt_ix(&self.c, &d, &buyer, 8);
+                let key = self.keys[&buyer].insecure_clone();
+                if self.c.send(&[ix], &[&key]).is_ok() {
+                    self.pool.push(receipt);
+                }
+            }
+        }
+        let ix = claim_ix_for(&self.c, &d, &buyer, &asset.pubkey());
         self.pool.push(asset.pubkey());
         self.keys.insert(asset.pubkey(), asset);
         ix
@@ -298,6 +316,7 @@ impl World {
             collection: if rng.below(6) == 0 { self.pick(rng) } else { self.collections[rng.below(self.collections.len() as u64) as usize] },
             cap: caps[rng.below(caps.len() as u64) as usize],
             price: prices[rng.below(prices.len() as u64) as usize],
+            limit: [0, 0, 0, 1, 2, 5, u32::MAX][rng.below(7) as usize],
             name: text(rng, name_len),
             uri: text(rng, uri_len),
         };
@@ -419,10 +438,21 @@ fn compare(w: &mut World, model: &mut Model, ix: Instruction, what: &str, t: &mu
         Err(e) => Err((format!("{:?}", e.err), e.meta.logs)),
     };
 
+    // for the report: each account as it was before, and how the instruction named it
+    let described: Vec<String> = ix
+        .accounts
+        .iter()
+        .map(|m| {
+            let a = w.c.svm.get_account(&m.pubkey).unwrap_or_default();
+            let key = m.pubkey.to_string();
+            let owner = a.owner.to_string();
+            format!("{}{}{} owner {} {}B{}", &key[..6], if m.is_signer { " S" } else { "" }, if m.is_writable { " W" } else { "" }, &owner[..6], a.data.len(), if a.executable { " X" } else { "" })
+        })
+        .collect();
     let differ = |t: &mut Tally, why: String| {
         t.differ += 1;
         if t.first.is_empty() {
-            t.first = format!("{what}: {why}");
+            t.first = format!("{what}: {why}\n      its accounts: {}", described.join(" | "));
         }
     };
     match real {
