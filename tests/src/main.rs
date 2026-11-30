@@ -600,9 +600,10 @@ fn names(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
     // No drop can reach such a number by claims, so this one's account is written here as it would be.
     let name = "N".repeat(32);
     let uri = "u".repeat(128);
-    let (mut d, key) = prepare(&mut c, u64::MAX, 0, &name, &uri);
+    let (mut d, key) = prepare(&mut c, u32::MAX as u64, 0, &name, &uri);
     open(&mut c, &d, &key).expect("the drop does not open");
     let mut acct = c.svm.get_account(&d.key).unwrap();
+    acct.data[16..24].copy_from_slice(&u64::MAX.to_le_bytes());
     acct.data[32..40].copy_from_slice(&(u64::MAX - 1).to_le_bytes());
     c.svm.set_account(d.key, acct).unwrap();
     d.cap = u64::MAX;
@@ -639,12 +640,19 @@ fn refusals(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
     let res = open(&mut c, &d, &key);
     r.refused_with("a drop of no NFTs", res, "InvalidArgument");
 
-    let (d, key) = prepare(&mut c, 1 << 33, 1 << 31, "A #", "u/");
+    let most = u32::MAX as u64;
+    let (d, key) = prepare(&mut c, most, (1 << 32) + 2, "A #", "u/");
     let res = open(&mut c, &d, &key);
-    r.refused_with("a drop whose whole sale does not fit in 64 bits (2^33 NFTs at 2^31 lamports)", res, "InvalidArgument");
-    let (d, key) = prepare(&mut c, (1 << 33) - 1, 1 << 31, "A #", "u/");
+    r.refused_with("a drop whose whole sale does not fit in 64 bits (4,294,967,295 NFTs at 2^32 + 2 lamports)", res, "InvalidArgument");
+    let (d, key) = prepare(&mut c, most, (1 << 32) + 1, "A #", "u/");
     let res = open(&mut c, &d, &key);
-    r.check("and the largest one that does fit opens", res.is_ok(), res.err().unwrap_or_default());
+    r.check("and the largest one that does fit, at a lamport less, opens", res.is_ok(), res.err().unwrap_or_default());
+    let (d, key) = prepare(&mut c, most + 1, 0, "A #", "u/");
+    let res = open(&mut c, &d, &key);
+    r.refused_with("a drop of 4,294,967,296 NFTs, one more than Core can count in a collection", res, "InvalidArgument");
+    let (d, key) = prepare(&mut c, u64::MAX, 0, "A #", "u/");
+    let res = open(&mut c, &d, &key);
+    r.refused_with("a drop of as many NFTs as 64 bits can count", res, "InvalidArgument");
 
     let (d, key) = prepare(&mut c, 5, 1, &"N".repeat(33), "u/");
     let res = open(&mut c, &d, &key);
@@ -1144,6 +1152,43 @@ fn after_the_claim(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
     );
 }
 
+/// How many NFTs can a drop's collection hold? Core counts a collection's NFTs in 32 bits, which is
+/// why no drop opens for more than those can count.
+fn core_counts_in_32_bits(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
+    println!("--- the cap and Core's count");
+    let mut c = Chain::new(drop_so, core_so);
+    let buyer = c.funded(10 * SOL);
+    // No drop can mint four thousand million NFTs here, so this one's accounts are written as they
+    // would be near the end of the largest drop there can be: its collection has counted all but one.
+    let most = u32::MAX as u64;
+    let d = opened(&mut c, most, 0, "Many #", "u/");
+    let near = |c: &mut Chain, cap: u64, minted: u64, counted: u32| {
+        let mut collection = c.svm.get_account(&d.collection).unwrap();
+        let at = collection.data.len() - 8;
+        collection.data[at..at + 4].copy_from_slice(&counted.to_le_bytes());
+        collection.data[at + 4..].copy_from_slice(&counted.to_le_bytes());
+        c.svm.set_account(d.collection, collection).unwrap();
+        let mut drop = c.svm.get_account(&d.key).unwrap();
+        drop.data[16..24].copy_from_slice(&cap.to_le_bytes());
+        drop.data[32..40].copy_from_slice(&minted.to_le_bytes());
+        c.svm.set_account(d.key, drop).unwrap();
+    };
+    near(&mut c, most, most - 1, u32::MAX - 1);
+    let res = claim(&mut c, &d, &buyer);
+    let a = res.as_ref().ok().and_then(|(asset, _)| read_asset(&c, asset));
+    r.check(
+        "the last NFT of the largest drop there can be, \"Many #4294967295\", is minted",
+        a.map(|a| a.name == "Many #4294967295") == Some(true) && collection_counts(&c, &d.collection) == (u32::MAX, u32::MAX),
+        res.err().unwrap_or_default(),
+    );
+    let res = claim(&mut c, &d, &buyer);
+    r.refused_with("and the drop is then sold out", res, "Custom(6001)");
+    // why the cap stops there: were the drop to go on, Core would not
+    near(&mut c, most + 1, most, u32::MAX);
+    let res = claim(&mut c, &d, &buyer);
+    r.refused_with("what Core does past that: with the drop's own cap written one higher, Core refuses the mint", res, "Custom(16)");
+}
+
 struct Rng(u64);
 impl Rng {
     fn next(&mut self) -> u64 {
@@ -1245,6 +1290,7 @@ fn main() {
     window(&mut r, &drop_so, &core_so);
     wallet_limit(&mut r, &drop_so, &core_so);
     after_the_claim(&mut r, &drop_so, &core_so);
+    core_counts_in_32_bits(&mut r, &drop_so, &core_so);
     refusals(&mut r, &drop_so, &core_so);
     random_run(&mut r, &drop_so, &core_so, 1500);
     println!("\n{} passed, {} failed", r.passed, r.failed);

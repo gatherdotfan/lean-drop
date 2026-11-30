@@ -159,6 +159,9 @@ theorems are about those functions as lean-svm runs them, with 64-bit words, not
 
 - `openStep_ok`: a drop that opens mints at least one NFT, and selling all of them is an amount that
   fits in 64 bits.
+- `openStep_fits_core`, `openStep_too_many`: a drop that opens mints at most 4,294,967,295 NFTs, and an
+  opening for more is refused. That is the most Metaplex Core can count in a collection, so no claim is
+  ever refused by Core for its collection being full.
 - `claimStep_ok`: a claim that succeeds is exactly the model's claim on the same numbers, so nothing
   wrapped, and everything proven of the model is true of what the program writes.
 - `claimStep_succeeds`: on a drop that is not sold out, the arithmetic of a claim always goes through.
@@ -317,7 +320,7 @@ the check uses. They are in the instruction's input, which Solana puts well abov
 ## Tests
 
 `make test` runs `build/lean_drop.so` in [LiteSVM](https://github.com/LiteSVM/litesvm) (Agave's runtime)
-beside the real Metaplex Core program, as it is on mainnet: 125 checks.
+beside the real Metaplex Core program, as it is on mainnet: 130 checks.
 
 The runtime is given the features active on mainnet: LiteSVM's own list of them, made on 2026-10-26, and
 the two activated since, which change how a program's memory is mapped and checked
@@ -351,7 +354,11 @@ the two activated since, which change how a program's memory is mapped and check
 - **Who can change a claimed NFT**: nobody. Renaming one is refused for whoever opened the drop and paid
   for its collection, for its owner, and for a stranger. And what Core allows on a collection made with a
   keypair: that key alone renames an NFT in it.
-- **What must be refused**: a drop of nothing, a sale that does not fit in 64 bits, prefixes too long, an
+- **The cap and Core's count**: Core counts a collection's NFTs in 32 bits. With a drop's accounts written
+  as they would be at the end of the largest drop there can be, its last NFT, number 4,294,967,295, is
+  minted, and the drop is then sold out. With the drop's own cap written one higher, Core refuses the mint.
+- **What must be refused**: a drop of nothing, of more NFTs than Core can count, a sale that does not fit
+  in 64 bits, prefixes too long, an
   opening without the drop's signature, a second opening, a collection that is not Core's or is an asset;
   claims that pay someone else, name another collection, another drop's authority or a fake Core or system
   program, a buyer who did not sign or cannot pay, an asset address already in use, a drop never opened;
@@ -381,8 +388,8 @@ flipped, an account named twice, one left out or added, the data changed), gives
   compared, byte for byte, with the collection the real Core made.
 
 On 20,000 instructions, tried at ten different times around the drops' starts and stops, the two agreed
-on every one: 1,810 went through with the same result and 17,079 were refused with the same error. The
-other 1,111 failed inside the System program or Core or at the
+on every one: 1,792 went through with the same result and 17,107 were refused with the same error. The
+other 1,101 failed inside the System program or Core or at the
 runtime's checks on a call, which the Lean side does not have, and there it is only checked that the Lean
 side got as far as the call. Breaking the Lean side on purpose in three ways (another error code, a count
 off by one, a letter of the URI) was caught each time. `make diff N=20000` runs as many as asked for;

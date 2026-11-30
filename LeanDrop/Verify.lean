@@ -97,7 +97,9 @@ theorem openStep_ok (cap price : UInt64) (s s' : SvmState) (h : openStep cap pri
   unfold openStep at h
   obtain ⟨_, s1, h1, k1⟩ := bind_ok h
   obtain ⟨hcap, rfl⟩ := require_ok h1
-  obtain ⟨hfit, rfl⟩ := require_ok k1
+  obtain ⟨_, s2, h2, k2⟩ := bind_ok k1
+  obtain ⟨_, rfl⟩ := require_ok h2
+  obtain ⟨hfit, rfl⟩ := require_ok k2
   simp only [gt_iff_lt, decide_eq_true_eq] at hcap
   have hcapN : 0 < cap.toNat := UInt64.lt_iff_toNat_lt.mp hcap
   refine ⟨hcapN, ?_, rfl⟩
@@ -114,6 +116,29 @@ theorem openStep_ok (cap price : UInt64) (s s' : SvmState) (h : openStep cap pri
       have := (Nat.le_div_iff_mul_le hpos).mp hle'
       rw [Nat.mul_comm]
       omega
+
+/-- A drop that opens mints no more NFTs than Metaplex Core can count in a collection: at most
+4,294,967,295, the largest number 32 bits hold. -/
+theorem openStep_fits_core (cap price : UInt64) (s s' : SvmState) (h : openStep cap price s = .ok () s') :
+    cap.toNat ≤ 4294967295 := by
+  unfold openStep at h
+  obtain ⟨_, s1, _, k1⟩ := bind_ok h
+  obtain ⟨_, s2, h2, _⟩ := bind_ok k1
+  obtain ⟨hmax, _⟩ := require_ok h2
+  simp only [decide_eq_true_eq] at hmax
+  exact UInt64.le_iff_toNat_le.mp hmax
+
+/-- And it refuses one that would mint more. -/
+theorem openStep_too_many (cap price : UInt64) (s : SvmState) (h : 4294967295 < cap.toNat) :
+    openStep cap price s = .err Err.invalidArgument s := by
+  have hpos : decide (cap > 0) = true := decide_eq_true (UInt64.lt_iff_toNat_lt.mpr (by simp; omega))
+  have hmax : decide (cap ≤ maxCap) = false :=
+    decide_eq_false (fun hle => by
+      have := UInt64.le_iff_toNat_le.mp hle
+      have h32 : (maxCap : UInt64).toNat = 4294967295 := rfl
+      omega)
+  unfold openStep
+  simp [Bind.bind, SolanaM.bind, SolanaM.require, hpos, hmax, SolanaM.pure, SolanaM.fail]
 
 /-! ## Claims -/
 
