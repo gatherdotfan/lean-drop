@@ -2,6 +2,7 @@
 # make test       run it in LiteSVM (Agave's runtime) beside the real Metaplex Core program
 # make proofs     what each theorem rests on
 # make fixtures   Metaplex Core as it is on mainnet, for the tests (needs the Solana CLI)
+# make onchain PROGRAM=<address> [URL=…]   is that program this commit's build, the one the proofs are about?
 LAKE ?= $(shell command -v lake || echo $(HOME)/.elan/bin/lake)
 CORE := CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d
 
@@ -24,4 +25,7 @@ proofs:
 	$(LAKE) build
 	$(LAKE) env lean scripts/Axioms.lean
 
-.PHONY: test proofs fixtures
+onchain: build/lean_drop.so
+	scripts/onchain.sh $(PROGRAM) $(or $(URL),mainnet-beta)
+
+.PHONY: test proofs fixtures onchain
