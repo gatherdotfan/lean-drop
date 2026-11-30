@@ -1226,6 +1226,35 @@ fn hand_back(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
     r.check("one wallet that pays for the opening and is its creator takes the collection back", res.is_ok() && authority_of(&c, &d) == me.as_ref(), res.err().unwrap_or_default());
 }
 
+/// Lamports sent to the address of a claim's new NFT before the claim lands: Core will not make an NFT
+/// at an address that holds any, so the claim first sends them to the buyer.
+fn sent_beforehand(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
+    println!("--- lamports sent to a new NFT's address beforehand");
+    let mut c = Chain::new(drop_so, core_so);
+    for (price, what) in [(SOL / 100, "a drop at 0.01 SOL"), (0, "a free drop")] {
+        let d = opened(&mut c, 9, price, "Sent #", "u/");
+        let buyer = c.funded(10 * SOL);
+        // what a claim costs its buyer when nothing was sent (the names to come are as long as this one)
+        let before = c.balance(&buyer.pubkey());
+        claim(&mut c, &d, &buyer).expect("a claim");
+        let cost = before - c.balance(&buyer.pubkey());
+        for stray in [1, 5 * SOL] {
+            let asset = Keypair::new();
+            c.svm.set_account(asset.pubkey(), Account { lamports: stray, ..Default::default() }).unwrap();
+            let before = c.balance(&buyer.pubkey());
+            let ix = claim_ix_for(&c, &d, &buyer.pubkey(), &asset.pubkey());
+            let res = c.send(&[ix], &[&buyer, &asset]);
+            let made = read_asset(&c, &asset.pubkey()).map(|a| a.owner == buyer.pubkey()).unwrap_or(false);
+            r.check(
+                &format!("{what}: a claim whose new address someone sent {stray} lamports to goes through, and the buyer has them"),
+                res.is_ok() && made && c.balance(&buyer.pubkey()) + cost == before + stray,
+                res.map(|cu| format!("{cu} CU")).unwrap_or_else(|e| e),
+            );
+        }
+        r.check(&format!("{what}: it counts the three claims"), counts(&c, &d) == (3, 3 * price), String::new());
+    }
+}
+
 /// An allowlist: a drop that only the wallets of a list may claim from.
 fn allowlist(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
     println!("--- an allowlist");
@@ -1638,6 +1667,7 @@ fn main() {
     window(&mut r, &drop_so, &core_so);
     hand_back(&mut r, &drop_so, &core_so);
     allowlist(&mut r, &drop_so, &core_so);
+    sent_beforehand(&mut r, &drop_so, &core_so);
     wallet_limit(&mut r, &drop_so, &core_so);
     after_the_claim(&mut r, &drop_so, &core_so);
     core_counts_in_32_bits(&mut r, &drop_so, &core_so);

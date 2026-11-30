@@ -306,6 +306,10 @@ impl World {
             }
         }
         let ix = claim_ix_for(&self.c, &d, &buyer, &asset.pubkey());
+        // sometimes someone has sent lamports to the new asset's address
+        if rng.below(8) == 0 {
+            self.c.svm.set_account(asset.pubkey(), Account { lamports: 1 + rng.below(SOL), ..Default::default() }).unwrap();
+        }
         self.pool.push(asset.pubkey());
         self.keys.insert(asset.pubkey(), asset);
         ix
