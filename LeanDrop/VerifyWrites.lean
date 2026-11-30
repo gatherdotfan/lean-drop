@@ -50,6 +50,12 @@ to write, and is not proven here.
 two: the drop's 32 bytes at `offRoot` are left holding the 32 bytes at `ixRoot` of the instruction's
 data, of which this takes the first 144.
 
+`openDrop_lengths`: an opening that goes through leaves in the drop's account, as the lengths of its
+two prefixes, the two lengths it checked, which are no more than 32 and 128
+(`LeanDrop.VerifyNames.Lengths`). That is where the invariant every claim's minting relies on begins;
+`LeanDrop.VerifyFrame.claim_keeps_lengths` and `LeanDrop.VerifyHandBack.handBack_keeps_lengths` are
+that it is kept.
+
 What these do not say is that the rest of the drop's account (its cap, its price, its prefixes, its
 start and its stop) is the same after a claim's calls to the system program and Metaplex Core as
 before them. That is `LeanDrop.VerifyFrame`.
@@ -70,6 +76,7 @@ namespace LeanDrop.VerifyWrites
 
 open LeanSVM LeanSVM.CPI LeanDrop.Verify LeanDrop.VerifyChecks LeanDrop.VerifyReceipts
   LeanDrop.VerifyWindow LeanDrop.VerifyAllowlist
+open LeanDrop.VerifyNames (Lengths)
 
 /-- Address arithmetic: sums of addresses read as natural numbers, then `omega`. -/
 local macro "aw" : tactic =>
@@ -491,7 +498,11 @@ is left holding, at `offTreasury` and at `offCreator`, the 32 bytes that were at
 `ixCreator` of the instruction's data in `t`, the state the call to Core left, which is the state they
 are copied from. That assumes that the drop's 352 bytes and the 112 bytes the data begins with do not
 wrap around `2^64` and do not overlap. And it is left holding, at `offRoot`, the 32 bytes that were at
-`ixRoot` of the data in `t`; that assumes the same of the 144 bytes the data begins with. -/
+`ixRoot` of the data in `t`; that assumes the same of the 144 bytes the data begins with.
+
+Before those, the two lengths: the drop's account is left holding, at `offNameLen` and at `offUriLen`,
+the lengths of the two prefixes that the opening checked (`o.nameLen` and `o.uriLen`, each as the one
+byte it is). -/
 theorem openDrop_run (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (s s' : SvmState)
     (h : openDrop a0 progId ixPtr ixLen s = .ok () s') :
     ∃ (o : OpenArgs) (s1 t0 t : SvmState) (accs data dataLen : UInt64),
@@ -514,6 +525,9 @@ theorem openDrop_run (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (s
         s'.readU32 (AccountView.dataPtr o.drop + offLimit) = o.limit.toUInt32 ∧
         s'.readU64 (AccountView.dataPtr o.drop + offStart) = o.start ∧
         s'.readU64 (AccountView.dataPtr o.drop + offStop) = o.stop) ∧
+      ((AccountView.dataPtr o.drop).toNat + 288 < 18446744073709551616 →
+        s'.readU8 (AccountView.dataPtr o.drop + offNameLen) = o.nameLen.toUInt8 ∧
+        s'.readU8 (AccountView.dataPtr o.drop + offUriLen) = o.uriLen.toUInt8) ∧
       ((AccountView.dataPtr o.drop).toNat + 352 ≤ 2 ^ 64 → ixPtr.toNat + 112 ≤ 2 ^ 64 →
         (ixPtr.toNat + 112 ≤ (AccountView.dataPtr o.drop).toNat ∨
           (AccountView.dataPtr o.drop).toNat + 352 ≤ ixPtr.toNat) →
@@ -601,7 +615,7 @@ theorem openDrop_run (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (s
   obtain ⟨_, s5, h5, h⟩ := bind_ok h
   obtain ⟨_, s6, h6, h⟩ := bind_ok h
   refine ⟨o, _, t0, t, accs, data, dataLen, ho, hauth, hcall, hck hcb,
-    by simpa using hclen, ?_, hsame hsb, hpl, fun hd288 => ?_, ?_⟩
+    by simpa using hclen, ?_, hsame hsb, hpl, fun hd288 => ?_, fun hd288 => ?_, ?_⟩
   · have e : o.collection + (ABI.accDataOffset + 0) = AccountView.dataPtr o.collection := by
       show o.collection + (ABI.accDataOffset + 0) = o.collection + ABI.accDataOffset
       rw [UInt64.add_zero]
@@ -679,6 +693,44 @@ theorem openDrop_run (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (s
     · exact (X37.readU64 (by omega) (by omega)).trans <| (XB.readU64 (by omega) (by omega)).trans
         (storeU64_read hA (by omega))
     · exact (X37.readU64 (by omega) (by omega)).trans (storeU64_read hB (by omega))
+  · -- the two lengths, bytes 9 and 10 of the drop's data: what is written after them is the limit,
+    -- the start, the stop and the five counts, at bytes 12 to 16, 272 to 288, 0 to 8 and 16 to 48
+    generalize AccountView.dataPtr o.drop = d at *
+    have e9 : (d + offNameLen).toNat = d.toNat + 9 := by show (d + 9).toNat = _; aw
+    have e10 : (d + offUriLen).toNat = d.toNat + 10 := by show (d + 10).toNat = _; aw
+    have Y3 : Touch c7 c8 (d.toNat + 10) (d.toNat + 11) :=
+      storeU8_touch hb3 (by omega) (by omega)
+    have YL : Touch c8 s2 (d.toNat + 12) (d.toNat + 16) :=
+      storeU32_touch hL (by show _ ≤ (d + 12).toNat; aw) (by show (d + 12).toNat + 4 ≤ _; aw)
+        (by omega)
+    have YT : Touch s2 sb (d.toNat + 272) (d.toNat + 288) :=
+      (storeU64_touch hA (by show _ ≤ (d + 272).toNat; aw) (by show (d + 272).toNat + 8 ≤ _; aw)
+        (by omega)).trans
+      (storeU64_touch hB (by show _ ≤ (d + 280).toNat; aw) (by show (d + 280).toNat + 8 ≤ _; aw)
+        (by omega))
+    have Y0 : Touch sb s3 d.toNat (d.toNat + 8) :=
+      storeU64_touch h3 (by show _ ≤ (d + 0).toNat; aw) (by show (d + 0).toNat + 8 ≤ _; aw)
+        (by omega)
+    have YC : Touch s3 s' (d.toNat + 16) (d.toNat + 48) :=
+      (((storeU64_touch h4 (by show _ ≤ (d + 16).toNat; aw) (by show (d + 16).toNat + 8 ≤ _; aw)
+          (by omega)).trans
+        (storeU64_touch h5 (by show _ ≤ (d + 24).toNat; aw) (by show (d + 24).toNat + 8 ≤ _; aw)
+          (by omega))).trans
+        (storeU64_touch h6 (by show _ ≤ (d + 32).toNat; aw) (by show (d + 32).toNat + 8 ≤ _; aw)
+          (by omega))).trans
+        (storeU64_touch h (by show _ ≤ (d + 40).toNat; aw) (by show (d + 40).toNat + 8 ≤ _; aw)
+          (by omega))
+    -- so bytes 8 to 12 are, at the end, as the write of the URI's length left them
+    have hrest : ∀ x : UInt64, d.toNat + 8 ≤ x.toNat → x.toNat < d.toNat + 12 →
+        s'.mem x = c8.mem x := fun x h1 h2 =>
+      (YC.frame x (by omega)).trans <| (Y0.frame x (by omega)).trans <|
+        (YT.frame x (by omega)).trans (YL.frame x (by omega))
+    have w9 : c7.mem (d + offNameLen) = o.nameLen.toUInt8 := by
+      rw [VerifyNames.storeU8_ok hb2, VerifyNames.mem_writeU8, ite_eq_left rfl]
+    have w10 : c8.mem (d + offUriLen) = o.uriLen.toUInt8 := by
+      rw [VerifyNames.storeU8_ok hb3, VerifyNames.mem_writeU8, ite_eq_left rfl]
+    exact ⟨(hrest _ (by omega) (by omega)).trans ((Y3.frame _ (by omega)).trans w9),
+      (hrest _ (by omega) (by omega)).trans w10⟩
   · -- the three addresses, read back through everything written after them: the writes that follow
     -- are to bytes 0 to 48 and 80 to 288 of the drop's data, and they are at 48 to 80 and 288 to 352
     generalize AccountView.dataPtr o.drop = d at *
@@ -812,7 +864,7 @@ theorem openDrop_records_treasury_and_creator (a0 : AccountView) (progId ixPtr :
           = t.readBytes (ixPtr + ixTreasury) 32 ∧
         s'.readBytes (AccountView.dataPtr o.drop + offCreator) 32
           = t.readBytes (ixPtr + ixCreator) 32) := by
-  obtain ⟨o, _, t0, t, accs, data, dataLen, ho, _, hcall, _, _, _, _, _, _, hrec, _⟩ :=
+  obtain ⟨o, _, t0, t, accs, data, dataLen, ho, _, hcall, _, _, _, _, _, _, _, hrec, _⟩ :=
     openDrop_run a0 progId ixPtr ixLen s s' h
   exact ⟨o, t0, t, accs, data, dataLen, ho, hcall, hrec⟩
 
@@ -841,9 +893,42 @@ theorem openDrop_records_root (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : U
           (AccountView.dataPtr o.drop).toNat + 352 ≤ ixPtr.toNat) →
         s'.readBytes (AccountView.dataPtr o.drop + offRoot) 32
           = t.readBytes (ixPtr + ixRoot) 32) := by
-  obtain ⟨o, _, t0, t, accs, data, dataLen, ho, _, hcall, _, _, _, _, _, _, _, hroot⟩ :=
+  obtain ⟨o, _, t0, t, accs, data, dataLen, ho, _, hcall, _, _, _, _, _, _, _, _, hroot⟩ :=
     openDrop_run a0 progId ixPtr ixLen s s' h
   exact ⟨o, t0, t, accs, data, dataLen, ho, hcall, hroot⟩
+
+/-- **An opening leaves the drop with lengths a drop opens with.** An opening that goes through
+passed its checks, which refuse a name prefix of more than 32 bytes and a URI prefix of more than 128
+(`OpenChecked.name_fits`, `OpenChecked.uri_fits`); it wrote the two lengths it checked to the drop's
+account, at `offNameLen` and at `offUriLen`; and nothing it wrote after is at either. So in the state
+it ends in, the drop's account records the lengths the opening was given, and `Lengths` holds of it:
+the fact about a drop that the minting of every claim on it goes by.
+
+What is assumed is what `openDrop_ok` assumes: that the first 288 bytes of the drop's data, which is
+as far as an opening writes after the lengths, do not run off the end of the address space. Nothing is
+assumed of where the instruction's data is: the prefixes and the addresses that are copied from it are
+copied before the lengths are written.
+
+This is about an opening that goes through. One that fails is not covered, and on Solana leaves no
+drop: what a failed instruction wrote is discarded. -/
+theorem openDrop_lengths (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (s s' : SvmState)
+    (h : openDrop a0 progId ixPtr ixLen s = .ok () s') :
+    ∃ o : OpenArgs, OpenChecked s a0 progId ixPtr ixLen o ∧
+      ((AccountView.dataPtr o.drop).toNat + 288 < 18446744073709551616 →
+        (s'.readU8 (AccountView.dataPtr o.drop + offNameLen)).toNat = o.nameLen.toNat ∧
+        (s'.readU8 (AccountView.dataPtr o.drop + offUriLen)).toNat = o.uriLen.toNat ∧
+        Lengths s' (AccountView.dataPtr o.drop)) := by
+  obtain ⟨o, _, _, _, _, _, _, ho, _, _, _, _, _, _, _, _, hw, _⟩ :=
+    openDrop_run a0 progId ixPtr ixLen s s' h
+  refine ⟨o, ho, fun hd => ?_⟩
+  obtain ⟨hn, hu⟩ := hw hd
+  have hnf := ho.name_fits
+  have huf := ho.uri_fits
+  have en : (s'.readU8 (AccountView.dataPtr o.drop + offNameLen)).toNat = o.nameLen.toNat := by
+    rw [hn, UInt64.toNat_toUInt8]; omega
+  have eu : (s'.readU8 (AccountView.dataPtr o.drop + offUriLen)).toNat = o.uriLen.toNat := by
+    rw [hu, UInt64.toNat_toUInt8]; omega
+  exact ⟨en, eu, by rw [en]; exact hnf, by rw [eu]; exact huf⟩
 
 /-- So a drop that opens is the model's `opened` drop of the cap and price it was given, which is
 sound, and whose whole sale fits in 64 bits: `LeanDrop.Verify.claimStep_succeeds` then says no claim on

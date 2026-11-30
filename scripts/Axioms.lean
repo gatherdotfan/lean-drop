@@ -123,6 +123,10 @@ import LeanDrop.VerifyHandBack
 #print axioms LeanDrop.VerifyWrites.memcpy_touch
 #print axioms LeanDrop.VerifyWrites.openDrop_records_treasury_and_creator
 #print axioms LeanDrop.VerifyWrites.openDrop_records_root
+-- The lengths of a drop's two prefixes: an opening leaves them no more than a drop opens with
+-- (LeanDrop.VerifyNames.Lengths), which is what the theorems about a claim's minting go by
+#print axioms LeanDrop.VerifyNames.Lengths.of_frame
+#print axioms LeanDrop.VerifyWrites.openDrop_lengths
 -- The collection an opening makes (LeanDrop.VerifyCollection): the authority's address by SHA-256
 -- (lean-svm's `Sha256.hash`), what an opening checks of the collection once Metaplex Core has made it,
 -- and the bytes handed to Core to make it
@@ -162,9 +166,13 @@ import LeanDrop.VerifyHandBack
 #print axioms LeanDrop.VerifyFrame.payAndMint_sweeps_the_asset
 #print axioms LeanDrop.VerifyFrame.claim_sweeps_the_asset
 #print axioms LeanDrop.VerifyFrame.payAndMint_nothing_to_sweep
+-- and that a claim keeps the lengths of the drop's prefixes as an opening left them, and asks Metaplex
+-- Core for the name and the URI those prefixes and the NFT's number make
+#print axioms LeanDrop.VerifyFrame.claim_keeps_lengths
+#print axioms LeanDrop.VerifyFrame.claim_names_the_nft
 -- Handing the collection back (LeanDrop.VerifyHandBack): what a handing back checked and found, that
--- its call to Metaplex Core and the rest of it leave the drop's account alone, and whose the collection
--- is after
+-- its call to Metaplex Core and the rest of it leave the drop's account alone, the lengths of its
+-- prefixes among the rest, and whose the collection is after
 #print axioms LeanDrop.VerifyHandBack.five_not_writable
 #print axioms LeanDrop.VerifyHandBack.info_clear_in
 #print axioms LeanDrop.VerifyHandBack.coreUpdateCollectionSigned_keeps
@@ -173,4 +181,5 @@ import LeanDrop.VerifyHandBack
 #print axioms LeanDrop.VerifyHandBack.handBack_layout
 #print axioms LeanDrop.VerifyHandBack.HandBackLayout.clear
 #print axioms LeanDrop.VerifyHandBack.handBack_keeps_the_drop
+#print axioms LeanDrop.VerifyHandBack.handBack_keeps_lengths
 #print axioms LeanDrop.VerifyHandBack.handBack_gives_the_collection_to_the_recorded_creator
