@@ -237,15 +237,6 @@ impl World {
             (500, 0, 0, 0, NOON + 50, "Before #", "b/"),
             (500, 0, 2, NOON - 10, NOON + 10, "Both #", "w/"),
         ];
-        for (cap, price, limit, start, stop, name, uri) in shapes {
-            let (mut d, key) = prepare(&mut c, cap, price, name, uri);
-            d.limit = limit;
-            d.start = start;
-            d.stop = stop;
-            open(&mut c, &d, &key).expect("a drop does not open");
-            keys.insert(d.key, key);
-            drops.push(d);
-        }
         let mut wallets = vec![];
         for lamports in [1000 * SOL, 1000 * SOL, 1000 * SOL, 500 * SOL, SOL / 1000, 0] {
             let k = Keypair::new();
@@ -254,6 +245,17 @@ impl World {
             }
             wallets.push(k.pubkey());
             keys.insert(k.pubkey(), k);
+        }
+        for (i, (cap, price, limit, start, stop, name, uri)) in shapes.into_iter().enumerate() {
+            let (mut d, key) = prepare(&mut c, cap, price, name, uri);
+            d.limit = limit;
+            d.start = start;
+            d.stop = stop;
+            // each has one of the wallets as its creator, but for one that has none
+            d.creator = if i == 5 { Address::default() } else { wallets[i % 5] };
+            open(&mut c, &d, &key).expect("a drop does not open");
+            keys.insert(d.key, key);
+            drops.push(d);
         }
         // accounts of the program that are not drops, and one of another program
         let rent = c.svm.minimum_balance_for_rent_exemption(DROP_SIZE);
@@ -302,6 +304,26 @@ impl World {
         ix
     }
 
+    /// The handing back of a drop's collection: most often to its creator, and of a drop that may or
+    /// may not be over. One in three is of a drop opened here for it, whose stop is already past, so
+    /// that enough go through: each of the others' collections can be handed back once.
+    fn hand_back(&mut self, rng: &mut Rng) -> Instruction {
+        let wallet = self.wallets[rng.below(self.wallets.len() as u64) as usize];
+        let d = if rng.below(3) == 0 {
+            let now = self.c.now();
+            let (mut d, key) = prepare(&mut self.c, 1 + rng.below(3), 0, "Past #", "p/");
+            d.creator = wallet;
+            d.stop = [NOON - 200, now + 1, 0][rng.below(3) as usize];
+            open(&mut self.c, &d, &key).expect("a drop does not open");
+            self.keys.insert(d.key, key);
+            d
+        } else {
+            self.drops[rng.below(self.drops.len() as u64) as usize].clone()
+        };
+        let creator = if rng.below(5) == 0 { wallet } else { d.creator };
+        hand_back_ix(&self.c, &d, &creator)
+    }
+
     /// An opening, of a new account of the program's, with what is asked for chosen among the valid
     /// and the invalid.
     fn open(&mut self, rng: &mut Rng) -> Instruction {
@@ -341,6 +363,7 @@ impl World {
             auth: if odd(rng) { self.pick(rng) } else { auth },
             bump: if odd(rng) { rng.below(256) as u8 } else { bump },
             treasury: self.wallets[rng.below(self.wallets.len() as u64) as usize],
+            creator: if odd(rng) { Address::default() } else { self.wallets[rng.below(self.wallets.len() as u64) as usize] },
             collection: if odd(rng) { self.pick(rng) } else { collection },
             coll_bump: if odd(rng) { rng.below(256) as u8 } else { coll_bump },
             coll_name: text(rng, coll_name_len),
@@ -536,6 +559,7 @@ fn compare(w: &mut World, model: &mut Model, ix: Instruction, what: &str, t: &mu
             }
             let core_called = logs.iter().any(|l| l.contains(&format!("Program {CORE} invoke [2]")));
             let opening = ix.data.first() == Some(&0);
+            let handing = ix.data.first() == Some(&2);
             let mut part = 0;
             for (e, was_new) in entries.iter().zip(&new) {
                 if e.at.is_none() {
@@ -548,7 +572,12 @@ fn compare(w: &mut World, model: &mut Model, ix: Instruction, what: &str, t: &mu
                 let a = w.c.svm.get_account(&e.key).unwrap_or_default();
                 if a.owner == CORE && core_called && !was_new {
                     // an account that was Core's before: a claim's collection, whose counts Core
-                    // changes, or one put where it does not belong
+                    // changes, or one put where it does not belong; or the collection handed back,
+                    // whose update authority is now the one the program asked Core for
+                    if handing && a.data.first() == Some(&5) && a.data.len() >= 33 && data.len() >= 33 && a.data[..33] != data[..33] {
+                        differ(t, format!("Core gave the collection to {}, but as Lean the program asked for another", Address::new_from_array(a.data[1..33].try_into().unwrap())));
+                        return;
+                    }
                     continue;
                 }
                 if a.owner == CORE && core_called {
@@ -607,21 +636,26 @@ pub fn run(r: &mut Report, drop_so: &[u8], core_so: &[u8], model_path: &Path, ca
     let mut rng = Rng(0xD1F7_5EED_0BAD_C0DE);
     let mut claims = Tally::default();
     let mut opens = Tally::default();
+    let mut backs = Tally::default();
     for _ in 0..cases {
         // the time: before, in and after the drops' starts and stops
         let t = [NOON - 100, NOON - 10, NOON, NOON + 9, NOON + 10, NOON + 49, NOON + 50, NOON + 99, NOON + 100, NOON + 1000][rng.below(10) as usize];
         w.c.set_time(t);
-        let opening = rng.below(3) == 0;
-        let mut ix = if opening { w.open(&mut rng) } else { w.claim(&mut rng) };
-        let mut what = String::from(if opening { "an opening" } else { "a claim" });
+        let kind = [0, 1, 1, 2][rng.below(4) as usize];
+        let mut ix = match kind {
+            0 => w.open(&mut rng),
+            1 => w.claim(&mut rng),
+            _ => w.hand_back(&mut rng),
+        };
+        let mut what = String::from(["an opening", "a claim", "a handing back"][kind]);
         // a third as written, a third with one thing done to them, a third with two
         for _ in 0..rng.below(3) {
             what.push_str(", ");
             what.push_str(&w.mangle(&mut ix, &mut rng));
         }
-        compare(&mut w, &mut model, ix, &what, if opening { &mut opens } else { &mut claims });
+        compare(&mut w, &mut model, ix, &what, [&mut opens, &mut claims, &mut backs][kind]);
     }
-    for (name, t) in [("openings", &opens), ("claims", &claims)] {
+    for (name, t) in [("openings", &opens), ("claims", &claims), ("handings back", &backs)] {
         r.check(
             &format!("{name}: the compiled program and the Lean definition agree on every one"),
             t.differ == 0,

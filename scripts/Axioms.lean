@@ -7,6 +7,7 @@ import LeanDrop.VerifyNames
 import LeanDrop.VerifyReceipts
 import LeanDrop.VerifyWindow
 import LeanDrop.VerifyFrame
+import LeanDrop.VerifyHandBack
 -- What each theorem rests on: Lean's own axioms at most, and no `sorryAx` anywhere.
 -- The model (LeanDrop.Math): any sequence of claims on a drop
 #print axioms LeanDrop.Math.claim_sound
@@ -27,6 +28,10 @@ import LeanDrop.VerifyFrame
 #print axioms LeanDrop.Math.open_only_if
 #print axioms LeanDrop.Math.not_open_before_start
 #print axioms LeanDrop.Math.never_open_after_stop
+-- The model of a drop that is over, which is when its collection may be handed back
+#print axioms LeanDrop.Math.over_later
+#print axioms LeanDrop.Math.over_mints_no_more
+#print axioms LeanDrop.Math.claims_sold_out
 -- The program's own functions (LeanDrop.Verify), as lean-svm runs them
 #print axioms LeanDrop.Verify.openStep_ok
 #print axioms LeanDrop.Verify.openStep_fits_core
@@ -43,9 +48,16 @@ import LeanDrop.VerifyFrame
 #print axioms LeanDrop.Verify.windowStep_not_started
 #print axioms LeanDrop.Verify.windowStep_stopped
 #print axioms LeanDrop.Verify.windowStep_succeeds
+#print axioms LeanDrop.Verify.handBackStep_ok
+#print axioms LeanDrop.Verify.handBackStep_succeeds
+#print axioms LeanDrop.Verify.handBackStep_not_over
+#print axioms LeanDrop.Verify.handBackStep_succeeds_iff
+#print axioms LeanDrop.Verify.over_mints_no_more
+#print axioms LeanDrop.Verify.over_no_claim_passes
 -- The account checks (LeanDrop.VerifyChecks), as lean-svm runs them
 #print axioms LeanDrop.VerifyChecks.claimAccounts_ok
 #print axioms LeanDrop.VerifyChecks.openChecks_ok
+#print axioms LeanDrop.VerifyChecks.handBackAccounts_ok
 -- The limit per wallet (LeanDrop.VerifyReceipts): the seed in hexadecimal, the receipt's address by SHA-256
 -- (lean-svm's `Sha256.hash`), the checks of a receipt, and the rule as a claim applies it
 #print axioms LeanDrop.VerifyReceipts.hex_injective
@@ -62,6 +74,12 @@ import LeanDrop.VerifyFrame
 #print axioms LeanDrop.VerifyWindow.windowRule_not_started
 #print axioms LeanDrop.VerifyWindow.windowRule_stopped
 #print axioms LeanDrop.VerifyWindow.windowRule_succeeds
+-- and the rule as a handing back applies it, to see that the drop is over
+#print axioms LeanDrop.VerifyWindow.handBackRule_run
+#print axioms LeanDrop.VerifyWindow.handBackRule_ok
+#print axioms LeanDrop.VerifyWindow.handBackRule_eq
+#print axioms LeanDrop.VerifyWindow.handBackRule_not_over
+#print axioms LeanDrop.VerifyWindow.handBackRule_succeeds
 -- What the instructions write (LeanDrop.VerifyWrites). The two about a claim's counts also rest on
 -- lean-svm's lemmas about reading back an 8-byte write, which lean-svm proved with bv_decide: a SAT
 -- solver whose certificates Lean checks by running compiled code (the `_native.bv_decide.ax_*` entries).
@@ -74,6 +92,14 @@ import LeanDrop.VerifyFrame
 #print axioms LeanDrop.VerifyWrites.openDrop_opens
 #print axioms LeanDrop.VerifyWrites.claim_counts_the_wallet
 #print axioms LeanDrop.VerifyWrites.claim_was_in_the_window
+-- The treasury and the creator an opening records, and the copying they are read back through
+#print axioms LeanDrop.VerifyWrites.rawLoadU64_ok
+#print axioms LeanDrop.VerifyWrites.rawStoreU64_ok
+#print axioms LeanDrop.VerifyWrites.words_bytes
+#print axioms LeanDrop.VerifyWrites.pubkeyCopy_run
+#print axioms LeanDrop.VerifyWrites.memcpyLoop_touch
+#print axioms LeanDrop.VerifyWrites.memcpy_touch
+#print axioms LeanDrop.VerifyWrites.openDrop_records_treasury_and_creator
 -- The collection an opening makes (LeanDrop.VerifyCollection): the authority's address by SHA-256
 -- (lean-svm's `Sha256.hash`), what an opening checks of the collection once Metaplex Core has made it,
 -- and the bytes handed to Core to make it
@@ -104,3 +130,15 @@ import LeanDrop.VerifyFrame
 #print axioms LeanDrop.VerifyFrame.receipt_above
 #print axioms LeanDrop.VerifyFrame.claim_adds_one_to_the_receipt
 #print axioms LeanDrop.VerifyFrame.systemModelled_with
+-- Handing the collection back (LeanDrop.VerifyHandBack): what a handing back checked and found, that
+-- its call to Metaplex Core and the rest of it leave the drop's account alone, and whose the collection
+-- is after
+#print axioms LeanDrop.VerifyHandBack.five_not_writable
+#print axioms LeanDrop.VerifyHandBack.info_clear_in
+#print axioms LeanDrop.VerifyHandBack.coreUpdateCollectionSigned_keeps
+#print axioms LeanDrop.VerifyHandBack.handBack_run
+#print axioms LeanDrop.VerifyHandBack.handBack_ok
+#print axioms LeanDrop.VerifyHandBack.handBack_layout
+#print axioms LeanDrop.VerifyHandBack.HandBackLayout.clear
+#print axioms LeanDrop.VerifyHandBack.handBack_keeps_the_drop
+#print axioms LeanDrop.VerifyHandBack.handBack_gives_the_collection_to_the_recorded_creator

@@ -5,8 +5,9 @@ import LeanDrop.Program
 # The program's counts, verified
 
 `LeanDrop.Program` decides whether a drop may open with `openStep` and `openWindow`, works out which
-NFT a claim mints and the counts it then writes with `claimStep`, and decides whether the time is one
-at which a drop can be claimed from with `windowStep`. These theorems are about those functions
+NFT a claim mints and the counts it then writes with `claimStep`, decides whether the time is one
+at which a drop can be claimed from with `windowStep`, and decides whether a drop is over, so that its
+collection may be handed back, with `handBackStep`. These theorems are about those functions
 themselves, as lean-svm runs them (its `SolanaM` over its machine state `SvmState`), not about a copy
 of them: they take the definitions the program is compiled from and step through them.
 
@@ -29,6 +30,13 @@ of them: they take the definitions the program is compiled from and step through
   claim before the start is refused, with `errNotStarted`. `windowStep_stopped`: one at or after the
   stop, with `errStopped`. `windowStep_succeeds`: and one while the drop is open is not refused, so
   the check passes exactly when `Math.Open` holds (`windowStep_succeeds_iff`).
+* `handBackStep_ok`: a handing back that passes its check was of a drop that is over: sold out, or
+  with a stop and at or past it. That is `Math.Over`. `handBackStep_not_over`: of a drop that is not,
+  it is refused, with `errNotOver`. `handBackStep_succeeds`: of one that is, it is not refused, so the
+  check passes exactly when `Math.Over` holds (`handBackStep_succeeds_iff`).
+* `over_mints_no_more`: on a drop that passed that check, a claim at that time or any later one is
+  refused: by `claimStep`, for the drop being sold out, or by `windowStep`, for the time. So no claim
+  passes both (`over_no_claim_passes`): a drop whose collection can be handed back mints no more.
 
 The step from one function to the whole instruction is by reading: `claim` in `LeanDrop.Program`
 reads the four counts from the drop's account, calls `claimStep`, and writes back the two results.
@@ -337,5 +345,97 @@ theorem windowStep_succeeds_iff (start stop now : UInt64) (s : SvmState) :
   · rintro ⟨h1, h2⟩
     exact windowStep_succeeds start stop now s (h1.imp (toNat_eq_zero_iff start).mp id)
       (h2.imp (toNat_eq_zero_iff stop).mp id)
+
+/-! ## A drop that is over -/
+
+/-- The check a handing back makes, when it passes, is the model's `Over`: the drop is sold out, or it
+has a stop and the time is at or past it. Nothing changes. -/
+theorem handBackStep_ok (minted cap stop now : UInt64) (s s' : SvmState)
+    (h : handBackStep minted cap stop now s = .ok () s') :
+    Math.Over minted.toNat cap.toNat stop.toNat now.toNat ∧
+    (minted = cap ∨ (stop ≠ 0 ∧ stop.toNat ≤ now.toNat)) ∧ s' = s := by
+  unfold handBackStep at h
+  obtain ⟨hc, rfl⟩ := require_ok h
+  simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, bne_iff_ne, ne_eq, decide_eq_true_eq,
+    ge_iff_le] at hc
+  have h1 : minted = cap ∨ (stop ≠ 0 ∧ stop.toNat ≤ now.toNat) :=
+    hc.imp id fun h => ⟨h.1, UInt64.le_iff_toNat_le.mp h.2⟩
+  exact ⟨h1.imp (congrArg UInt64.toNat) fun h => ⟨fun hz => h.1 ((toNat_eq_zero_iff stop).mp hz), h.2⟩,
+    h1, rfl⟩
+
+/-- A handing back of a drop that is over is not refused by this check: the converse of
+`handBackStep_ok`. -/
+theorem handBackStep_succeeds (minted cap stop now : UInt64) (s : SvmState)
+    (h : minted = cap ∨ (stop ≠ 0 ∧ stop.toNat ≤ now.toNat)) :
+    handBackStep minted cap stop now s = .ok () s := by
+  have hc : (minted == cap || (stop != 0 && decide (now ≥ stop))) = true := by
+    simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, bne_iff_ne, ne_eq, decide_eq_true_eq,
+      ge_iff_le]
+    exact h.imp id fun h => ⟨h.1, UInt64.le_iff_toNat_le.mpr h.2⟩
+  unfold handBackStep
+  simp only [SolanaM.require, hc, ite_true, SolanaM.pure]
+
+/-- A handing back of a drop that is not over (not sold out, and with no stop or before it) is
+refused, with `errNotOver`, and nothing changes. -/
+theorem handBackStep_not_over (minted cap stop now : UInt64) (s : SvmState)
+    (hm : minted ≠ cap) (hs : stop = 0 ∨ now.toNat < stop.toNat) :
+    handBackStep minted cap stop now s = .err errNotOver s := by
+  have hc : (minted == cap || (stop != 0 && decide (now ≥ stop))) = false := by
+    rw [Bool.or_eq_false_iff]
+    refine ⟨beq_eq_false_iff_ne.mpr hm, ?_⟩
+    rcases hs with hz | hlt
+    · subst hz; rfl
+    · rw [Bool.and_eq_false_iff]
+      exact Or.inr (decide_eq_false fun hle => by have := UInt64.le_iff_toNat_le.mp hle; omega)
+  unfold handBackStep
+  simp [SolanaM.require, hc, SolanaM.fail]
+
+/-- And so the check passes exactly when the drop is over, in the model's sense. -/
+theorem handBackStep_succeeds_iff (minted cap stop now : UInt64) (s : SvmState) :
+    handBackStep minted cap stop now s = .ok () s ↔
+      Math.Over minted.toNat cap.toNat stop.toNat now.toNat := by
+  constructor
+  · intro h; exact (handBackStep_ok minted cap stop now s s h).1
+  · intro h
+    exact handBackStep_succeeds minted cap stop now s
+      (h.imp UInt64.toNat_inj.mp fun h => ⟨fun hz => h.1 ((toNat_eq_zero_iff stop).mpr hz), h.2⟩)
+
+/-- **A drop that is over mints no more.** Take a drop that passed the check of a handing back at time
+`now`, with `minted` of `cap` minted and stopping at `stop`. A claim on it at that time or at any
+`later` one, with those same counts, is refused, whatever the drop's start, its price and what it has
+collected: by `claimStep` with `errSoldOut`, the drop being sold out; or by `windowStep`, the time
+being at or past the stop, with `errStopped` or, on a drop that has not started either, with
+`errNotStarted`. -/
+theorem over_mints_no_more (minted cap stop now : UInt64) (s s' : SvmState)
+    (h : handBackStep minted cap stop now s = .ok () s')
+    (later : UInt64) (hl : now.toNat ≤ later.toNat) (price collected start : UInt64) (t : SvmState) :
+    claimStep minted cap price collected t = .err errSoldOut t ∨
+    windowStep start stop later t = .err errNotStarted t ∨
+    windowStep start stop later t = .err errStopped t := by
+  obtain ⟨-, hover, -⟩ := handBackStep_ok minted cap stop now s s' h
+  rcases hover with hm | ⟨h0, hs⟩
+  · exact Or.inl (claimStep_sold_out minted cap price collected t (by rw [hm]; exact Nat.le_refl _))
+  · by_cases hstart : start = 0 ∨ start.toNat ≤ later.toNat
+    · exact Or.inr (Or.inr (windowStep_stopped start stop later t hstart h0 (by omega)))
+    · exact Or.inr (Or.inl (windowStep_not_started start stop later t (by omega)))
+
+/-- So on a drop that is over no claim passes both checks, at that time or later, from whatever states
+they are run in: the drop mints no more, and whoever takes its collection then takes nothing from the
+drop. -/
+theorem over_no_claim_passes (minted cap stop now : UInt64) (s s' : SvmState)
+    (h : handBackStep minted cap stop now s = .ok () s')
+    (later : UInt64) (hl : now.toNat ≤ later.toNat) (price collected start : UInt64)
+    (r : UInt64 × UInt64) (t1 t1' t2 t2' : SvmState) :
+    ¬ (claimStep minted cap price collected t1 = .ok r t1' ∧
+        windowStep start stop later t2 = .ok () t2') := by
+  rintro ⟨hclaim, hwin⟩
+  obtain ⟨-, hover, -⟩ := handBackStep_ok minted cap stop now s s' h
+  rcases hover with hm | ⟨h0, hs⟩
+  · rw [claimStep_sold_out minted cap price collected t1 (by rw [hm]; exact Nat.le_refl _)] at hclaim
+    cases hclaim
+  · obtain ⟨-, -, hstop, -⟩ := windowStep_ok start stop later t2 t2' hwin
+    rcases hstop with hz | hlt
+    · exact h0 hz
+    · omega
 
 end LeanDrop.Verify
