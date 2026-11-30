@@ -184,6 +184,33 @@ beside the real Metaplex Core program, dumped from mainnet: 67 checks.
 - **1,500 random claims** on six drops by five buyers, past the point all are sold out. After each: the
   drop's counts, the treasury's balance, the collection's count and the NFT itself agree.
 
+### The compiled program beside the Lean definition
+
+Every theorem here is about the program as a Lean definition. What runs on chain is the sBPF lean-svm
+compiled it to, and no theorem says the two agree. `make diff` tests exactly that.
+
+lean-svm's `SolanaM` has a meaning in Lean itself, the one the proofs are about, and Lean can run it.
+[`Model.lean`](Model.lean) does: it takes the input a validator would hand the program and runs
+`LeanDrop.entrypoint` on it as Lean. [`tests/src/diff.rs`](tests/src/diff.rs) makes random instructions,
+a third as they should be and the rest with one or two things done to them (an account replaced, a flag
+flipped, an account named twice, one left out or added, the data changed), gives each to
+`build/lean_drop.so` in LiteSVM and to the Lean definition, and compares:
+
+- the return code, on every instruction the program accepts or refuses;
+- after one that goes through, every byte of the drop's account and every account's lamports;
+- for a claim, the bytes the Lean side sent to Metaplex Core against the name and URI of the NFT the real
+  Core made.
+
+On 20,000 instructions the two agreed on every one: 1,858 went through with the same result and 17,269
+were refused with the same error. The other 873 failed inside the System program or Core or at the
+runtime's checks on a call, which the Lean side does not have, and there it is only checked that the Lean
+side got as far as the call. Breaking the Lean side on purpose in three ways (another error code, a count
+off by one, a letter of the URI) was caught each time. `make diff N=20000` runs as many as asked for;
+3,000 take about 15 seconds.
+
+This is a test, not a proof: it says the compiled program did what the Lean says on the instructions
+tried.
+
 ## Build
 
 ```sh
@@ -191,6 +218,7 @@ make            # build/lean_drop.so, after checking every proof
 make fixtures   # Metaplex Core from mainnet, for the tests (Solana CLI)
 make test       # the LiteSVM checks (Rust)
 make proofs     # what each theorem rests on
+make diff       # the compiled program beside the Lean definition, on 3,000 random instructions
 make onchain PROGRAM=<address>   # is that program this commit's build?
 ```
 
@@ -215,7 +243,7 @@ That only means something if a commit gives the same bytes on every machine. CI
 fails unless the two builds are identical. It also runs every proof and refuses a `sorry`.
 
 What this does not show is that the bytes do what the source says: that is the compiler's part, which is
-listed above as not proven.
+listed above as not proven and which `make diff` tests.
 
 ## Limits
 
