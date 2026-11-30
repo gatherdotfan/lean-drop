@@ -2,6 +2,7 @@ import LeanDrop.Math
 import LeanDrop.Verify
 import LeanDrop.VerifyChecks
 import LeanDrop.VerifyWrites
+import LeanDrop.VerifyCollection
 import LeanDrop.VerifyNames
 import LeanDrop.VerifyReceipts
 import LeanDrop.VerifyWindow
@@ -59,17 +60,29 @@ import LeanDrop.VerifyFrame
 #print axioms LeanDrop.VerifyWindow.windowRule_not_started
 #print axioms LeanDrop.VerifyWindow.windowRule_stopped
 #print axioms LeanDrop.VerifyWindow.windowRule_succeeds
--- What the instructions write (LeanDrop.VerifyWrites). These also rest on lean-svm's lemmas about reading
--- back an 8-byte write, which lean-svm proved with bv_decide: a SAT solver whose certificates Lean checks
--- by running compiled code (the `_native.bv_decide.ax_*` entries).
+-- What the instructions write (LeanDrop.VerifyWrites). The two about a claim's counts also rest on
+-- lean-svm's lemmas about reading back an 8-byte write, which lean-svm proved with bv_decide: a SAT
+-- solver whose certificates Lean checks by running compiled code (the `_native.bv_decide.ax_*` entries).
 #print axioms LeanDrop.VerifyWrites.claim_ok
 #print axioms LeanDrop.VerifyWrites.claim_is_the_model's
+-- What an opening does and leaves in the drop's account; what a claim leaves in the buyer's receipt,
+-- and that it was made while the drop was open: these use none of those lemmas
+#print axioms LeanDrop.VerifyWrites.openDrop_run
 #print axioms LeanDrop.VerifyWrites.openDrop_ok
 #print axioms LeanDrop.VerifyWrites.openDrop_opens
--- What a claim leaves in the buyer's receipt, and that it was made while the drop was open: these
--- use none of those lemmas
 #print axioms LeanDrop.VerifyWrites.claim_counts_the_wallet
 #print axioms LeanDrop.VerifyWrites.claim_was_in_the_window
+-- The collection an opening makes (LeanDrop.VerifyCollection): the authority's address by SHA-256
+-- (lean-svm's `Sha256.hash`), what an opening checks of the collection once Metaplex Core has made it,
+-- and the bytes handed to Core to make it
+#print axioms LeanDrop.VerifyCollection.authTag_eq
+#print axioms LeanDrop.VerifyCollection.pdaMarker_eq
+#print axioms LeanDrop.VerifyCollection.isDropAuthority_ok
+#print axioms LeanDrop.VerifyCollection.isDropAuthority_frame
+#print axioms LeanDrop.VerifyCollection.openDrop_checks_what_it_made
+#print axioms LeanDrop.VerifyCollection.collectionData_spec
+#print axioms LeanDrop.VerifyCollection.collectionData_run
+#print axioms LeanDrop.VerifyCollection.collectionData_ok
 -- The NFT's name and URI (LeanDrop.VerifyNames): the decimal numeral, and the bytes handed to Metaplex Core
 #print axioms LeanDrop.VerifyNames.decimal_injective
 #print axioms LeanDrop.VerifyNames.decimal_length

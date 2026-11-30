@@ -12,6 +12,11 @@ the conditions listed in `ClaimChecked` and `OpenChecked` held of the accounts t
 given. An instruction goes on to do anything only after its checks pass, so a claim or an opening that
 goes through had all of them.
 
+`checkPlain_ok`: the check an opening makes of the collection it has had Metaplex Core create, when no
+royalties were asked for, changes nothing, and a collection that passes it is `Plain`: it has no
+plugins. (An opening makes that check after its call to Core, not among `openChecks`:
+`LeanDrop.VerifyCollection`.)
+
 What these do not say is that the conditions are enough: that no misuse gets past them. That is a claim
 about every possible misuse, and it needs a definition of one. Each check is proven to do what it says.
 -/
@@ -89,6 +94,10 @@ theorem loadU64_ok {p o v : UInt64} {s s' : SvmState} (h : loadU64 p o s = .ok v
 theorem loadU32_ok {p o : UInt64} {v : UInt32} {s s' : SvmState} (h : loadU32 p o s = .ok v s') :
     v = s.readU32 (p + o) ∧ s = s' := by
   unfold loadU32 rawLoadU32 at h; cases h; exact ⟨rfl, rfl⟩
+
+theorem loadU16_ok {p o : UInt64} {v : UInt16} {s s' : SvmState} (h : loadU16 p o s = .ok v s') :
+    v = s.readU16 (p + o) ∧ s = s' := by
+  unfold loadU16 rawLoadU16 at h; cases h; exact ⟨rfl, rfl⟩
 
 theorem isSigner_ok {acc : AccountView} {b : Bool} {s s' : SvmState}
     (h : AccountView.isSigner acc s = .ok b s') :
@@ -249,7 +258,7 @@ theorem claimAccounts_ok (a0 : AccountView) (progId : Ptr) (s s' : SvmState) (c 
   exact ⟨rfl, ⟨⟨rfl, hbuyer⟩, hdrop, hauth, htreasury, hcollection, hasset, hsys, hcore,
     by simpa [Signed] using hsig, hopen, hsysk, hck hcb, htr, hcr⟩⟩
 
-/-! ## The checks of an opening -/
+/-! ## A collection with no plugins -/
 
 /-- `collection` is a Core collection with no plugins: its account is the 49 bytes every collection
 has and its two strings, the name and the URI, and nothing after them, which is where Core keeps a
@@ -282,13 +291,23 @@ theorem checkPlain_ok {collection : AccountView} {s s' : SvmState} {u : Unit}
   obtain ⟨hends, rfl⟩ := require_ok' h
   exact ⟨rfl, ⟨by simpa using hroom, by simpa using hname, by simpa using hends⟩⟩
 
-/-- Everything an opening was checked for. -/
+/-! ## The checks of an opening -/
+
+/-- Everything an opening was checked for. (That the collection is Metaplex Core's, a collection,
+with the drop's authority as its update authority and, where no royalties were asked for, `Plain`, is
+not among these: the collection does not exist until the opening has had Core create it, and is looked
+at after that. Those are `LeanDrop.VerifyCollection`'s.) -/
 structure OpenChecked (s : SvmState) (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64)
     (o : OpenArgs) : Prop where
-  /-- the three accounts are the instruction's first three, in order, each a full entry -/
+  /-- the seven accounts are the instruction's first seven, in order, each a full entry: none is named
+  twice -/
   drop : o.drop = a0 ∧ Full s o.drop
   treasury : Follows s o.drop o.treasury ∧ Full s o.treasury
   collection : Follows s o.treasury o.collection ∧ Full s o.collection
+  authority : Follows s o.collection o.authority ∧ Full s o.authority
+  payer : Follows s o.authority o.payer ∧ Full s o.payer
+  sysProg : Follows s o.payer o.sysProg ∧ Full s o.sysProg
+  coreProg : Follows s o.sysProg o.coreProg ∧ Full s o.coreProg
   /-- the drop's own account signed: no one can open a drop at an address they do not hold the key of -/
   signed : Signed s o.drop
   writable : Writable s o.drop
@@ -296,6 +315,11 @@ structure OpenChecked (s : SvmState) (a0 : AccountView) (progId ixPtr : Ptr) (ix
   owned : SameKey s (AccountView.ownerPtr o.drop) progId
   size : s.readU64 (o.drop + ABI.accDataLenOffset) = dropSize
   fresh : s.readU64 (AccountView.dataPtr o.drop + offMagic) = 0
+  /-- whoever pays for the collection signed -/
+  payer_signed : Signed s o.payer
+  /-- the two programs are the system program and Metaplex Core -/
+  system : IsSystem s (AccountView.keyPtr o.sysProg)
+  core : IsCore s (AccountView.keyPtr o.coreProg)
   /-- what was asked for is what the instruction's data says -/
   nameLen : o.nameLen = (s.readU8 (ixPtr + 2)).toUInt64
   uriLen : o.uriLen = (s.readU8 (ixPtr + 3)).toUInt64
@@ -306,21 +330,25 @@ structure OpenChecked (s : SvmState) (a0 : AccountView) (progId ixPtr : Ptr) (ix
   /-- when claims start and when they stop, in seconds since 1970, 0 for no such time -/
   start : o.start = s.readU64 (ixPtr + 24)
   stop : o.stop = s.readU64 (ixPtr + 32)
-  /-- the prefixes fit, and the data is exactly as long as they say -/
+  /-- the lengths of the collection's name and URI, and how many royalty creators there are -/
+  collNameLen : o.collNameLen = (s.readU8 (ixPtr + ixCollNameLen)).toUInt64
+  collUriLen : o.collUriLen = (s.readU8 (ixPtr + ixCollUriLen)).toUInt64
+  creators : o.creators = (s.readU8 (ixPtr + ixCreators)).toUInt64
+  /-- the prefixes fit, and so do the collection's name, its URI and its creators -/
   name_fits : o.nameLen.toNat ≤ 32
   uri_fits : o.uriLen.toNat ≤ 128
-  length : ixLen = 40 + o.nameLen + o.uriLen
+  coll_name_fits : o.collNameLen.toNat ≤ 32
+  coll_uri_fits : o.collUriLen.toNat ≤ 128
+  creators_fit : o.creators.toNat ≤ 5
+  /-- and the data is exactly as long as they say: the 48 bytes before the strings, the two prefixes,
+  the collection's name and URI, and 33 bytes for each creator -/
+  length : ixLen = ixHeader + o.nameLen + o.uriLen + o.collNameLen + o.collUriLen + o.creators * 33
   /-- at least one NFT, and a whole sale that fits in 64 bits (`openStep`) -/
   some : 0 < o.cap.toNat
   sale_fits : o.price.toNat * o.cap.toNat < 18446744073709551616
   /-- if the drop stops at all, it starts before it stops (`openWindow`), so there is some time at
   which it can be claimed from -/
   window : o.stop = 0 ∨ o.start.toNat < o.stop.toNat
-  /-- the collection is an account of Metaplex Core's, and a collection -/
-  core_owned : IsCore s (AccountView.ownerPtr o.collection)
-  is_collection : s.readU8 (o.collection + (ABI.accDataOffset + 0)) = coreKeyCollection
-  /-- with no plugins: none, then, that would let anyone but its update authority mint into it -/
-  plain : Plain s o.collection
 
 theorem openChecks_ok (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (s s' : SvmState)
     (o : OpenArgs) (h : openChecks a0 progId ixPtr ixLen s = .ok o s') :
@@ -334,6 +362,14 @@ theorem openChecks_ok (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (
   obtain ⟨rfl, htreasury⟩ := nextDistinct_ok h1
   obtain ⟨collection, s1, h1, h⟩ := bind_ok h
   obtain ⟨rfl, hcollection⟩ := nextDistinct_ok h1
+  obtain ⟨authority, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, hauthority⟩ := nextDistinct_ok h1
+  obtain ⟨payer, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, hpayer⟩ := nextDistinct_ok h1
+  obtain ⟨sysProg, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, hsys⟩ := nextDistinct_ok h1
+  obtain ⟨coreProg, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, hcore⟩ := nextDistinct_ok h1
   obtain ⟨b, s1, h1, h⟩ := bind_ok h
   obtain ⟨rfl, rfl⟩ := isSigner_ok h1
   obtain ⟨_, s1, h1, h⟩ := bind_ok h
@@ -354,6 +390,16 @@ theorem openChecks_ok (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (
   obtain ⟨rfl, rfl⟩ := loadU64_ok h1
   obtain ⟨_, s1, h1, h⟩ := bind_ok h
   obtain ⟨hm, rfl⟩ := require_ok' h1
+  obtain ⟨b, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := isSigner_ok h1
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h
+  obtain ⟨hpsig, rfl⟩ := require_ok' h1
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, hsysk⟩ := checkSystemProg_ok h1
+  obtain ⟨b, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, hck⟩ := isCoreKey_ok h1
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h
+  obtain ⟨hcb, rfl⟩ := require_ok' h1
   obtain ⟨nl, s1, h1, h⟩ := bind_ok h
   obtain ⟨rfl, rfl⟩ := loadU8_ok h1
   obtain ⟨ul, s1, h1, h⟩ := bind_ok h
@@ -368,8 +414,16 @@ theorem openChecks_ok (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (
   obtain ⟨rfl, rfl⟩ := loadU64_ok h1
   obtain ⟨stop, s1, h1, h⟩ := bind_ok h
   obtain ⟨rfl, rfl⟩ := loadU64_ok h1
+  obtain ⟨cnl, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU8_ok h1
+  obtain ⟨cul, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU8_ok h1
+  obtain ⟨cr, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU8_ok h1
   obtain ⟨_, s1, h1, h⟩ := bind_ok h
   obtain ⟨hfits, rfl⟩ := require_ok' h1
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h
+  obtain ⟨hcfits, rfl⟩ := require_ok' h1
   obtain ⟨_, s1, h1, h⟩ := bind_ok h
   obtain ⟨hixlen, rfl⟩ := require_ok' h1
   obtain ⟨_, s1, h1, h⟩ := bind_ok h
@@ -378,31 +432,20 @@ theorem openChecks_ok (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (
   obtain ⟨_, s1, h1, h⟩ := bind_ok h
   obtain ⟨hwindow, hst⟩ := openWindow_ok _ _ _ _ h1
   obtain rfl := hst.symm
-  obtain ⟨b, s1, h1, h⟩ := bind_ok h
-  obtain ⟨rfl, hck⟩ := isCoreKey_ok h1
-  obtain ⟨_, s1, h1, h⟩ := bind_ok h
-  obtain ⟨hcb, rfl⟩ := require_ok' h1
-  obtain ⟨clen, s1, h1, h⟩ := bind_ok h
-  obtain ⟨rfl, rfl⟩ := dataLen_ok h1
-  obtain ⟨_, s1, h1, h⟩ := bind_ok h
-  obtain ⟨_, rfl⟩ := require_ok' h1
-  obtain ⟨k, s1, h1, h⟩ := bind_ok h
-  obtain ⟨rfl, rfl⟩ := readDataU8_ok h1
-  obtain ⟨_, s1, h1, h⟩ := bind_ok h
-  obtain ⟨hkey, rfl⟩ := require_ok' h1
-  obtain ⟨_, s1, h1, h⟩ := bind_ok h
-  obtain ⟨rfl, hplain⟩ := checkPlain_ok h1
   obtain ⟨rfl, rfl⟩ := pure_ok' h
-  simp only [Bool.and_eq_true, decide_eq_true_eq] at hfits
-  have hmaxName : (maxName : UInt64).toNat = 32 := rfl
-  have hmaxUri : (maxUri : UInt64).toNat = 128 := rfl
-  have hn := UInt64.le_iff_toNat_le.mp hfits.1
-  have hu := UInt64.le_iff_toNat_le.mp hfits.2
-  rw [hmaxName] at hn
-  rw [hmaxUri] at hu
-  exact ⟨rfl, ⟨⟨rfl, hdrop⟩, htreasury, hcollection, by simpa [Signed] using hsig,
-    by simpa [Writable] using hw, hown ho, by simpa using hlen, by simpa using hm,
-    rfl, rfl, rfl, rfl, rfl, rfl, rfl, hn, hu, by simpa using hixlen, hsome, hsale, hwindow, hck hcb,
-    by simpa using hkey, hplain⟩⟩
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hfits hcfits
+  have hn : ((s.readU8 (ixPtr + 2)).toUInt64).toNat ≤ 32 := UInt64.le_iff_toNat_le.mp hfits.1
+  have hu : ((s.readU8 (ixPtr + 3)).toUInt64).toNat ≤ 128 := UInt64.le_iff_toNat_le.mp hfits.2
+  have hcn : ((s.readU8 (ixPtr + ixCollNameLen)).toUInt64).toNat ≤ 32 :=
+    UInt64.le_iff_toNat_le.mp hcfits.1.1
+  have hcu : ((s.readU8 (ixPtr + ixCollUriLen)).toUInt64).toNat ≤ 128 :=
+    UInt64.le_iff_toNat_le.mp hcfits.1.2
+  have hcc : ((s.readU8 (ixPtr + ixCreators)).toUInt64).toNat ≤ 5 :=
+    UInt64.le_iff_toNat_le.mp hcfits.2
+  exact ⟨rfl, ⟨⟨rfl, hdrop⟩, htreasury, hcollection, hauthority, hpayer, hsys, hcore,
+    by simpa [Signed] using hsig, by simpa [Writable] using hw, hown ho, by simpa using hlen,
+    by simpa using hm, by simpa [Signed] using hpsig, hsysk, hck hcb,
+    rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, hn, hu, hcn, hcu, hcc, by simpa using hixlen,
+    hsome, hsale, hwindow⟩⟩
 
 end LeanDrop.VerifyChecks
