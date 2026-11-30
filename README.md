@@ -60,6 +60,11 @@ To set a drop up, in one transaction:
 The treasury and the creator are given as addresses in the instruction's data, not as accounts, so
 either can be the wallet that pays for the opening, or the same wallet as the other.
 
+The treasury can claim from its own drop. It names itself as the buyer and as the treasury, and pays
+only the NFT's rent and Core's fee: the price would go from itself to itself, so the program moves
+nothing. The drop counts the claim like any other, the price included. No other account of a claim
+may be named twice.
+
 A claim mints NFT number `minted + 1`. Its name is the drop's name prefix followed by the number
 (`"Lean Ape #"` gives `Lean Ape #7`), and its URI is the URI prefix, the number and `.json`
 (`https://example.com/apes/7.json`). The buyer signs with a new keypair for the asset, and pays the price
@@ -829,8 +834,9 @@ listed above as not proven and which `make diff` tests.
 - A limit per wallet is per wallet. Someone with many wallets has that many limits.
 - A wallet that makes its receipt the wrong size cannot claim from that drop: no one can resize or close
   a receipt.
-- The buyer cannot also be the treasury, and the treasury must be an account that already exists if the
-  price is below an account's minimum rent.
+- The treasury must be an account that already exists if the price is below an account's minimum rent.
+- What a drop counts as collected includes the price of claims its own treasury made, for which no
+  lamports moved.
 - All of this is what Metaplex Core does today. Core is an upgradeable program, and what it lets a
   collection's update authority, plugins or address do could change. (`scripts/authority.py` on Core's
   address shows its upgrade authority.)

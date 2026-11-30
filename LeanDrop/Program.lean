@@ -45,7 +45,8 @@ Drop account (352 bytes, owned by the program; created by whoever opens the drop
     1 Claim      [1], and on a drop with an allowlist [1, path u32, proof (32 bytes each)…]
                  buyer (W,S), drop (W), authority, treasury (W), collection (W), asset (W,S),
                  system program, Metaplex Core program,
-                 and, on a drop with a limit per wallet, the buyer's receipt (W)
+                 and, on a drop with a limit per wallet, the buyer's receipt (W).
+                 The treasury may be the buyer: it then pays itself, and nothing is moved.
     2 HandBack   [2]
                  creator (W,S), drop (W), authority, collection (W),
                  system program, Metaplex Core program
