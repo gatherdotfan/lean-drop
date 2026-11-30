@@ -5,6 +5,8 @@
 # make fixtures   Metaplex Core as it is on mainnet, for the tests
 # make features   do the tests run under the runtime features mainnet has on now?
 # make diff       the compiled program beside the Lean definition, on random instructions (N=3000)
+# make allowlist LIST=wallets.txt [WALLET=<address> | JSON=proofs.json]
+#                 a drop's allowlist: its root, one wallet's proof, or every wallet's (scripts/allowlist.py)
 # make onchain PROGRAM=<address> [URL=…] [FINAL=1]   is that program this commit's build, the one the proofs
 #                 are about, and can it be replaced? (FINAL=1: fail unless it cannot)
 LAKE ?= $(shell command -v lake || echo $(HOME)/.elan/bin/lake)
@@ -39,7 +41,10 @@ diff: build/lean_drop.so tests/fixtures/mpl_core.so
 	$(LAKE) build drop-model
 	cargo run --release --manifest-path tests/Cargo.toml -- diff $(or $(N),3000)
 
+allowlist:
+	python3 scripts/allowlist.py $(LIST) $(if $(WALLET),--wallet $(WALLET),) $(if $(JSON),--json $(JSON),)
+
 onchain: build/lean_drop.so
 	scripts/onchain.sh $(PROGRAM) $(or $(URL),mainnet-beta) $(if $(FINAL),final,)
 
-.PHONY: test proofs audit fixtures features diff onchain
+.PHONY: test proofs audit fixtures features diff onchain allowlist
