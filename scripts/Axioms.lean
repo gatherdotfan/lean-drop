@@ -3,6 +3,7 @@ import LeanDrop.Verify
 import LeanDrop.VerifyChecks
 import LeanDrop.VerifyWrites
 import LeanDrop.VerifyNames
+import LeanDrop.VerifyFrame
 -- What each theorem rests on: Lean's own axioms at most, and no `sorryAx` anywhere.
 -- The model (LeanDrop.Math): any sequence of claims on a drop
 #print axioms LeanDrop.Math.claim_sound
@@ -38,3 +39,11 @@ import LeanDrop.VerifyNames
 #print axioms LeanDrop.VerifyNames.createData_spec
 #print axioms LeanDrop.VerifyNames.createData_run
 #print axioms LeanDrop.VerifyNames.createData_ok
+-- That a claim's calls to other programs leave the drop's account alone (LeanDrop.VerifyFrame)
+#print axioms LeanDrop.VerifyFrame.coreCreateSigned_keeps
+#print axioms LeanDrop.VerifyFrame.systemTransfer_run
+#print axioms LeanDrop.VerifyFrame.payAndMint_free_keeps_drop
+#print axioms LeanDrop.VerifyFrame.payAndMint_keeps_drop
+#print axioms LeanDrop.VerifyFrame.claim_keeps_the_rest
+#print axioms LeanDrop.VerifyFrame.claim_keeps_cap_and_price
+#print axioms LeanDrop.VerifyFrame.systemModelled_with

@@ -57,7 +57,7 @@ wrapper) are passed as Core's own address, which is how Core reads an absent acc
 
 ## What is proven
 
-Five layers, all checked by Lean, with no `sorry` and no axiom of our own. `make proofs` prints what each
+Six layers, all checked by Lean, with no `sorry` and no axiom of our own. `make proofs` prints what each
 theorem rests on: Lean's `propext`, `Quot.sound` and `Classical.choice` at most, except for the layer on
 what the instructions write. That one also rests on lean-svm's lemmas for reading back an 8-byte write, which lean-svm proved with
 `bv_decide`: a SAT solver whose certificates Lean checks by running compiled code rather than in the kernel
@@ -128,6 +128,32 @@ These assume that no address involved runs off the end of the 64-bit address spa
 recorded lengths are within the 32 and 128 bytes an opening allows, and that the buffer being written, the
 drop's account and the stack's scratch space do not overlap.
 
+**A claim changes nothing in a drop but its two counts** ([`LeanDrop/VerifyFrame.lean`](LeanDrop/VerifyFrame.lean)).
+Between reading a drop's counts and writing them back, a claim calls two other programs: the System
+program, to pay the treasury, and Metaplex Core, to create the NFT.
+
+- `payAndMint_keeps_drop`: neither call, nor the stack writes around them, changes a single byte of the
+  drop's 272 bytes of data.
+- `claim_keeps_the_rest`, `claim_keeps_cap_and_price`: so a claim that goes through leaves everything
+  but `minted` and `collected` exactly as it was: the cap, the price, the treasury, the collection, the
+  name and URI prefixes and the bump.
+- `coreCreateSigned_keeps`: the part about Metaplex Core holds whatever Core does. Nothing is assumed of
+  it.
+
+The reason is the runtime's own rule, as lean-svm models it: a called program can write only to the
+accounts it is handed, and of each only its balance, owner, length and data, with at most 10,240 bytes of
+growth. The drop is handed to neither call, and accounts sit one after another in the input with that
+much room between them.
+
+These assume:
+
+- that the System program's transfer behaves as lean-svm models it (`SystemModelled`). A free drop makes
+  no such call and needs no such assumption, and `systemModelled_with` shows the assumption leaves Core
+  free to do anything;
+- that no account's data is over Solana's limit of 10 MiB, that the stack lies below the input with 1,072
+  bytes free, and that the input is below 2^48, as on Solana (`Setting`);
+- that the prefix lengths recorded in the drop are within the 32 and 128 bytes an opening allows.
+
 **Not proven, and tested instead:**
 
 - That the account checks are enough. Each is proven to do what it says; that no misuse gets past them is
@@ -136,9 +162,8 @@ drop's account and the stack's scratch space do not overlap.
   model has no description of Core.
 - That Metaplex Core reads those bytes as this repository does. `createV1` is our reading of Core's
   source; the tests read every NFT back from Core's account and compare its name and URI.
-- That the rest of the drop's account (its cap, price and prefixes) is untouched while the System program
-  and Core run during a claim. `claim` has no write to them, and Solana lets no other program write to an
-  account this program owns, but that is the runtime's rule.
+- That lean-svm's model of the runtime is the validator's: what a called program may write, and what the
+  System program's transfer does. The theorems about a claim's calls are about that model.
 - The compilation to sBPF. lean-svm validates its own translation.
 
 ## Tests
