@@ -57,8 +57,11 @@ wrapper) are passed as Core's own address, which is how Core reads an absent acc
 
 ## What is proven
 
-Three layers, all checked by Lean's kernel, with no `sorry` and no axiom of our own (`make proofs` prints
-what each theorem rests on: Lean's `propext`, `Quot.sound` and `Classical.choice` at most).
+Four layers, all checked by Lean, with no `sorry` and no axiom of our own. `make proofs` prints what each
+theorem rests on: Lean's `propext`, `Quot.sound` and `Classical.choice` at most, except for the last layer.
+That one also rests on lean-svm's lemmas for reading back an 8-byte write, which lean-svm proved with
+`bv_decide`: a SAT solver whose certificates Lean checks by running compiled code rather than in the kernel
+alone (17 bit-level facts, listed as `_native.bv_decide.ax_*`).
 
 **The model** ([`LeanDrop/Math.lean`](LeanDrop/Math.lean)): a drop as four numbers and a claim as a step
 from one drop to the next. Of a drop from the moment it opens, through any number of claims, whether they
@@ -93,6 +96,20 @@ with checks that only read: `claimAccounts` and `openChecks`. Of those functions
   size and not opened before; the prefixes fit and the data is exactly as long as they say; `openStep`
   passed; and the collection is an account of Metaplex Core's that is marked as a collection.
 
+**What the instructions write** ([`LeanDrop/VerifyWrites.lean`](LeanDrop/VerifyWrites.lean)). The layers
+above, joined to the instructions themselves:
+
+- `claim_ok`: a claim that goes through passed its checks, read the drop's four counts from its account,
+  ran `claimStep` on them, and left exactly that function's two results in the account's `minted` and
+  `collected`.
+- `claim_is_the_model's`: so the counts before and after a claim are one step of the model. Everything
+  proven of the model is true of what the instruction leaves on chain.
+- `openDrop_ok`, `openDrop_opens`: an opening that goes through passed its checks and left the drop as the
+  model's opened drop: its cap and price as given, nothing minted, nothing collected.
+
+These assume only that the first 48 bytes of the drop account's data do not run off the end of the
+64-bit address space.
+
 **Not proven, and tested instead:**
 
 - That the account checks are enough. Each is proven to do what it says; that no misuse gets past them is
@@ -100,7 +117,9 @@ with checks that only read: `claimAccounts` and `openChecks`. Of those functions
 - That SOL and NFTs really move. The System program and Metaplex Core are trusted, and lean-svm's proof
   model has no description of Core.
 - The NFT's name and URI: the decimal digits and the bytes handed to Core.
-- That `claim` passes `claimStep`'s results on unchanged, which is by reading the code.
+- That the rest of the drop's account (its cap, price and prefixes) is untouched while the System program
+  and Core run during a claim. `claim` has no write to them, and Solana lets no other program write to an
+  account this program owns, but that is the runtime's rule.
 - The compilation to sBPF. lean-svm validates its own translation.
 
 ## Tests

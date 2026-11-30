@@ -1,6 +1,7 @@
 import LeanDrop.Math
 import LeanDrop.Verify
 import LeanDrop.VerifyChecks
+import LeanDrop.VerifyWrites
 -- What each theorem rests on: Lean's own axioms at most, and no `sorryAx` anywhere.
 -- The model (LeanDrop.Math): any sequence of claims on a drop
 #print axioms LeanDrop.Math.claim_sound
@@ -20,3 +21,10 @@ import LeanDrop.VerifyChecks
 -- The account checks (LeanDrop.VerifyChecks), as lean-svm runs them
 #print axioms LeanDrop.VerifyChecks.claimAccounts_ok
 #print axioms LeanDrop.VerifyChecks.openChecks_ok
+-- What the instructions write (LeanDrop.VerifyWrites). These also rest on lean-svm's lemmas about reading
+-- back an 8-byte write, which lean-svm proved with bv_decide: a SAT solver whose certificates Lean checks
+-- by running compiled code (the `_native.bv_decide.ax_*` entries).
+#print axioms LeanDrop.VerifyWrites.claim_ok
+#print axioms LeanDrop.VerifyWrites.claim_is_the_model's
+#print axioms LeanDrop.VerifyWrites.openDrop_ok
+#print axioms LeanDrop.VerifyWrites.openDrop_opens
