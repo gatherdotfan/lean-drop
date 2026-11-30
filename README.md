@@ -158,8 +158,9 @@ The tree is made with SHA-256:
 - what is **above two hashes** is the hash of a one byte followed by the left one and the right one.
 
 The two different first bytes keep a leaf from ever being read as what is above two others. How the
-leaves are arranged is up to whoever builds the tree; the tests put them in the list's order and fill
-the lowest level up to a power of two with 32 zeros, which is no wallet's leaf.
+leaves are arranged is up to whoever builds the tree; [`scripts/allowlist.py`](scripts/allowlist.py)
+and the tests put them in the list's order and fill the lowest level up to a power of two with 32
+zeros, which is no wallet's leaf.
 
 A claim on such a drop has as its data `1`, a 32-bit `path`, and the **proof**: the hash beside the
 buyer's own at each level, lowest first, 32 bytes each and at most 32 of them. Bit `i` of `path` says
@@ -169,6 +170,20 @@ wallet that signed the claim, and refuses with error 6006 unless it arrives at t
 
 The list says who may claim, not how many: a wallet on it can claim again and again, unless the drop
 also has a limit per wallet. A proof of three hashes adds about 700 compute units to a claim.
+
+To run a drop with a list, put the wallets' addresses in a file, one to a line, and:
+
+```
+make allowlist LIST=wallets.txt                      # the root, to open the drop with
+make allowlist LIST=wallets.txt WALLET=<address>     # that wallet's path, proof and claim data
+make allowlist LIST=wallets.txt JSON=proofs.json     # every wallet's, in one file
+```
+
+[`scripts/allowlist.py`](scripts/allowlist.py) needs nothing but Python 3. It refuses an empty list
+and one that names a wallet twice, and before it prints anything it climbs every wallet's proof the
+way the program does and checks that it arrives at the root. `claim_data` is a claim's whole
+instruction data, in hex. The order of the lines is part of the tree: keep the file, since the same
+wallets in another order have another root, and without the list nobody can make a proof.
 
 ### A limit per wallet
 
@@ -576,7 +591,7 @@ held.
 ## Tests
 
 `make test` runs `build/lean_drop.so` in [LiteSVM](https://github.com/LiteSVM/litesvm) (Agave's runtime)
-beside the real Metaplex Core program, as it is on mainnet: 189 checks.
+beside the real Metaplex Core program, as it is on mainnet: 196 checks.
 
 The runtime is given the features active on mainnet: LiteSVM's own list of them, made on 2026-10-26, and
 the two activated since, which change how a program's memory is mapped and checked
@@ -623,7 +638,10 @@ version of Agave's crates knows: one newer than those is not seen until the crat
   another path, another wallet's proof, a bit of its proof changed, a level short or a level too many, a
   byte missing, or more hashes than a claim may carry. A list of one wallet, whose proof is empty. A list
   and a limit together. A list of a thousand, where the 777th claims with ten hashes. On a drop with no
-  list, anyone claims, with a proof in the data or none.
+  list, anyone claims, with a proof in the data or none. And `scripts/allowlist.py` on a list of seven:
+  the same root and the same claim data as the tree the tests make, a drop opened with its root takes a
+  claim with its data from that wallet and from no other, and it refuses a wallet not on the list, a
+  wallet named twice and an empty list.
 - **Lamports sent to a new NFT's address beforehand**: on a drop with a price and on a free one, a claim
   whose new address someone sent a lamport to, or 5 SOL, goes through, and its buyer ends with exactly
   what was sent more than after a claim nobody interfered with.
@@ -752,6 +770,7 @@ make proofs     # what each theorem rests on
 make audit      # that the program keeps to what lean-svm compiles faithfully
 make diff       # the compiled program beside the Lean definition, on 3,000 random instructions
 make onchain PROGRAM=<address>   # is that program this commit's build, and can it be replaced?
+make allowlist LIST=wallets.txt  # a drop's allowlist: its root and its wallets' proofs
 ```
 
 Needs Lean 4.36 through [elan](https://github.com/leanprover/elan) (lean-svm is fetched by Lake), and for
@@ -803,8 +822,9 @@ listed above as not proven and which `make diff` tests.
 - One NFT per claim.
 - An allowlist cannot be changed after the opening, and it is only as good as the tree it is the root
   of: the program checks a proof against the root and knows nothing of the list. That only listed
-  wallets have proofs rests on SHA-256, as it does for every Merkle tree. There is no tool here yet to
-  build a tree and its proofs outside the tests ([`tests/src/main.rs`](tests/src/main.rs), `allow_tree`).
+  wallets have proofs rests on SHA-256, as it does for every Merkle tree. The list itself is nowhere
+  on chain: whoever runs the drop has to keep it and hand out the proofs
+  ([`scripts/allowlist.py`](scripts/allowlist.py)).
 - A wallet on the allowlist can claim as often as it likes unless the drop also limits each wallet.
 - A limit per wallet is per wallet. Someone with many wallets has that many limits.
 - A wallet that makes its receipt the wrong size cannot claim from that drop: no one can resize or close
