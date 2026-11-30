@@ -11,3 +11,4 @@ import LeanDrop.VerifyCollection
 import LeanDrop.VerifyFrame
 import LeanDrop.VerifyPayment
 import LeanDrop.VerifyHandBack
+import LeanDrop.VerifyHistory

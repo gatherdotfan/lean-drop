@@ -10,6 +10,7 @@ import LeanDrop.VerifyAllowlist
 import LeanDrop.VerifyFrame
 import LeanDrop.VerifyPayment
 import LeanDrop.VerifyHandBack
+import LeanDrop.VerifyHistory
 -- What each theorem rests on: Lean's own axioms at most, and no `sorryAx` anywhere.
 -- The model (LeanDrop.Math): any sequence of claims on a drop
 #print axioms LeanDrop.Math.claim_sound
@@ -202,3 +203,45 @@ import LeanDrop.VerifyHandBack
 #print axioms LeanDrop.VerifyHandBack.handBack_keeps_the_drop
 #print axioms LeanDrop.VerifyHandBack.handBack_keeps_lengths
 #print axioms LeanDrop.VerifyHandBack.handBack_gives_the_collection_to_the_recorded_creator
+-- A drop's whole life (LeanDrop.VerifyHistory): an opening and then any sequence of claims and handings
+-- back that went through, each beginning with the bytes the last one left in the drop's account, which
+-- is Solana's rule and is what a history is defined to be. What a drop's bytes are as numbers, and that
+-- what each step assumes of the machine can hold
+#print axioms LeanDrop.VerifyHistory.u64At_readBytes
+#print axioms LeanDrop.VerifyHistory.fits_readBytes
+#print axioms LeanDrop.VerifyHistory.claims_setting_can_hold
+#print axioms LeanDrop.VerifyHistory.handsBack_setting_can_hold
+-- what one step does: these three use none of lean-svm's bv_decide lemmas
+#print axioms LeanDrop.VerifyHistory.handBackChecked_unique
+#print axioms LeanDrop.VerifyHistory.Claims.terms
+#print axioms LeanDrop.VerifyHistory.HandsBack.same
+-- over any history: the terms never change, the lengths of the prefixes always fit, and a drop that is
+-- open cannot be opened again. `opened_once` uses what an opening leaves, and so
+-- `LeanDrop.VerifyWrites.openDrop_ok`; none of these uses those lemmas either
+#print axioms LeanDrop.VerifyHistory.History.opening
+#print axioms LeanDrop.VerifyHistory.History.terms_and_fits
+#print axioms LeanDrop.VerifyHistory.History.terms
+#print axioms LeanDrop.VerifyHistory.History.fits
+#print axioms LeanDrop.VerifyHistory.History.byte
+#print axioms LeanDrop.VerifyHistory.History.slice
+#print axioms LeanDrop.VerifyHistory.History.cap_and_price
+#print axioms LeanDrop.VerifyHistory.Opens.spec
+#print axioms LeanDrop.VerifyHistory.History.opened_once
+#print axioms LeanDrop.VerifyHistory.History.steps
+#print axioms LeanDrop.VerifyHistory.History.and_then
+-- the counts, over any history: these go through `claim_is_the_model's`, and so rest on lean-svm's
+-- bv_decide lemmas as that does (the `_native.bv_decide.ax_*` entries)
+#print axioms LeanDrop.VerifyHistory.Claims.counts
+#print axioms LeanDrop.VerifyHistory.Claims.not_sold_out
+#print axioms LeanDrop.VerifyHistory.History.counts
+#print axioms LeanDrop.VerifyHistory.History.sound
+#print axioms LeanDrop.VerifyHistory.claims_go_through
+#print axioms LeanDrop.VerifyHistory.History.is_the_model's
+#print axioms LeanDrop.VerifyHistory.Steps.numbers
+#print axioms LeanDrop.VerifyHistory.History.numbered
+#print axioms LeanDrop.VerifyHistory.Steps.sold_out
+-- The entry point: a run of it that goes through is one of the three instructions, and so one of the
+-- three steps. These use none of those lemmas
+#print axioms LeanDrop.VerifyHistory.parseIxOnly_ok
+#print axioms LeanDrop.VerifyHistory.entrypoint_ok
+#print axioms LeanDrop.VerifyHistory.entrypoint_step
