@@ -116,10 +116,31 @@ make            # build/lean_drop.so, after checking every proof
 make fixtures   # Metaplex Core from mainnet, for the tests (Solana CLI)
 make test       # the LiteSVM checks (Rust)
 make proofs     # what each theorem rests on
+make onchain PROGRAM=<address>   # is that program this commit's build?
 ```
 
 Needs Lean 4.36 through [elan](https://github.com/leanprover/elan) (lean-svm is fetched by Lake), Rust,
 and the Solana CLI for `make fixtures`. Deploying needs the Solana CLI 4.x, the first to know sBPF v3.
+
+## Is a deployed program this source?
+
+The proofs are about this source. To check that a program on chain was built from it:
+
+```sh
+make onchain PROGRAM=<address> URL=devnet    # or mainnet-beta, or an RPC URL
+```
+
+It builds `build/lean_drop.so` from the commit checked out (which checks every proof), dumps what runs at
+that address and compares the two byte for byte. A program's account can be larger than its code, so the
+bytes past the build must all be zero. It answers "the same program" or "a different program", and fails
+on the second.
+
+That only means something if a commit gives the same bytes on every machine. CI
+([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) builds on Linux and on macOS on every push and
+fails unless the two builds are identical. It also runs every proof and refuses a `sorry`.
+
+What this does not show is that the bytes do what the source says: that is the compiler's part, which is
+listed above as not proven.
 
 ## Limits
 

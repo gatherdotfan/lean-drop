@@ -6,6 +6,6 @@ compiler by Anatoly Yakovenko, licensed under the Apache License 2.0. Its call i
 (coreCreateSigned in LeanDrop/Program.lean) follows the layout of lean-svm's LeanSVM/CPI.lean.
 
 The structure of LeanDrop/Program.lean and LeanDrop/Verify.lean (the account checks, the step functions
-and the lemmas for stepping through SolanaM) and of tests/src/main.rs is adapted from Lean AMM
+and the lemmas for stepping through SolanaM) and of tests/src/main.rs, and scripts/onchain.sh, are adapted from Lean AMM
 (https://github.com/MidTermDev/lean-amm), Copyright 2026 MidTermDev and contributors, licensed under the
 Apache License 2.0.

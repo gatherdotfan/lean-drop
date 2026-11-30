@@ -1,0 +1,50 @@
+# Checks every proof and builds the program on Linux and on macOS, then compares the two builds byte for
+# byte: the program a commit gives must not depend on the machine that built it, or nobody could check
+# that a deployed program is this source's (`make onchain`).
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, name: linux }
+          - { os: macos-latest, name: macos }
+    runs-on: ${{ matrix.os }}
+    outputs:
+      linux: ${{ steps.hash.outputs.linux }}
+      macos: ${{ steps.hash.outputs.macos }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Lean
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Proofs and build
+        run: make
+      - name: What each theorem rests on
+        run: make proofs
+      - name: No sorry
+        run: |
+          if grep -rnw --include='*.lean' 'sorry' LeanDrop | grep -v 'no `sorry`'; then echo "a sorry in the proofs"; exit 1; fi
+      - id: hash
+        name: The build
+        run: |
+          h=$(shasum -a 256 build/lean_drop.so | cut -c1-64)
+          echo "${{ matrix.name }}=$h" >> "$GITHUB_OUTPUT"
+          echo "\`build/lean_drop.so\` on ${{ matrix.name }}: \`$h\` ($(wc -c < build/lean_drop.so | tr -d ' ') bytes)" >> "$GITHUB_STEP_SUMMARY"
+  reproducible:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: The same program from both machines
+        run: |
+          echo "linux: ${{ needs.build.outputs.linux }}"
+          echo "macos: ${{ needs.build.outputs.macos }}"
+          [ -n "${{ needs.build.outputs.linux }}" ] && [ "${{ needs.build.outputs.linux }}" = "${{ needs.build.outputs.macos }}" ]
