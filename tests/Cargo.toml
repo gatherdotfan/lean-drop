@@ -1,0 +1,18 @@
+[package]
+name = "lean-drop-tests"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Runs build/lean_drop.so in LiteSVM (Agave's runtime) beside the real Metaplex Core program, as
+# dumped from mainnet into tests/fixtures/mpl_core.so:
+#   cargo run --release --manifest-path tests/Cargo.toml
+[dependencies]
+litesvm = "0.18.2"
+solana-account = "4"
+solana-address = { version = "~2.7.0", features = ["curve25519"] }
+solana-instruction = "3"
+solana-keypair = "3"
+solana-message = "4"
+solana-signer = "3"
+solana-transaction = "4"

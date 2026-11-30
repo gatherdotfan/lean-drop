@@ -1,0 +1,27 @@
+# make            the program: build/lean_drop.so (checks every proof first; needs Lean 4.36: lean-toolchain)
+# make test       run it in LiteSVM (Agave's runtime) beside the real Metaplex Core program
+# make proofs     what each theorem rests on
+# make fixtures   Metaplex Core as it is on mainnet, for the tests (needs the Solana CLI)
+LAKE ?= $(shell command -v lake || echo $(HOME)/.elan/bin/lake)
+CORE := CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d
+
+build/lean_drop.so: LeanDrop.lean LeanDrop/*.lean lakefile.toml lean-toolchain
+	$(LAKE) build
+	mkdir -p build
+	$(LAKE) exe lean-svm build LeanDrop.Program LeanDrop.entrypoint -o build/lean_drop.so
+	shasum -a 256 build/lean_drop.so
+
+tests/fixtures/mpl_core.so:
+	mkdir -p tests/fixtures
+	solana program dump $(CORE) tests/fixtures/mpl_core.so --url mainnet-beta
+
+fixtures: tests/fixtures/mpl_core.so
+
+test: build/lean_drop.so tests/fixtures/mpl_core.so
+	cargo run --release --manifest-path tests/Cargo.toml
+
+proofs:
+	$(LAKE) build
+	$(LAKE) env lean scripts/Axioms.lean
+
+.PHONY: test proofs fixtures

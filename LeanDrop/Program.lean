@@ -1,0 +1,328 @@
+import LeanSVM
+
+/-!
+# Lean Drop: the program
+
+A fixed-price drop of Metaplex Core NFTs, compiled to sBPF v3 by lean-svm. Whoever opens a drop sets
+how many NFTs it will ever mint (the cap), what each costs in SOL, where the SOL goes, and which Core
+collection the NFTs join. Anyone can then claim: they pay the price to the treasury and the program has
+Metaplex Core create the next NFT, numbered, in the collection, owned by them. Nothing about a drop can
+be changed after it opens, and no key can mint outside it, pause it or take from it.
+
+The numbers of a claim (which NFT, the counts after) come from `claimStep`, and the conditions a drop
+opens under from `openStep`. `LeanDrop.Verify` proves, of those functions as lean-svm runs them, that
+they are the model in `LeanDrop.Math`, where it is proven that over any sequence of claims the count
+minted never passes the cap, the SOL counted is exactly price × minted, and the NFTs are numbered
+1, 2, 3, … with no number issued twice.
+
+## Accounts and instructions
+
+Drop account (272 bytes, owned by the program; created by whoever opens the drop, as a new keypair):
+
+    [0..8]     magic "LEANDROP"
+    [8]        bump of the authority  ["auth", drop, bump]
+    [9]        length of the name prefix (at most 32)
+    [10]       length of the URI prefix (at most 128)
+    [16..24]   cap: how many NFTs the drop will ever mint
+    [24..32]   price of one, in lamports
+    [32..40]   minted so far
+    [40..48]   collected so far, in lamports
+    [48..80]   treasury               [80..112]  collection
+    [112..144] name prefix            [144..272] URI prefix
+
+    0 OpenDrop   [0, bump, nameLen u8, uriLen u8, cap u64, price u64, name…, uri…]
+                 drop (W,S), treasury, collection
+    1 Claim      [1]
+                 buyer (W,S), drop (W), authority, treasury (W), collection (W), asset (W,S),
+                 system program, Metaplex Core program
+
+The NFT a claim creates is number `minted + 1`: its name is the name prefix followed by that number,
+its URI the URI prefix, the number and ".json". The asset is a new keypair the buyer signs with; the
+buyer pays its rent and Core's fee. The collection must be a Metaplex Core collection whose update
+authority is the drop's authority, the address `["auth", drop, bump]` of this program: only this
+program can sign for it, so only claims can mint into the collection.
+-/
+
+open LeanSVM
+open LeanSVM.CPI
+
+namespace LeanDrop
+
+/-- "LEANDROP", little-endian. -/
+abbrev magic : UInt64 := 0x504f52444e41454c
+/-- "auth": the first seed of a drop's authority. -/
+abbrev tagAuth : UInt32 := 0x68747561
+
+abbrev offMagic      : UInt64 := 0
+abbrev offBump       : UInt64 := 8
+abbrev offNameLen    : UInt64 := 9
+abbrev offUriLen     : UInt64 := 10
+abbrev offCap        : UInt64 := 16
+abbrev offPrice      : UInt64 := 24
+abbrev offMinted     : UInt64 := 32
+abbrev offCollected  : UInt64 := 40
+abbrev offTreasury   : UInt64 := 48
+abbrev offCollection : UInt64 := 80
+abbrev offName       : UInt64 := 112
+abbrev offUri        : UInt64 := 144
+abbrev dropSize      : UInt64 := 272
+
+abbrev maxName : UInt64 := 32
+abbrev maxUri  : UInt64 := 128
+
+/-- A claim on a drop that has minted its cap: custom error 6001, a number neither the system program
+nor Metaplex Core uses, whose own errors a failed claim can also end with. -/
+abbrev errSoldOut : UInt64 := 6001
+
+/-- Metaplex Core (`CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d`) as 4 little-endian words. -/
+abbrev CORE_W0 : UInt64 := 0x42a597bd10ab54af
+abbrev CORE_W1 : UInt64 := 0x0cdd8998b3f79ea0
+abbrev CORE_W2 : UInt64 := 0xcda6dfe9cca494d3
+abbrev CORE_W3 : UInt64 := 0x48a75b232dbe7ec9
+
+/-- Metaplex Core's account discriminator of a collection (`Key::CollectionV1`). -/
+abbrev coreKeyCollection : UInt8 := 5
+
+/-! ## Checks -/
+
+/-- Is the address at `k` Metaplex Core's? -/
+@[noinline] def isCoreKey (k : Ptr) : SolanaM Bool := do
+  let w0 ← loadU64 k 0
+  let w1 ← loadU64 k 8
+  let w2 ← loadU64 k 16
+  let w3 ← loadU64 k 24
+  return w0 == CORE_W0 && w1 == CORE_W1 && w2 == CORE_W2 && w3 == CORE_W3
+
+/-- The next account, which must be a full, distinct one. -/
+@[noinline] def nextDistinct (acc : AccountView) : SolanaM AccountView := do
+  let next ← AccountView.nextCursor acc
+  AccountView.requireNonDup next
+  return next
+
+/-- An open drop of this program's. -/
+@[noinline] def checkDrop (drop : AccountView) (progId : Ptr) : SolanaM Unit := do
+  SolanaM.require (← AccountView.isWritable drop) Err.invalidAccountData
+  SolanaM.require (← pubkeyEq (AccountView.ownerPtr drop) progId) Err.illegalOwner
+  SolanaM.require ((← AccountView.dataLen drop) == dropSize) Err.invalidAccountData
+  SolanaM.require ((← loadU64 (AccountView.dataPtr drop) offMagic) == magic) Err.uninitializedAccount
+
+/-- That `acc` is the account the drop recorded at `off`. -/
+@[noinline] def requireRecorded (drop acc : AccountView) (off : UInt64) : SolanaM Unit := do
+  SolanaM.require (← pubkeyEq (AccountView.dataPtr drop + off) (AccountView.keyPtr acc)) Err.invalidAccountData
+
+/-! ## The arithmetic of each instruction
+
+`LeanDrop.Verify` proves, of these very functions as lean-svm runs them, that whenever one succeeds
+its results are those of the model in `LeanDrop.Math`. -/
+
+/-- The conditions a drop opens under: it mints at least one NFT, and selling every one of them at
+`price` is an amount of lamports that fits in 64 bits, so that no claim can ever be refused for the
+count of SOL collected overflowing. -/
+def openStep (cap price : UInt64) : SolanaM Unit := do
+  SolanaM.require (cap > 0) Err.invalidArgument
+  SolanaM.require (price == 0 || cap <= 0xFFFFFFFFFFFFFFFF / price) Err.invalidArgument
+
+/-- A claim on a drop that has minted `minted` of `cap` and collected `collected`: the number of the
+NFT it mints (which is also the count minted after), and the lamports collected after. Refused when
+the drop is sold out. -/
+def claimStep (minted cap price collected : UInt64) : SolanaM (UInt64 × UInt64) := do
+  SolanaM.require (minted < cap) errSoldOut
+  let newCollected ← checkedAdd64 collected price
+  return (minted + 1, newCollected)
+
+/-! ## Names -/
+
+/-- Writes the decimal digits of `n` into `buf`, the last of them at `buf + pos - 1` and the others
+before it, and returns where the first one is. `buf` has 20 bytes, enough for any 64-bit number. -/
+def writeDigits (buf : Ptr) (pos n : UInt64) (fuel : UInt64) : SolanaM UInt64 := do
+  if h : fuel = 0 then
+    return pos
+  else
+    let p := pos - 1
+    storeU8 buf p ((n % 10).toUInt8 + 48)
+    let rest := n / 10
+    if rest == 0 then
+      return p
+    writeDigits buf p rest (fuel - 1)
+termination_by fuel.toNat
+decreasing_by
+  have h1 : (1 : UInt64).toNat = 1 := rfl
+  have hpos : 0 < fuel.toNat := by
+    have hne : fuel.toNat ≠ 0 := fun hz => h (UInt64.toNat_inj.mp (by rw [hz]; rfl))
+    omega
+  change (fuel - 1).toNat < fuel.toNat
+  rw [UInt64.toNat_sub_of_le, h1]
+  · omega
+  · exact UInt64.le_iff_toNat_le.mpr (by rw [h1]; omega)
+
+/-! ## Metaplex Core -/
+
+/-- Metaplex Core's `CreateV1`, signed for the drop's authority `["auth", drop, bump]`: a new asset in
+`collection`, owned and paid for by `buyer`.
+
+`accs` points to six accounts: Core's program, the asset, the collection, the authority, the buyer and
+the system program. `data` is the instruction's data: `[0, 0, name, uri, 0]` (CreateV1, kept in the
+account, the two strings each as a 32-bit length and its bytes, no plugins).
+
+Core's accounts are: asset (W,S), collection (W), authority (S), payer (W,S), owner, update authority,
+system program, log wrapper. The last-but-two and the last are left out, which Core reads from its own
+program's address standing in their place. -/
+@[noinline] def coreCreateSigned (accs : Ptr) (data dataLen : UInt64) (dropKey : Ptr) (bump : UInt8) :
+    SolanaM Unit := do
+  let coreProg   ← loadU64 accs 0
+  let asset      ← loadU64 accs 8
+  let collection ← loadU64 accs 16
+  let auth       ← loadU64 accs 24
+  let buyer      ← loadU64 accs 32
+  let sysProg    ← loadU64 accs 40
+  -- 40B instruction + 8 × 16B metas + 6 × 56B infos + 72B signer seeds = 576 bytes
+  let buf ← stackAlloc 576
+  let metas := buf + 40
+  let infos := buf + 168
+  let sbuf  := buf + 504
+  writeMeta metas         asset      1 1
+  writeMeta (metas + 16)  collection 1 0
+  writeMeta (metas + 32)  auth       0 1
+  writeMeta (metas + 48)  buyer      1 1
+  writeMeta (metas + 64)  buyer      0 0
+  writeMeta (metas + 80)  coreProg   0 0
+  writeMeta (metas + 96)  sysProg    0 0
+  writeMeta (metas + 112) coreProg   0 0
+  writeAccountInfo infos         asset
+  writeAccountInfo (infos + 56)  collection
+  writeAccountInfo (infos + 112) auth
+  writeAccountInfo (infos + 168) buyer
+  writeAccountInfo (infos + 224) sysProg
+  writeAccountInfo (infos + 280) coreProg
+  writeInstruction buf (AccountView.keyPtr coreProg) metas 8 data dataLen
+  -- the authority's seeds: "auth" (4 bytes), the drop's address (32), the bump (1)
+  let seedsArr   := sbuf + 8
+  let signersArr := sbuf + 56
+  storeU32 sbuf 0 tagAuth
+  storeU8  sbuf 4 bump
+  storeU64 seedsArr 0  sbuf
+  storeU64 seedsArr 8  4
+  storeU64 seedsArr 16 dropKey
+  storeU64 seedsArr 24 32
+  storeU64 seedsArr 32 (sbuf + 4)
+  storeU64 seedsArr 40 1
+  storeU64 signersArr 0 seedsArr
+  storeU64 signersArr 8 3
+  let rc ← sysInvokeSignedC buf infos 6 signersArr 1
+  SolanaM.require (rc == 0) rc
+
+/-! ## Instructions -/
+
+@[noinline] def openDrop (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) : SolanaM Unit := do
+  SolanaM.require (ixLen >= 20) Err.invalidInstructionData
+  let drop := a0
+  AccountView.requireNonDup drop
+  let treasury ← nextDistinct drop
+  let collection ← nextDistinct treasury
+  SolanaM.require (← AccountView.isSigner drop) Err.missingRequiredSignature
+  SolanaM.require (← AccountView.isWritable drop) Err.invalidAccountData
+  SolanaM.require (← pubkeyEq (AccountView.ownerPtr drop) progId) Err.illegalOwner
+  SolanaM.require ((← AccountView.dataLen drop) == dropSize) Err.invalidAccountData
+  SolanaM.require ((← loadU64 (AccountView.dataPtr drop) offMagic) == 0) Err.accountAlreadyInitialized
+  let bump ← loadU8 ixPtr 1
+  let nameLen ← loadU8 ixPtr 2
+  let uriLen ← loadU8 ixPtr 3
+  let cap ← loadU64 ixPtr 4
+  let price ← loadU64 ixPtr 12
+  SolanaM.require (nameLen.toUInt64 <= maxName && uriLen.toUInt64 <= maxUri) Err.invalidArgument
+  SolanaM.require (ixLen == 20 + nameLen.toUInt64 + uriLen.toUInt64) Err.invalidInstructionData
+  openStep cap price
+  -- the collection is one of Metaplex Core's
+  SolanaM.require (← isCoreKey (AccountView.ownerPtr collection)) Err.illegalOwner
+  SolanaM.require ((← AccountView.dataLen collection) >= 33) Err.invalidAccountData
+  SolanaM.require ((← AccountView.readDataU8 collection 0) == coreKeyCollection) Err.invalidAccountData
+  let d := AccountView.dataPtr drop
+  storeU64 d offMagic magic
+  storeU8 d offBump bump
+  storeU8 d offNameLen nameLen
+  storeU8 d offUriLen uriLen
+  storeU64 d offCap cap
+  storeU64 d offPrice price
+  storeU64 d offMinted 0
+  storeU64 d offCollected 0
+  pubkeyCopy (d + offTreasury) (AccountView.keyPtr treasury)
+  pubkeyCopy (d + offCollection) (AccountView.keyPtr collection)
+  memcpy (d + offName) (ixPtr + 20) nameLen.toUInt64
+  memcpy (d + offUri) (ixPtr + 20 + nameLen.toUInt64) uriLen.toUInt64
+
+@[noinline] def claim (a0 : AccountView) (progId : Ptr) : SolanaM Unit := do
+  let buyer := a0
+  AccountView.requireNonDup buyer
+  let drop ← nextDistinct buyer
+  let auth ← nextDistinct drop
+  let treasury ← nextDistinct auth
+  let collection ← nextDistinct treasury
+  let asset ← nextDistinct collection
+  let sysProg ← nextDistinct asset
+  let coreProg ← nextDistinct sysProg
+  SolanaM.require (← AccountView.isSigner buyer) Err.missingRequiredSignature
+  checkDrop drop progId
+  checkSystemProg sysProg
+  SolanaM.require (← isCoreKey (AccountView.keyPtr coreProg)) Err.incorrectProgramId
+  requireRecorded drop treasury offTreasury
+  requireRecorded drop collection offCollection
+  let d := AccountView.dataPtr drop
+  let minted ← loadU64 d offMinted
+  let cap ← loadU64 d offCap
+  let price ← loadU64 d offPrice
+  let collected ← loadU64 d offCollected
+  let bump ← loadU8 d offBump
+  let nameLen := (← loadU8 d offNameLen).toUInt64
+  let uriLen := (← loadU8 d offUriLen).toUInt64
+  -- which NFT this is, and the counts after (claimStep)
+  let (number, newCollected) ← claimStep minted cap price collected
+  -- the price, to the treasury
+  if price != 0 then
+    systemTransfer sysProg buyer treasury price
+  -- the number, in decimal: `digits` of them from `num`
+  let scratch ← stackAlloc 24
+  let first ← writeDigits scratch 20 number 20
+  let num := scratch + first
+  let digits := 20 - first
+  -- Core's CreateV1: [0, 0, name, uri, 0], at most 6 + 52 + 4 + 153 + 1 = 216 bytes
+  let data ← stackAlloc 224
+  storeU8 data 0 0
+  storeU8 data 1 0
+  let nameTotal := nameLen + digits
+  storeU32 data 2 nameTotal.toUInt32
+  memcpy (data + 6) (d + offName) nameLen
+  memcpy (data + 6 + nameLen) num digits
+  let u := data + 6 + nameTotal
+  let uriTotal := uriLen + digits + 5
+  storeU32 u 0 uriTotal.toUInt32
+  memcpy (u + 4) (d + offUri) uriLen
+  memcpy (u + 4 + uriLen) num digits
+  let e := u + 4 + uriLen + digits
+  storeU32 e 0 0x6f736a2e -- ".jso"
+  storeU8 e 4 0x6e        -- "n"
+  storeU8 e 5 0           -- no plugins
+  let accs ← stackAlloc 48
+  storeU64 accs 0  coreProg
+  storeU64 accs 8  asset
+  storeU64 accs 16 collection
+  storeU64 accs 24 auth
+  storeU64 accs 32 buyer
+  storeU64 accs 40 sysProg
+  coreCreateSigned accs data (6 + nameTotal + 4 + uriTotal + 1) (AccountView.keyPtr drop) bump
+  storeU64 d offMinted number
+  storeU64 d offCollected newCollected
+
+def entrypoint (input : Ptr) : SolanaM Unit := do
+  let (n, a0, ix, progId) ← Input.parseIxOnly input
+  SolanaM.require (ix.len >= 1) Err.invalidInstructionData
+  let op ← loadU8 ix.ptr 0
+  if op == 0 then
+    SolanaM.require (n == 3) Err.notEnoughAccountKeys
+    openDrop a0 progId ix.ptr ix.len
+  else if op == 1 then
+    SolanaM.require (n == 8) Err.notEnoughAccountKeys
+    claim a0 progId
+  else
+    SolanaM.fail Err.invalidInstructionData
+
+end LeanDrop

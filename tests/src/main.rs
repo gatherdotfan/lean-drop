@@ -1,0 +1,703 @@
+//! Lean Drop in LiteSVM: Agave's runtime, with the real Metaplex Core program (dumped from mainnet).
+//! A simple drop is opened and claimed from, the NFTs Core creates are read back and compared with
+//! what the drop promised, every misuse the program must refuse is tried, and a long random run checks
+//! after each step that the counts, the treasury and the collection agree.
+//!
+//!     cargo run --release --manifest-path tests/Cargo.toml
+
+use {
+    litesvm::LiteSVM,
+    solana_account::Account,
+    solana_address::{address, Address},
+    solana_instruction::{account_meta::AccountMeta, Instruction},
+    solana_keypair::Keypair,
+    solana_message::Message,
+    solana_signer::Signer,
+    solana_transaction::Transaction,
+};
+
+const CORE: Address = address!("CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d");
+const SYSTEM: Address = address!("11111111111111111111111111111111");
+const TOKEN: Address = address!("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
+const DROP_SIZE: usize = 272;
+const SOL: u64 = 1_000_000_000;
+
+// ---------------------------------------------------------------- the chain
+
+struct Chain {
+    svm: LiteSVM,
+    payer: Keypair,
+    program: Address,
+}
+
+impl Chain {
+    fn new(drop_so: &[u8], core_so: &[u8]) -> Chain {
+        let mut svm = LiteSVM::new();
+        let payer = Keypair::new();
+        let program = Address::new_unique();
+        svm.add_program(program, drop_so).expect("the program does not load");
+        svm.add_program(CORE, core_so).expect("Metaplex Core does not load");
+        svm.set_account(payer.pubkey(), Account { lamports: 1_000_000 * SOL, ..Default::default() }).unwrap();
+        Chain { svm, payer, program }
+    }
+
+    /// Sends a transaction paid for by the chain's payer, so that a buyer's balance changes only by
+    /// what the instructions take. Ok: the compute units used. Err: the error and the last logs.
+    fn send(&mut self, ixs: &[Instruction], signers: &[&Keypair]) -> Result<u64, String> {
+        self.svm.expire_blockhash();
+        let msg = Message::new(ixs, Some(&self.payer.pubkey()));
+        let mut all: Vec<&Keypair> = vec![&self.payer];
+        all.extend_from_slice(signers);
+        let tx = Transaction::new(&all, msg, self.svm.latest_blockhash());
+        match self.svm.send_transaction(tx) {
+            Ok(m) => Ok(m.compute_units_consumed),
+            Err(e) => {
+                let logs: Vec<&String> = e.meta.logs.iter().rev().take(3).collect();
+                Err(format!("{:?} {:?}", e.err, logs))
+            }
+        }
+    }
+
+    fn data(&self, a: &Address) -> Vec<u8> {
+        self.svm.get_account(a).map(|x| x.data).unwrap_or_default()
+    }
+
+    fn owner(&self, a: &Address) -> Address {
+        self.svm.get_account(a).map(|x| x.owner).unwrap_or(SYSTEM)
+    }
+
+    fn balance(&self, a: &Address) -> u64 {
+        self.svm.get_balance(a).unwrap_or(0)
+    }
+
+    fn u64_at(&self, a: &Address, o: usize) -> u64 {
+        u64::from_le_bytes(self.data(a)[o..o + 8].try_into().unwrap())
+    }
+
+    fn funded(&mut self, lamports: u64) -> Keypair {
+        let k = Keypair::new();
+        self.svm.set_account(k.pubkey(), Account { lamports, ..Default::default() }).unwrap();
+        k
+    }
+}
+
+// ---------------------------------------------------------------- Metaplex Core, read and written by hand
+
+fn borsh_str(out: &mut Vec<u8>, s: &[u8]) {
+    out.extend_from_slice(&(s.len() as u32).to_le_bytes());
+    out.extend_from_slice(s);
+}
+
+/// Core's CreateCollectionV1: a collection whose update authority is `authority`.
+fn create_collection_ix(collection: &Address, authority: &Address, payer: &Address, name: &str) -> Instruction {
+    let mut data = vec![1u8];
+    borsh_str(&mut data, name.as_bytes());
+    borsh_str(&mut data, b"https://example.com/collection.json");
+    data.push(0);
+    Instruction {
+        program_id: CORE,
+        accounts: vec![
+            AccountMeta::new(*collection, true),
+            AccountMeta::new_readonly(*authority, false),
+            AccountMeta::new(*payer, true),
+            AccountMeta::new_readonly(SYSTEM, false),
+        ],
+        data,
+    }
+}
+
+/// Core's CreateV1 sent directly, with `authority` signing: what someone would try in order to mint
+/// into a drop's collection without going through the drop.
+fn core_create_ix(asset: &Address, collection: &Address, authority: &Address, name: &str) -> Instruction {
+    let mut data = vec![0u8, 0u8];
+    borsh_str(&mut data, name.as_bytes());
+    borsh_str(&mut data, b"https://example.com/forged.json");
+    data.push(0);
+    Instruction {
+        program_id: CORE,
+        accounts: vec![
+            AccountMeta::new(*asset, true),
+            AccountMeta::new(*collection, false),
+            AccountMeta::new_readonly(*authority, true),
+            AccountMeta::new(*authority, true),
+            AccountMeta::new_readonly(*authority, false),
+            AccountMeta::new_readonly(CORE, false),
+            AccountMeta::new_readonly(SYSTEM, false),
+            AccountMeta::new_readonly(CORE, false),
+        ],
+        data,
+    }
+}
+
+/// A Core asset, as much of it as a drop decides.
+#[derive(Debug, PartialEq)]
+struct Asset {
+    owner: Address,
+    collection: Address,
+    name: String,
+    uri: String,
+}
+
+fn read_str(d: &[u8], at: usize) -> Option<(String, usize)> {
+    let len = u32::from_le_bytes(d.get(at..at + 4)?.try_into().ok()?) as usize;
+    let s = String::from_utf8(d.get(at + 4..at + 4 + len)?.to_vec()).ok()?;
+    Some((s, at + 4 + len))
+}
+
+/// AssetV1: key (1), owner, update authority (2: its collection), name, uri.
+fn read_asset(c: &Chain, a: &Address) -> Option<Asset> {
+    if c.owner(a) != CORE {
+        return None;
+    }
+    let d = c.data(a);
+    if d.len() < 66 || d[0] != 1 || d[33] != 2 {
+        return None;
+    }
+    let owner = Address::new_from_array(d[1..33].try_into().unwrap());
+    let collection = Address::new_from_array(d[34..66].try_into().unwrap());
+    let (name, at) = read_str(&d, 66)?;
+    let (uri, _) = read_str(&d, at)?;
+    Some(Asset { owner, collection, name, uri })
+}
+
+/// CollectionV1: how many assets were ever minted into it, and how many it holds.
+fn collection_counts(c: &Chain, a: &Address) -> (u32, u32) {
+    let d = c.data(a);
+    let (_, at) = read_str(&d, 33).unwrap();
+    let (_, at) = read_str(&d, at).unwrap();
+    (u32::from_le_bytes(d[at..at + 4].try_into().unwrap()), u32::from_le_bytes(d[at + 4..at + 8].try_into().unwrap()))
+}
+
+// ---------------------------------------------------------------- a drop and its instructions
+
+#[derive(Clone)]
+struct Drop {
+    key: Address,
+    auth: Address,
+    bump: u8,
+    treasury: Address,
+    collection: Address,
+    cap: u64,
+    price: u64,
+    name: String,
+    uri: String,
+}
+
+/// The system program's CreateAccount, for the drop's own account.
+fn create_account_ix(payer: &Address, new: &Address, lamports: u64, space: u64, owner: &Address) -> Instruction {
+    let mut data = 0u32.to_le_bytes().to_vec();
+    data.extend_from_slice(&lamports.to_le_bytes());
+    data.extend_from_slice(&space.to_le_bytes());
+    data.extend_from_slice(owner.as_ref());
+    Instruction { program_id: SYSTEM, accounts: vec![AccountMeta::new(*payer, true), AccountMeta::new(*new, true)], data }
+}
+
+fn open_data(bump: u8, cap: u64, price: u64, name: &[u8], uri: &[u8]) -> Vec<u8> {
+    let mut data = vec![0u8, bump, name.len() as u8, uri.len() as u8];
+    data.extend_from_slice(&cap.to_le_bytes());
+    data.extend_from_slice(&price.to_le_bytes());
+    data.extend_from_slice(name);
+    data.extend_from_slice(uri);
+    data
+}
+
+fn open_ix(c: &Chain, d: &Drop) -> Instruction {
+    Instruction {
+        program_id: c.program,
+        accounts: vec![
+            AccountMeta::new(d.key, true),
+            AccountMeta::new_readonly(d.treasury, false),
+            AccountMeta::new_readonly(d.collection, false),
+        ],
+        data: open_data(d.bump, d.cap, d.price, d.name.as_bytes(), d.uri.as_bytes()),
+    }
+}
+
+fn claim_ix(c: &Chain, d: &Drop, buyer: &Address, asset: &Address) -> Instruction {
+    Instruction {
+        program_id: c.program,
+        accounts: vec![
+            AccountMeta::new(*buyer, true),
+            AccountMeta::new(d.key, false),
+            AccountMeta::new_readonly(d.auth, false),
+            AccountMeta::new(d.treasury, false),
+            AccountMeta::new(d.collection, false),
+            AccountMeta::new(*asset, true),
+            AccountMeta::new_readonly(SYSTEM, false),
+            AccountMeta::new_readonly(CORE, false),
+        ],
+        data: vec![1],
+    }
+}
+
+/// A drop ready to open: a new address for it, its authority, and a Core collection which that
+/// authority alone can mint into. The treasury is a wallet that already exists.
+fn prepare(c: &mut Chain, cap: u64, price: u64, name: &str, uri: &str) -> (Drop, Keypair) {
+    let key = Keypair::new();
+    let (auth, bump) = Address::find_program_address(&[b"auth", key.pubkey().as_ref()], &c.program);
+    let treasury = c.funded(SOL).pubkey();
+    let collection = Keypair::new();
+    let payer = c.payer.pubkey();
+    c.send(&[create_collection_ix(&collection.pubkey(), &auth, &payer, "Lean Apes")], &[&collection]).expect("the collection");
+    (Drop { key: key.pubkey(), auth, bump, treasury, collection: collection.pubkey(), cap, price, name: name.into(), uri: uri.into() }, key)
+}
+
+/// Opens it the way a client would: the drop's account made and the drop opened in one transaction.
+fn open(c: &mut Chain, d: &Drop, key: &Keypair) -> Result<u64, String> {
+    let rent = c.svm.minimum_balance_for_rent_exemption(DROP_SIZE);
+    let make = create_account_ix(&c.payer.pubkey(), &d.key, rent, DROP_SIZE as u64, &c.program);
+    let ix = open_ix(c, d);
+    c.send(&[make, ix], &[key])
+}
+
+fn opened(c: &mut Chain, cap: u64, price: u64, name: &str, uri: &str) -> Drop {
+    let (d, key) = prepare(c, cap, price, name, uri);
+    open(c, &d, &key).expect("the drop does not open");
+    d
+}
+
+fn claim(c: &mut Chain, d: &Drop, buyer: &Keypair) -> Result<(Address, u64), String> {
+    let asset = Keypair::new();
+    let ix = claim_ix(c, d, &buyer.pubkey(), &asset.pubkey());
+    c.send(&[ix], &[buyer, &asset]).map(|cu| (asset.pubkey(), cu))
+}
+
+/// What the drop counts: minted, collected.
+fn counts(c: &Chain, d: &Drop) -> (u64, u64) {
+    (c.u64_at(&d.key, 32), c.u64_at(&d.key, 40))
+}
+
+// ---------------------------------------------------------------- the report
+
+struct Report {
+    passed: u32,
+    failed: u32,
+}
+
+impl Report {
+    fn check(&mut self, what: &str, ok: bool, detail: String) {
+        if ok {
+            self.passed += 1;
+            println!("ok    {what}{}", if detail.is_empty() { String::new() } else { format!(" ({detail})") });
+        } else {
+            self.failed += 1;
+            println!("FAIL  {what}{}", if detail.is_empty() { String::new() } else { format!(" ({detail})") });
+        }
+    }
+    fn refused<T>(&mut self, what: &str, r: Result<T, String>) {
+        match r {
+            Ok(_) => self.check(what, false, "it went through".into()),
+            Err(e) => self.check(what, true, format!("refused: {}", e.chars().take(60).collect::<String>())),
+        }
+    }
+    /// Refused, and by the error named: so that a refusal for some other reason does not pass.
+    fn refused_with<T>(&mut self, what: &str, r: Result<T, String>, error: &str) {
+        match r {
+            Ok(_) => self.check(what, false, "it went through".into()),
+            Err(e) => self.check(what, e.contains(error), format!("refused: {}", e.chars().take(60).collect::<String>())),
+        }
+    }
+}
+
+// ---------------------------------------------------------------- the tests
+
+/// A simple drop: three NFTs at 0.1 SOL each.
+fn simple_drop(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
+    println!("--- a simple drop: 3 NFTs at 0.1 SOL");
+    let mut c = Chain::new(drop_so, core_so);
+    let price = SOL / 10;
+    let (d, key) = prepare(&mut c, 3, price, "Lean Ape #", "https://example.com/apes/");
+    let cu = open(&mut c, &d, &key);
+    r.check("the drop opens", cu.is_ok(), cu.clone().map(|u| format!("{u} CU, with its account's creation")).unwrap_or_else(|e| e));
+    r.check("it starts with nothing minted and nothing collected", counts(&c, &d) == (0, 0), String::new());
+    r.check("it recorded its cap and its price", c.u64_at(&d.key, 16) == 3 && c.u64_at(&d.key, 24) == price, String::new());
+
+    let treasury_before = c.balance(&d.treasury);
+    let mut assets = vec![];
+    for n in 1..=3u64 {
+        let buyer = c.funded(SOL);
+        let before = c.balance(&buyer.pubkey());
+        let res = claim(&mut c, &d, &buyer);
+        let Ok((asset, cu)) = res else {
+            r.check(&format!("claim {n} goes through"), false, res.unwrap_err());
+            return;
+        };
+        let got = read_asset(&c, &asset);
+        let want = Asset {
+            owner: buyer.pubkey(),
+            collection: d.collection,
+            name: format!("Lean Ape #{n}"),
+            uri: format!("https://example.com/apes/{n}.json"),
+        };
+        r.check(
+            &format!("claim {n} mints \"{}\" to its buyer, in the collection", want.name),
+            got.as_ref() == Some(&want),
+            match &got {
+                Some(a) if *a == want => format!("{cu} CU, {}", a.uri),
+                other => format!("{other:?}"),
+            },
+        );
+        let rent = c.balance(&asset);
+        r.check(
+            &format!("claim {n} costs its buyer the price, and the NFT's rent and Core's fee"),
+            before - c.balance(&buyer.pubkey()) == price + rent,
+            format!("{} lamports beside the price", rent),
+        );
+        r.check(&format!("after claim {n} the drop counts {n} minted and {n} × the price"), counts(&c, &d) == (n, n * price), String::new());
+        assets.push(asset);
+    }
+    r.check("the treasury received 3 × the price", c.balance(&d.treasury) - treasury_before == 3 * price, String::new());
+    r.check("the collection counts 3 minted and holds 3", collection_counts(&c, &d.collection) == (3, 3), String::new());
+
+    let late = c.funded(SOL);
+    let before = c.balance(&late.pubkey());
+    let res = claim(&mut c, &d, &late);
+    r.refused_with("a fourth claim, on a drop of three", res, "Custom(6001)");
+    r.check("and it cost its buyer nothing", c.balance(&late.pubkey()) == before && counts(&c, &d) == (3, 3 * price), String::new());
+
+    // the collection is the drop's alone
+    let forger = c.funded(SOL);
+    let asset = Keypair::new();
+    let ix = core_create_ix(&asset.pubkey(), &d.collection, &forger.pubkey(), "Lean Ape #4");
+    let res = c.send(&[ix], &[&forger, &asset]);
+    r.refused("minting into the collection directly, around the drop", res);
+}
+
+/// Free drops, numbers of more than one digit, and names and URIs as long as they can be.
+fn names(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
+    println!("--- names and numbers");
+    let mut c = Chain::new(drop_so, core_so);
+    let d = opened(&mut c, 12, 0, "Free #", "ipfs://bafy/");
+    let buyer = c.funded(SOL);
+    let treasury_before = c.balance(&d.treasury);
+    let mut ok = true;
+    let mut last = String::new();
+    for n in 1..=12u64 {
+        match claim(&mut c, &d, &buyer) {
+            Ok((asset, _)) => {
+                let a = read_asset(&c, &asset);
+                ok &= a.as_ref().map(|a| a.name == format!("Free #{n}") && a.uri == format!("ipfs://bafy/{n}.json") && a.owner == buyer.pubkey()) == Some(true);
+                last = a.map(|a| a.name).unwrap_or_default();
+            }
+            Err(e) => {
+                ok = false;
+                last = e;
+            }
+        }
+    }
+    r.check("a free drop of 12, all to one buyer: \"Free #1\" to \"Free #12\"", ok, format!("the last: {last}"));
+    r.check("a free drop collects nothing and moves nothing to the treasury", counts(&c, &d) == (12, 0) && c.balance(&d.treasury) == treasury_before, String::new());
+
+    // the longest name and URI there can be: 32 and 128 bytes of prefix and a number of 20 digits.
+    // No drop can reach such a number by claims, so this one's account is written here as it would be.
+    let name = "N".repeat(32);
+    let uri = "u".repeat(128);
+    let (mut d, key) = prepare(&mut c, u64::MAX, 0, &name, &uri);
+    open(&mut c, &d, &key).expect("the drop does not open");
+    let mut acct = c.svm.get_account(&d.key).unwrap();
+    acct.data[32..40].copy_from_slice(&(u64::MAX - 1).to_le_bytes());
+    c.svm.set_account(d.key, acct).unwrap();
+    d.cap = u64::MAX;
+    let res = claim(&mut c, &d, &buyer);
+    let a = res.as_ref().ok().and_then(|(asset, _)| read_asset(&c, asset));
+    r.check(
+        "the longest name and URI: 32 and 128 bytes, and number 18446744073709551615",
+        a.as_ref().map(|a| a.name == format!("{name}18446744073709551615") && a.uri == format!("{uri}18446744073709551615.json")) == Some(true),
+        res.map(|(_, cu)| format!("{cu} CU")).unwrap_or_else(|e| e),
+    );
+    let res = claim(&mut c, &d, &buyer);
+    r.refused_with("and the claim after the last number there is", res, "Custom(6001)");
+
+    // no prefixes at all
+    let d = opened(&mut c, 1, 0, "", "");
+    let res = claim(&mut c, &d, &buyer);
+    let a = res.as_ref().ok().and_then(|(asset, _)| read_asset(&c, asset));
+    r.check("no prefixes: the NFT is \"1\", at \"1.json\"", a.map(|a| a.name == "1" && a.uri == "1.json") == Some(true), String::new());
+}
+
+fn refusals(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
+    println!("--- what must be refused: opening");
+    let mut c = Chain::new(drop_so, core_so);
+    let program = c.program;
+
+    // a drop account made beforehand, so that only the opening is in question
+    let made = |c: &mut Chain, d: &Drop, key: &Keypair, size: usize, owner: Address| {
+        let rent = c.svm.minimum_balance_for_rent_exemption(size);
+        let ix = create_account_ix(&c.payer.pubkey(), &d.key, rent, size as u64, &owner);
+        c.send(&[ix], &[key]).expect("the account");
+    };
+
+    let (d, key) = prepare(&mut c, 0, 1, "A #", "u/");
+    let res = open(&mut c, &d, &key);
+    r.refused_with("a drop of no NFTs", res, "InvalidArgument");
+
+    let (d, key) = prepare(&mut c, 1 << 33, 1 << 31, "A #", "u/");
+    let res = open(&mut c, &d, &key);
+    r.refused_with("a drop whose whole sale does not fit in 64 bits (2^33 NFTs at 2^31 lamports)", res, "InvalidArgument");
+    let (d, key) = prepare(&mut c, (1 << 33) - 1, 1 << 31, "A #", "u/");
+    let res = open(&mut c, &d, &key);
+    r.check("and the largest one that does fit opens", res.is_ok(), res.err().unwrap_or_default());
+
+    let (d, key) = prepare(&mut c, 5, 1, &"N".repeat(33), "u/");
+    let res = open(&mut c, &d, &key);
+    r.refused_with("a name prefix of 33 bytes", res, "InvalidArgument");
+    let (d, key) = prepare(&mut c, 5, 1, "A #", &"u".repeat(129));
+    let res = open(&mut c, &d, &key);
+    r.refused_with("a URI prefix of 129 bytes", res, "InvalidArgument");
+
+    let (d, key) = prepare(&mut c, 5, 1, "A #", "u/");
+    made(&mut c, &d, &key, DROP_SIZE, program);
+    let mut ix = open_ix(&c, &d);
+    ix.data.push(0);
+    let res = c.send(&[ix], &[&key]);
+    r.refused_with("an opening with a byte more than its name and URI", res, "InvalidInstructionData");
+    let mut ix = open_ix(&c, &d);
+    ix.data.pop();
+    let res = c.send(&[ix], &[&key]);
+    r.refused_with("an opening with a byte less", res, "InvalidInstructionData");
+    let mut ix = open_ix(&c, &d);
+    ix.accounts[0] = AccountMeta::new(d.key, false);
+    let res = c.send(&[ix], &[]);
+    r.refused_with("an opening without the drop account's signature", res, "MissingRequiredSignature");
+    let wallet = c.funded(SOL).pubkey();
+    let mut ix = open_ix(&c, &d);
+    ix.accounts[2] = AccountMeta::new_readonly(wallet, false);
+    let res = c.send(&[ix], &[&key]);
+    r.refused_with("a collection that is not Metaplex Core's (a wallet)", res, "IllegalOwner");
+    let mut ix = open_ix(&c, &d);
+    ix.accounts[1] = AccountMeta::new_readonly(d.collection, false);
+    let res = c.send(&[ix], &[&key]);
+    r.refused("the collection named as the treasury too", res);
+    let mut ix = open_ix(&c, &d);
+    ix.accounts.push(AccountMeta::new_readonly(SYSTEM, false));
+    let res = c.send(&[ix], &[&key]);
+    r.refused_with("an opening with an account too many", res, "NotEnoughAccountKeys");
+    let res = c.send(&[open_ix(&c, &d)], &[&key]);
+    r.check("the same drop, opened properly", res.is_ok(), res.err().unwrap_or_default());
+    let mut again = d.clone();
+    again.cap = 1_000_000;
+    let res = c.send(&[open_ix(&c, &again)], &[&key]);
+    r.refused_with("opening it a second time, with a larger cap", res, "AccountAlreadyInitialized");
+    r.check("and its cap is what it was", c.u64_at(&d.key, 16) == 5, String::new());
+
+    // an NFT of the collection, passed off as a collection
+    let buyer = c.funded(SOL);
+    let d1 = opened(&mut c, 2, 0, "A #", "u/");
+    let (asset, _) = claim(&mut c, &d1, &buyer).expect("a claim");
+    let (mut d, key) = prepare(&mut c, 5, 1, "A #", "u/");
+    d.collection = asset;
+    let res = open(&mut c, &d, &key);
+    r.refused_with("a Core asset passed off as the collection", res, "InvalidAccountData");
+
+    let (d, key) = prepare(&mut c, 5, 1, "A #", "u/");
+    made(&mut c, &d, &key, DROP_SIZE + 8, program);
+    let res = c.send(&[open_ix(&c, &d)], &[&key]);
+    r.refused_with("a drop account of another size", res, "InvalidAccountData");
+    let (d, key) = prepare(&mut c, 5, 1, "A #", "u/");
+    made(&mut c, &d, &key, DROP_SIZE, TOKEN);
+    let res = c.send(&[open_ix(&c, &d)], &[&key]);
+    r.refused_with("a drop account that belongs to another program", res, "IllegalOwner");
+
+    println!("--- what must be refused: claiming");
+    let price = SOL / 100;
+    let d = opened(&mut c, 100, price, "A #", "u/");
+    let other = opened(&mut c, 100, price, "B #", "u/");
+    let buyer = c.funded(10 * SOL);
+    let b = buyer.pubkey();
+    let thief = c.funded(SOL).pubkey();
+    // each attempt with a new asset address, and one change from a claim that would go through
+    let attempt = |c: &mut Chain, change: &dyn Fn(&mut Instruction, &Address)| {
+        let asset = Keypair::new();
+        let mut ix = claim_ix(c, &d, &b, &asset.pubkey());
+        change(&mut ix, &asset.pubkey());
+        let asset_signs = ix.accounts.iter().any(|m| m.pubkey == asset.pubkey() && m.is_signer);
+        let buyer_signs = ix.accounts.iter().any(|m| m.pubkey == b && m.is_signer);
+        let mut signers: Vec<&Keypair> = vec![];
+        if buyer_signs {
+            signers.push(&buyer);
+        }
+        if asset_signs {
+            signers.push(&asset);
+        }
+        c.send(&[ix], &signers)
+    };
+    let res = attempt(&mut c, &|ix, _| ix.accounts[3] = AccountMeta::new(thief, false));
+    r.refused_with("a claim that pays someone other than the treasury", res, "InvalidAccountData");
+    let res = attempt(&mut c, &|ix, _| ix.accounts[4] = AccountMeta::new(other.collection, false));
+    r.refused_with("a claim that names another collection", res, "InvalidAccountData");
+    let res = attempt(&mut c, &|ix, _| ix.accounts[2] = AccountMeta::new_readonly(other.auth, false));
+    r.refused("a claim with another drop's authority", res);
+    let res = attempt(&mut c, &|ix, _| ix.accounts[7] = AccountMeta::new_readonly(TOKEN, false));
+    r.refused_with("a claim with another program in Metaplex Core's place", res, "IncorrectProgramId");
+    let res = attempt(&mut c, &|ix, _| ix.accounts[6] = AccountMeta::new_readonly(TOKEN, false));
+    r.refused_with("a claim with another program in the system program's place", res, "IncorrectProgramId");
+    let res = attempt(&mut c, &|ix, _| ix.accounts[3] = AccountMeta::new(b, false));
+    r.refused("a claim whose buyer is also named as the treasury", res);
+    let res = attempt(&mut c, &|ix, a| ix.accounts[5] = AccountMeta::new(*a, false));
+    r.refused("a claim whose new asset did not sign", res);
+    let res = attempt(&mut c, &|ix, _| ix.accounts[1] = AccountMeta::new_readonly(d.key, false));
+    r.refused_with("a claim with the drop not writable", res, "InvalidAccountData");
+    let res = attempt(&mut c, &|ix, _| ix.accounts.pop().map(|_| ()).unwrap());
+    r.refused_with("a claim with an account missing", res, "NotEnoughAccountKeys");
+    let res = attempt(&mut c, &|ix, _| ix.data = vec![2]);
+    r.refused_with("an instruction the program does not have", res, "InvalidInstructionData");
+    let res = attempt(&mut c, &|ix, _| ix.data = vec![]);
+    r.refused_with("an instruction with no data", res, "InvalidInstructionData");
+    r.check("none of which minted, collected or paid anything", counts(&c, &d) == (0, 0) && collection_counts(&c, &d.collection) == (0, 0) && c.balance(&b) == 10 * SOL, String::new());
+
+    // the buyer's signature
+    let free = opened(&mut c, 5, 0, "F #", "u/");
+    let asset = Keypair::new();
+    let mut ix = claim_ix(&c, &free, &b, &asset.pubkey());
+    ix.accounts[0] = AccountMeta::new(b, false);
+    let res = c.send(&[ix], &[&asset]);
+    r.refused_with("a claim in someone's name without their signature (on a free drop)", res, "MissingRequiredSignature");
+
+    // a buyer who cannot pay
+    let poor = c.funded(price / 2);
+    let res = claim(&mut c, &d, &poor);
+    r.refused("a claim by a buyer with half the price", res);
+    let nearly = c.funded(price + 1000);
+    let res = claim(&mut c, &d, &nearly);
+    r.refused("a claim by a buyer with the price but not the NFT's rent", res);
+    r.check("and the treasury was paid nothing for either", counts(&c, &d) == (0, 0), String::new());
+
+    // a treasury that does not exist yet cannot be paid less than an account's rent
+    let (mut empty, key) = prepare(&mut c, 5, 1000, "A #", "u/");
+    empty.treasury = Keypair::new().pubkey();
+    open(&mut c, &empty, &key).expect("the drop does not open");
+    let res = claim(&mut c, &empty, &buyer);
+    r.refused("a claim of 1000 lamports to a treasury address that holds nothing", res);
+    c.svm.set_account(empty.treasury, Account { lamports: SOL, ..Default::default() }).unwrap();
+    let res = claim(&mut c, &empty, &buyer);
+    r.check("and the same claim once the treasury exists", res.is_ok() && counts(&c, &empty) == (1, 1000), res.err().unwrap_or_default());
+
+    // an asset address already in use
+    let (asset, _) = claim(&mut c, &free, &buyer).expect("a claim");
+    let _ = asset;
+    let used = Keypair::new();
+    let ix = claim_ix(&c, &free, &b, &used.pubkey());
+    c.send(&[ix.clone()], &[&buyer, &used]).expect("a claim");
+    let res = c.send(&[ix], &[&buyer, &used]);
+    r.refused("a second claim into the same asset address", res);
+    r.check("which the drop did not count", counts(&c, &free).0 == 2, String::new());
+
+    // a drop account that was never opened
+    let (never, key) = prepare(&mut c, 5, 0, "A #", "u/");
+    made(&mut c, &never, &key, DROP_SIZE, program);
+    let res = claim(&mut c, &never, &buyer);
+    r.refused_with("a claim on a drop that was never opened", res, "UninitializedAccount");
+
+    // a drop opened on a collection it has no authority over
+    let (mut stolen, key) = prepare(&mut c, 5, 0, "A #", "u/");
+    stolen.collection = d.collection;
+    let res = open(&mut c, &stolen, &key);
+    r.check("a drop can be opened on someone else's collection", res.is_ok(), res.err().unwrap_or_default());
+    let res = claim(&mut c, &stolen, &buyer);
+    r.refused("but Core lets it mint nothing there", res);
+    r.check("and the collection is as it was", collection_counts(&c, &d.collection) == (0, 0), String::new());
+
+    // a wrong bump: the drop opens, and can never mint
+    let (mut wrong, key) = prepare(&mut c, 5, 0, "A #", "u/");
+    wrong.bump = wrong.bump.wrapping_sub(1);
+    let res = open(&mut c, &wrong, &key);
+    r.check("a drop opened with the wrong bump opens", res.is_ok(), res.err().unwrap_or_default());
+    let res = claim(&mut c, &wrong, &buyer);
+    r.refused("and no claim on it goes through", res);
+
+}
+
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+}
+
+/// Several drops open at once, claimed from at random by a few buyers until all are sold out and
+/// beyond. After every claim: the drop counts one more and its price more, or nothing if it was
+/// refused; what it has collected is its price times what it has minted, and is what its treasury
+/// received; its collection counts the same; and the NFT is the next number, its buyer's.
+fn random_run(r: &mut Report, drop_so: &[u8], core_so: &[u8], steps: u32) {
+    println!("--- {steps} random claims on 6 drops");
+    let mut c = Chain::new(drop_so, core_so);
+    let mut rng = Rng(0x9E3779B97F4A7C15);
+    let mut drops = vec![];
+    for i in 0..6 {
+        let cap = 1 + rng.below(120);
+        let price = if i == 0 { 0 } else { 1_000_000 + rng.below(50_000_000) };
+        let d = opened(&mut c, cap, price, &format!("Run{i} #"), &format!("https://run{i}.example/"));
+        let start = c.balance(&d.treasury);
+        drops.push((d, start));
+    }
+    let buyers: Vec<Keypair> = (0..5).map(|_| c.funded(1000 * SOL)).collect();
+    let (mut went, mut refused, mut bad) = (0u32, 0u32, 0u32);
+    let mut names = std::collections::HashSet::new();
+    let mut first_bad = String::new();
+    for _ in 0..steps {
+        let (d, start) = &drops[rng.below(6) as usize];
+        let (d, start) = (d.clone(), *start);
+        let buyer = &buyers[rng.below(5) as usize];
+        let (minted, collected) = counts(&c, &d);
+        let res = claim(&mut c, &d, buyer);
+        let (minted2, collected2) = counts(&c, &d);
+        let mut ok = match &res {
+            Ok((asset, _)) => {
+                went += 1;
+                let a = read_asset(&c, asset);
+                let name = format!("{}{}", d.name, minted + 1);
+                let fresh = names.insert(name.clone());
+                minted < d.cap
+                    && minted2 == minted + 1
+                    && collected2 == collected + d.price
+                    && fresh
+                    && a == Some(Asset { owner: buyer.pubkey(), collection: d.collection, name, uri: format!("{}{}.json", d.uri, minted + 1) })
+            }
+            Err(e) => {
+                refused += 1;
+                minted == d.cap && e.contains("Custom(6001)") && (minted2, collected2) == (minted, collected)
+            }
+        };
+        ok &= minted2 <= d.cap && collected2 == d.price * minted2;
+        ok &= c.balance(&d.treasury) - start == collected2;
+        ok &= collection_counts(&c, &d.collection) == (minted2 as u32, minted2 as u32);
+        if !ok {
+            bad += 1;
+            if first_bad.is_empty() {
+                first_bad = format!("{} at {minted}/{}: {:?}", d.name, d.cap, res.map(|x| x.1));
+            }
+        }
+    }
+    r.check(
+        "after every claim: the counts, the treasury, the collection and the NFT agree",
+        bad == 0,
+        if bad == 0 { format!("{went} minted, {refused} refused as sold out") } else { format!("{bad} did not; the first: {first_bad}") },
+    );
+    let sold_out = drops.iter().filter(|(d, _)| counts(&c, d).0 == d.cap).count();
+    let total: u64 = drops.iter().map(|(d, _)| d.cap).sum();
+    r.check("every drop sold exactly its cap", sold_out == 6 && went as u64 == total, format!("{sold_out} of 6 sold out, {total} NFTs in all"));
+}
+
+fn main() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = dir.join("../build/lean_drop.so");
+    let drop_so = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e} (build it first: make)", path.display()));
+    let path = dir.join("fixtures/mpl_core.so");
+    let core_so = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e} (fetch it first: make fixtures)", path.display()));
+    assert_eq!(&drop_so[0..4], b"\x7fELF");
+    assert_eq!(u32::from_le_bytes(drop_so[48..52].try_into().unwrap()), 3, "not sBPF v3");
+    println!("lean_drop.so: {} bytes, sBPF v3; Metaplex Core: {} bytes, as on mainnet\n", drop_so.len(), core_so.len());
+    let mut r = Report { passed: 0, failed: 0 };
+    simple_drop(&mut r, &drop_so, &core_so);
+    names(&mut r, &drop_so, &core_so);
+    refusals(&mut r, &drop_so, &core_so);
+    random_run(&mut r, &drop_so, &core_so, 1500);
+    println!("\n{} passed, {} failed", r.passed, r.failed);
+    std::process::exit(if r.failed == 0 { 0 } else { 1 });
+}
