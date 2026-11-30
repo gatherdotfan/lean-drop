@@ -24,7 +24,9 @@ Metaplex Core create the next numbered NFT in the collection, owned by them.
 - **A start and a stop,** if the drop wants them: claims are taken only between the two.
 - **A limit per wallet,** if the drop wants one, counted on chain in an account only this program can
   write to.
-- **Small.** 15 KB of sBPF, no heap allocation. A claim costs about 14,700 compute units, nearly all of it
+- **An allowlist,** if the drop wants one: the root of a Merkle tree of wallets is recorded at the
+  opening, and each claim proves its buyer is in the tree. The list itself stays off chain.
+- **Small.** 16 KB of sBPF, no heap allocation. A claim costs about 14,700 compute units, nearly all of it
   Metaplex Core's, and about 600 more on a drop with a limit per wallet.
 
 > **Experimental and unaudited.** This is a learning project. lean-svm describes itself as for
@@ -37,8 +39,8 @@ Metaplex Core create the next numbered NFT in the collection, owned by them.
 
 | | | accounts |
 |---|---|---|
-| 0 | **OpenDrop** `bump, nameLen, uriLen, cap, price, perWallet, start, stop`, the collection's `bump`, name and URI lengths, the number of royalty creators and the royalty, the treasury's address and the creator's; then `name, uri`, the collection's name and URI, and the royalty creators | drop (signer), collection, authority, payer (signer), system program, Metaplex Core |
-| 1 | **Claim** | buyer (signer), drop, authority, treasury, collection, asset (signer), system program, Metaplex Core, and on a drop with a limit per wallet the buyer's receipt |
+| 0 | **OpenDrop** `bump, nameLen, uriLen, cap, price, perWallet, start, stop`, the collection's `bump`, name and URI lengths, the number of royalty creators and the royalty, the treasury's address, the creator's and the allowlist's root; then `name, uri`, the collection's name and URI, and the royalty creators | drop (signer), collection, authority, payer (signer), system program, Metaplex Core |
+| 1 | **Claim**, and on a drop with an allowlist `path` and the buyer's proof | buyer (signer), drop, authority, treasury, collection, asset (signer), system program, Metaplex Core, and on a drop with a limit per wallet the buyer's receipt |
 | 2 | **HandBack** | creator (signer), drop, authority, collection, system program, Metaplex Core |
 
 A drop is a 352-byte account of the program (its layout is in the file's header), created by whoever
@@ -49,7 +51,8 @@ To set a drop up, in one transaction:
 1. Choose a new keypair for the drop. From its address, work out the drop's authority,
    `["auth", drop, bump]`, and its collection, `["coll", drop, bump]`, both addresses of the program.
 2. Create the drop's account (352 bytes, owned by the program).
-3. Send OpenDrop with the treasury's address, the creator's (or 32 zeros for none), the collection's
+3. Send OpenDrop with the treasury's address, the creator's (or 32 zeros for none), the root of the
+   allowlist (or 32 zeros for none), the collection's
    name and URI and, if wanted, royalties: a rate and up to five creators with their shares. The opening
    has Metaplex Core create the collection, and the payer pays its rent. An opening costs about 7,600
    compute units, or 16,000 with royalties.
@@ -138,6 +141,30 @@ clock counts them, and 0 for none.
 - An opening whose stop is not after its start is refused, since such a drop could never be claimed from.
 - A drop with neither does not ask the clock at all.
 
+### An allowlist
+
+A drop can be opened with the root of a Merkle tree of the wallets that may claim from it. Only the 32
+bytes of the root go on chain (bytes 320 to 352 of the drop's account); the list is kept by whoever
+runs the drop, who gives each wallet its proof. A root of zeros is no allowlist: anyone may claim.
+
+The tree is made with SHA-256:
+
+- a wallet's **leaf** is the hash of a zero byte followed by its 32-byte address;
+- what is **above two hashes** is the hash of a one byte followed by the left one and the right one.
+
+The two different first bytes keep a leaf from ever being read as what is above two others. How the
+leaves are arranged is up to whoever builds the tree; the tests put them in the list's order and fill
+the lowest level up to a power of two with 32 zeros, which is no wallet's leaf.
+
+A claim on such a drop has as its data `1`, a 32-bit `path`, and the **proof**: the hash beside the
+buyer's own at each level, lowest first, 32 bytes each and at most 32 of them. Bit `i` of `path` says
+which side the buyer's is on at level `i` (0: the left). For a leaf at place `n` of a tree arranged as
+above, `path` is `n`. The program hashes its way up from the buyer's leaf, where the buyer is the
+wallet that signed the claim, and refuses with error 6006 unless it arrives at the drop's root.
+
+The list says who may claim, not how many: a wallet on it can claim again and again, unless the drop
+also has a limit per wallet. A proof of three hashes adds about 700 compute units to a claim.
+
 ### A limit per wallet
 
 A drop opened with `perWallet` above zero lets one wallet claim that many NFTs and no more. The count is
@@ -170,7 +197,7 @@ wrapper) are passed as Core's own address, which is how Core reads an absent acc
 
 ## What is proven
 
-Ten layers, all checked by Lean, with no `sorry` and no axiom of our own. `make proofs` prints what each
+Eleven layers, all checked by Lean, with no `sorry` and no axiom of our own. `make proofs` prints what each
 theorem rests on: Lean's `propext`, `Quot.sound` and `Classical.choice` at most, except for two theorems
 about what a claim writes, `claim_ok` and `claim_is_the_model's`. Those also rest on lean-svm's lemmas for
 reading back an 8-byte write, which lean-svm proved with `bv_decide`: a SAT solver whose certificates Lean
@@ -228,7 +255,8 @@ above, joined to the instructions themselves:
   proven of the model is true of what the instruction leaves on chain.
 - `openDrop_ok`, `openDrop_opens`: an opening that goes through passed its checks and left the drop as the
   model's opened drop: its cap and price as given, nothing minted, nothing collected.
-- `openDrop_records_treasury_and_creator`: the treasury and the creator an opening leaves in the drop are
+- `openDrop_records_treasury_and_creator`, `openDrop_records_root`: the treasury, the creator and the
+  allowlist's root an opening leaves in the drop are
   the 32 bytes each that its instruction data holds for them, as that data is after the call to Core
   that makes the collection. (That the call leaves the instruction's data alone is not proven for an
   opening.)
@@ -296,7 +324,7 @@ These assume:
 - that the System program's transfer behaves as lean-svm models it (`SystemModelled`). A free drop makes
   no such call and needs no such assumption, and `systemModelled_with` shows the assumption leaves Core
   free to do anything;
-- that no account's data is over Solana's limit of 10 MiB, that the stack lies below the input with 1,224
+- that no account's data is over Solana's limit of 10 MiB, that the stack lies below the input with 1,344
   bytes free, and that the input is below 2^48, as on Solana (`Setting`);
 - that the prefix lengths recorded in the drop are within the 32 and 128 bytes an opening allows.
 
@@ -342,6 +370,36 @@ the files above).
 
 These assume, beyond what the layers above do, that the addresses hashed are not in the 112 bytes of stack
 the check uses. They are in the instruction's input, which Solana puts well above the stack.
+
+**The allowlist** ([`LeanDrop/VerifyAllowlist.lean`](LeanDrop/VerifyAllowlist.lean), with additions to
+the files above). The tree is modelled over lists of bytes with SHA-256 as lean-svm defines it: `leaf`,
+`node`, and `climb`, which goes up from a hash by a path and a list of the hashes beside it.
+
+- `merkleUp_ok`: the program's loop is `climb`. After it, the hash in its buffer is `climb` of the hash
+  that was there, by the path and the hashes it was given, and it wrote nothing outside its 120 bytes of
+  stack.
+- `allowRule_ok`: if the rule passes, either the drop's root is zeros and nothing was done, or the data
+  is 5 bytes and at most 32 hashes of 32, and climbing from the leaf of the buyer's address by that path
+  and those hashes gives exactly the root in the drop. Either way it wrote only its own stack.
+- `allowRule_not_allowed`: on a drop with a root, well-formed data whose proof climbs anywhere else is
+  refused with error 6006.
+- `claim_was_allowed`, `claim_carried_a_proof`: a claim that goes through on a drop with a root carried
+  such a proof for its buyer, the instruction's first account, which signed.
+- `listed_wallet_has_proof` (the model): in a full tree of `2^n` wallets, the wallet at each place has a
+  proof that climbs to the root, the hashes beside its path. Nobody on a list can be locked out by how
+  the tree is built.
+
+What these do not say is that only a listed wallet has a proof. That is not a theorem about this
+program but the strength of SHA-256: someone who could find two different inputs with the same hash
+could make a proof for a wallet that is not on the list. `allowed_wallet_is_listed` is the usual
+reduction, for proofs as deep as the tree: a wallet with a proof either is the one at that place in the
+list, or two different inputs with the same SHA-256 exist. Since such inputs do exist, by counting, the
+statement alone rules nothing out; what it records is that there is no way around the list other than
+through the hash.
+
+These assume, as the limit per wallet does, that the drop's root, the buyer's address and the
+instruction's data are not in the stack the check uses (they are in the input, above it), and nothing
+ties the root an opening records to any list: it is the 32 bytes the opening was given.
 
 **Handing the collection back** ([`LeanDrop/VerifyHandBack.lean`](LeanDrop/VerifyHandBack.lean), with
 additions to the files above).
@@ -393,7 +451,7 @@ call it.
 ## Tests
 
 `make test` runs `build/lean_drop.so` in [LiteSVM](https://github.com/LiteSVM/litesvm) (Agave's runtime)
-beside the real Metaplex Core program, as it is on mainnet: 158 checks.
+beside the real Metaplex Core program, as it is on mainnet: 182 checks.
 
 The runtime is given the features active on mainnet: LiteSVM's own list of them, made on 2026-10-26, and
 the two activated since, which change how a program's memory is mapped and checked
@@ -434,6 +492,13 @@ version of Agave's crates knows: one newer than those is not seen until the crat
   ten minted, and not a second before; one with no stop is not, thirty years on. A sold out drop that
   names no creator is handed to nobody. One wallet that pays for an opening and is its creator takes the
   collection back.
+- **An allowlist**: a drop with a list of five wallets records the root of their tree. Wallets on the
+  list claim with their proofs, more than once. Refused: a wallet not on the list with no proof, with
+  another wallet's, or with the proof of a place in the tree no wallet has; and a wallet on the list with
+  another path, another wallet's proof, a bit of its proof changed, a level short or a level too many, a
+  byte missing, or more hashes than a claim may carry. A list of one wallet, whose proof is empty. A list
+  and a limit together. A list of a thousand, where the 777th claims with ten hashes. On a drop with no
+  list, anyone claims, with a proof in the data or none.
 - **A limit per wallet**: a drop of ten with two to a wallet. A wallet's first claim makes its receipt, its
   second goes through, its third is refused and costs nothing, and another wallet is not held to its
   count. Refused: a claim before the receipt exists, without it, with another wallet's, with the wallet's
@@ -479,9 +544,9 @@ flipped, an account named twice, one left out or added, the data changed), gives
   the program named as the new one, and that is compared with what the real Core wrote.
 
 On 20,000 instructions, tried at ten different times around the drops' starts and stops, the two agreed
-on every one: 1,400 went through with the same result (459 openings, 690 claims, 251 handings back) and
-16,877 were refused with the same error. The
-other 1,723 failed inside the System program or Core or at the
+on every one: 1,304 went through with the same result (471 openings, 587 claims, 246 handings back) and
+17,084 were refused with the same error, 689 of them claims the allowlist turned away. The
+other 1,612 failed inside the System program or Core or at the
 runtime's checks on a call, which the Lean side does not have, and there it is only checked that the Lean
 side got as far as the call. Breaking the Lean side on purpose in three ways (another error code, a count
 off by one, a letter of the URI) was caught each time. `make diff N=20000` runs as many as asked for;
@@ -577,7 +642,12 @@ listed above as not proven and which `make diff` tests.
   What that costs is in the proofs: it puts one more call to another program inside a claim, and the
   theorems that a claim's calls leave the drop's account alone (`LeanDrop/VerifyFrame.lean`) have to be
   redone around it.
-- No allowlist, one NFT per claim.
+- One NFT per claim.
+- An allowlist cannot be changed after the opening, and it is only as good as the tree it is the root
+  of: the program checks a proof against the root and knows nothing of the list. That only listed
+  wallets have proofs rests on SHA-256, as it does for every Merkle tree. There is no tool here yet to
+  build a tree and its proofs outside the tests ([`tests/src/main.rs`](tests/src/main.rs), `allow_tree`).
+- A wallet on the allowlist can claim as often as it likes unless the drop also limits each wallet.
 - A limit per wallet is per wallet. Someone with many wallets has that many limits.
 - A wallet that makes its receipt the wrong size cannot claim from that drop: no one can resize or close
   a receipt.

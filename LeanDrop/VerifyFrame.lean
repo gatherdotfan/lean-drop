@@ -19,11 +19,13 @@ its input, each with those 10240 spare bytes after its data, so the bound keeps 
 accounts it was given and out of the drop's.
 
 Before the calls a claim checks the time, on a drop with a start or a stop (`windowRule`), which
-writes only the clock to the stack (`LeanDrop.VerifyWindow.windowRule_ok`). On a drop with a limit per
-wallet it does two things more. Before the calls, and after the time, it checks the buyer's receipt
-(`walletRule`), which also writes only to the stack (`LeanDrop.VerifyReceipts.walletRule_frame`). After
-them it writes the buyer's new count to the receipt, which is the entry after the eight accounts in
-the input, and so past the drop's.
+writes only the clock to the stack (`LeanDrop.VerifyWindow.windowRule_ok`); and then, on a drop with
+an allowlist, the proof it was given (`allowRule`), which writes only its hashing to the stack
+(`LeanDrop.VerifyAllowlist.allowRule_frame`). On a drop with a limit per wallet it does two things
+more. Before the calls, and after those two, it checks the buyer's receipt (`walletRule`), which also
+writes only to the stack (`LeanDrop.VerifyReceipts.walletRule_frame`). After them it writes the
+buyer's new count to the receipt, which is the entry after the eight accounts in the input, and so
+past the drop's.
 
 * `coreCreateSigned_keeps`: the call to Metaplex Core changes no byte that is outside its own 576
   bytes of stack and clear of the six accounts it passes. Nothing is assumed of what Core does: the
@@ -41,17 +43,22 @@ the input, and so past the drop's.
 * `claim_adds_one_to_the_receipt`: `LeanDrop.VerifyWrites.claim_counts_the_wallet` with what it assumes
   of where things are derived from `Setting`: on a drop with a limit, a claim that goes through was
   given the buyer's receipt for that drop, with a count below the limit, and left in it one more.
+* `claim_carried_a_proof`: `LeanDrop.VerifyWrites.claim_was_allowed` likewise: on a drop with an
+  allowlist, a claim that goes through carried a proof by which its buyer's leaf climbs to the drop's
+  root.
 
 ## What is assumed
 
 `ClaimChecked`, which every claim that goes through has passed (`claimAccounts_ok`), and `Setting`:
 no account's data is longer than Solana's 10 MiB; the input is below `2^48` and the stack below the
-input, with 1224 bytes to take; and the drop's two prefixes are no longer than a drop opens with
+input, with 1344 bytes to take; and the drop's two prefixes are no longer than a drop opens with
 (`createData` is given 224 bytes for the instruction's data, which those lengths fit).
 
 `claim_adds_one_to_the_receipt` assumes one thing more: that the program's own address, which the
-receipt's is derived from and which is in the input too, is not in the 152 bytes of stack that the
-clock and the check of the receipt take between them (`LeanDrop.VerifyWindow.OffStackOf`).
+receipt's is derived from and which is in the input too, is not in the 272 bytes of stack that the
+clock, the check of the proof and the check of the receipt take between them
+(`LeanDrop.VerifyWindow.OffStackOf`). And `claim_carried_a_proof` this: that the instruction's data,
+which is in the input too, is not in the 160 bytes that the first two of those take.
 
 `SystemModelled`, for a claim that pays: a call to the System program does what lean-svm's
 `defaultCpiHandler` says. It is needed because the bound above lets a callee rewrite the length of
@@ -72,7 +79,7 @@ No proof here uses `bv_decide`, nor any lemma of lean-svm's that does.
 namespace LeanDrop.VerifyFrame
 
 open LeanSVM LeanSVM.CPI LeanDrop.Verify LeanDrop.VerifyChecks LeanDrop.VerifyReceipts
-  LeanDrop.VerifyWindow LeanDrop.VerifyWrites
+  LeanDrop.VerifyWindow LeanDrop.VerifyAllowlist LeanDrop.VerifyWrites
 
 /-- Address arithmetic: sums of addresses read as natural numbers, then `omega`. -/
 local macro "aw" : tactic =>
@@ -608,10 +615,11 @@ structure Setting (s : SvmState) (c : ClaimAccounts) : Prop where
     (s.readU64 (A + ABI.accDataLenOffset)).toNat ≤ 10485760
   /-- the instruction's input is low in the address space (Solana puts it at `0x400000000`) -/
   low : c.buyer.toNat ≤ 2 ^ 48
-  /-- the stack is below the input (Solana puts it at `0x200000000`), with room for the 1224 bytes
-  a claim takes of it: 40 for the clock, 112 for the check of a receipt's address, 200 for the
-  payment, 224 and 24 for the instruction's data, 48 and 576 for the call to Metaplex Core -/
-  room : 1224 ≤ s.stackSp.toNat
+  /-- the stack is below the input (Solana puts it at `0x200000000`), with room for the 1344 bytes
+  a claim takes of it: 40 for the clock, 120 for the check of a proof against the allowlist, 112 for
+  the check of a receipt's address, 200 for the payment, 224 and 24 for the instruction's data, 48 and
+  576 for the call to Metaplex Core -/
+  room : 1344 ≤ s.stackSp.toNat
   stack : s.stackSp.toNat ≤ c.buyer.toNat
   /-- the drop's two prefixes are no longer than a drop opens with -/
   name : (s.readU8 (AccountView.dataPtr c.drop + offNameLen)).toNat ≤ 32
@@ -969,10 +977,11 @@ collection, the two prefixes and their lengths, the bump, the start and the stop
 model of Metaplex Core; of the System program it needs lean-svm's model, or nothing at all when the
 drop is free.
 
-The check of the time and the check of the buyer's receipt write only to the stack, and the buyer's
-new count is written to the receipt, which comes after all eight accounts in the input. -/
-theorem claim_keeps_the_rest (a0 : AccountView) (n : UInt64) (progId : Ptr) (s s' : SvmState)
-    (h : claim a0 n progId s = .ok () s') :
+The check of the time, the check of the proof and the check of the buyer's receipt write only to the
+stack, and the buyer's new count is written to the receipt, which comes after all eight accounts in
+the input. -/
+theorem claim_keeps_the_rest (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : UInt64)
+    (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧
       (Setting s c →
         (SystemModelled s ∨ s.readU64 (AccountView.dataPtr c.drop + offPrice) = 0) →
@@ -996,6 +1005,7 @@ theorem claim_keeps_the_rest (a0 : AccountView) (n : UInt64) (progId : Ptr) (s s
   obtain rfl := claimStep_same h1
   simp only at h
   obtain ⟨_, sw, hwin, h⟩ := bind_ok h
+  obtain ⟨_, sa, hallow, h⟩ := bind_ok h
   obtain ⟨limit, s1, h2, h⟩ := bind_ok h
   obtain ⟨rfl, rfl⟩ := loadU32_ok h2
   obtain ⟨⟨receiptData, newCount⟩, t, hrule, h⟩ := bind_ok h
@@ -1017,8 +1027,12 @@ theorem claim_keeps_the_rest (a0 : AccountView) (n : UInt64) (progId : Ptr) (s s
   have l8 := L.top
   have hlt := c.auth.toNat_lt
   have hd := dataPtr_toNat (A := c.drop) (by omega)
-  -- the check of the time and the wallet's rule write only to the stack, which is below the accounts
-  obtain ⟨-, -, W⟩ := windowRule_ok hwin (by omega)
+  -- the check of the time, the check of the proof and the wallet's rule write only to the stack,
+  -- which is below the accounts
+  obtain ⟨-, -, W0⟩ := windowRule_ok hwin (by omega)
+  have W0sp := W0.sp_ge
+  have W : Took s sa 160 := (took_of_clock W0).trans (allowRule_frame hallow (by omega))
+  clear W0 W0sp
   have csp1 := W.sp_le
   have csp2 := W.sp_ge
   obtain ⟨wh, wsp1, wsp2, wfr⟩ := walletRule_frame hrule (by omega)
@@ -1062,7 +1076,7 @@ theorem claim_keeps_the_rest (a0 : AccountView) (n : UInt64) (progId : Ptr) (s s
         exact absurd hcnd (by decide)
       · simp only [Prod.mk.injEq] at hr
         replace hfol : Follows s c.coreProg receipt :=
-          (W.follows (n := 40) ⟨by omega, Or.inr (by omega)⟩ (Nat.le_refl _)).mp hfol
+          (W.follows (n := 160) ⟨by omega, Or.inr (by omega)⟩ (Nat.le_refl _)).mp hfol
         obtain ⟨ra, rb⟩ := receipt_above hc hs hfol
         rw [hr.1] at hst
         have T : Touch s3 s4 (receipt.toNat + 88) (receipt.toNat + 96) :=
@@ -1082,8 +1096,8 @@ theorem claim_keeps_the_rest (a0 : AccountView) (n : UInt64) (progId : Ptr) (s s
 
 /-- In particular the terms of the sale: a claim leaves the drop's cap, its price, its limit per
 wallet, its start and its stop as they were. -/
-theorem claim_keeps_cap_and_price (a0 : AccountView) (n : UInt64) (progId : Ptr) (s s' : SvmState)
-    (h : claim a0 n progId s = .ok () s') :
+theorem claim_keeps_cap_and_price (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
+    (ixLen : UInt64) (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧
       (Setting s c →
         (SystemModelled s ∨ s.readU64 (AccountView.dataPtr c.drop + offPrice) = 0) →
@@ -1097,7 +1111,7 @@ theorem claim_keeps_cap_and_price (a0 : AccountView) (n : UInt64) (progId : Ptr)
           = s.readU64 (AccountView.dataPtr c.drop + offStart) ∧
         s'.readU64 (AccountView.dataPtr c.drop + offStop)
           = s.readU64 (AccountView.dataPtr c.drop + offStop)) := by
-  obtain ⟨c, hc, hkeep⟩ := claim_keeps_the_rest a0 n progId s s' h
+  obtain ⟨c, hc, hkeep⟩ := claim_keeps_the_rest a0 n progId ixPtr ixLen s s' h
   refine ⟨c, hc, fun hs hm => ?_⟩
   have L := layout hc hs
   have l2 := L.auth
@@ -1122,11 +1136,11 @@ theorem claim_keeps_cap_and_price (a0 : AccountView) (n : UInt64) (progId : Ptr)
 
 /-! ## The receipt, on the machine a claim runs on -/
 
-/-- What a claim's check of the time and of a receipt's address assume of where things are
-(`WalletSetting`) is so on the machine a claim runs on (`Setting`), given that the program's own
+/-- What a claim's check of the time, of its proof and of a receipt's address assume of where things
+are (`WalletSetting`) is so on the machine a claim runs on (`Setting`), given that the program's own
 address, which is in the input too, is not in the stack. -/
 theorem Setting.wallet {s : SvmState} {a0 : AccountView} {progId : Ptr} {c : ClaimAccounts}
-    (hc : ClaimChecked s a0 progId c) (hs : Setting s c) (hprog : OffStackOf s 152 progId 32) :
+    (hc : ClaimChecked s a0 progId c) (hs : Setting s c) (hprog : OffStackOf s 272 progId 32) :
     WalletSetting s c progId := by
   have L := layout hc hs
   have l1 := L.drop
@@ -1153,16 +1167,16 @@ theorem Setting.wallet {s : SvmState} {a0 : AccountView} {progId : Ptr} {c : Cla
     exact ⟨by omega, by omega⟩
 
 /-- **A claim adds one to the buyer's receipt.** On the machine a claim runs on (`Setting`, and the
-program's own address not in the 152 bytes of stack that the clock and the check of the receipt
-take): a claim that goes through on a drop with no limit per wallet
+program's own address not in the 272 bytes of stack that the clock, the check of the proof and the
+check of the receipt take): a claim that goes through on a drop with no limit per wallet
 had eight accounts; on a drop with a limit it had nine, the ninth was the buyer's receipt for this
 drop (`ReceiptChecked`), the count in it was below the limit, and after the claim it holds one more.
 This is `LeanDrop.VerifyWrites.claim_counts_the_wallet`, with where the receipt is derived from where
 the accounts are. -/
-theorem claim_adds_one_to_the_receipt (a0 : AccountView) (n : UInt64) (progId : Ptr)
-    (s s' : SvmState) (h : claim a0 n progId s = .ok () s') :
+theorem claim_adds_one_to_the_receipt (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
+    (ixLen : UInt64) (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧
-      (Setting s c → OffStackOf s 152 progId 32 →
+      (Setting s c → OffStackOf s 272 progId 32 →
         let limit := (s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64
         (limit = 0 ∧ n = 8) ∨
         (∃ receipt count : UInt64, limit ≠ 0 ∧ n = 9 ∧
@@ -1172,7 +1186,7 @@ theorem claim_adds_one_to_the_receipt (a0 : AccountView) (n : UInt64) (progId : 
           (s'.readU64 (AccountView.dataPtr receipt)).toNat = count.toNat + 1 ∧
           Math.attempt limit.toNat count.toNat
             = some (s'.readU64 (AccountView.dataPtr receipt)).toNat)) := by
-  obtain ⟨c, hc, hw⟩ := claim_counts_the_wallet a0 n progId s s' h
+  obtain ⟨c, hc, hw⟩ := claim_counts_the_wallet a0 n progId ixPtr ixLen s s' h
   refine ⟨c, hc, fun hs hprog => ?_⟩
   rcases hw (hs.wallet hc hprog) with h0 | ⟨receipt, count, hl, hn, hfol, hfull, hchk, hlt, hwr⟩
   · exact Or.inl h0
@@ -1188,5 +1202,45 @@ theorem claim_adds_one_to_the_receipt (a0 : AccountView) (n : UInt64) (progId : 
     have hr := dataPtr_toNat (A := receipt) (by omega)
     obtain ⟨w1, w2⟩ := hwr (by omega) (by omega)
     exact Or.inr ⟨receipt, count, hl, hn, hfol, hfull, hchk, hlt, w1, w2⟩
+
+/-! ## The allowlist, on the machine a claim runs on -/
+
+/-- What a claim's check of the time and of its proof assume of where things are (`AllowSetting`) is
+so on the machine a claim runs on (`Setting`), given that the instruction's data, which is in the
+input too, is not in the stack. -/
+theorem Setting.allow {s : SvmState} {a0 : AccountView} {progId ixPtr : Ptr} {ixLen : UInt64}
+    {c : ClaimAccounts} (hc : ClaimChecked s a0 progId c) (hs : Setting s c)
+    (hdata : OffStackOf s 160 ixPtr ixLen.toNat) : AllowSetting s c ixPtr ixLen := by
+  have L := layout hc hs
+  have l1 := L.drop
+  have l2 := L.auth
+  have hroom := hs.room
+  have hstack := hs.stack
+  have hlow := hs.low
+  have hlt := c.auth.toNat_lt
+  refine ⟨by omega, ⟨?_, Or.inr ?_⟩, ⟨?_, Or.inr ?_⟩, hdata⟩
+  · show (c.drop + 88 + 320).toNat + 32 ≤ 2 ^ 64; aw
+  · show s.stackSp.toNat ≤ (c.drop + 88 + 320).toNat; aw
+  · show (c.buyer + 8).toNat + 32 ≤ 2 ^ 64; aw
+  · show s.stackSp.toNat ≤ (c.buyer + 8).toNat; aw
+
+/-- **A claim on a drop with an allowlist carried a proof for its buyer.** On the machine a claim runs
+on (`Setting`, and the instruction's data not in the 160 bytes of stack that the clock and the check
+of the proof take): a claim that goes through passed its checks, so its buyer is the instruction's
+first account and signed; and if the drop's root is not zeros, the instruction's data is 5 bytes and
+`k` hashes of 32 bytes, `k` at most 32, and going up from the leaf of the buyer's address by them
+gives that root. This is `LeanDrop.VerifyWrites.claim_was_allowed`, with where the root and the
+buyer's address are derived from where the accounts are. -/
+theorem claim_carried_a_proof (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : UInt64)
+    (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
+    ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧
+      (Setting s c → OffStackOf s 160 ixPtr ixLen.toNat →
+        let root := s.readBytes (AccountView.dataPtr c.drop + offRoot) 32
+        root ≠ List.replicate 32 0 →
+        ∃ k : Nat, k ≤ 32 ∧ ixLen.toNat = 5 + 32 * k ∧
+          climb (leaf (s.readBytes (AccountView.keyPtr c.buyer) 32)) (s.readU32 (ixPtr + 1)).toNat
+            (chunks s (ixPtr + 5) k) = root) := by
+  obtain ⟨c, hc, hw⟩ := claim_was_allowed a0 n progId ixPtr ixLen s s' h
+  exact ⟨c, hc, fun hs hdata => hw (hs.allow hc hdata)⟩
 
 end LeanDrop.VerifyFrame

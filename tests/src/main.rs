@@ -255,6 +255,8 @@ struct Drop {
     treasury: Address,
     /// who may take the collection once the drop is over (zeros: no one)
     creator: Address,
+    /// the wallets that may claim (none: anyone)
+    list: Vec<Address>,
     /// the collection the opening makes: the program's address for the seeds "coll" and the drop
     collection: Address,
     coll_bump: u8,
@@ -297,6 +299,7 @@ fn open_data(d: &Drop) -> Vec<u8> {
     data.extend_from_slice(&[0, 0]);
     data.extend_from_slice(d.treasury.as_ref());
     data.extend_from_slice(d.creator.as_ref());
+    data.extend_from_slice(&allow_root(&d.list));
     data.extend_from_slice(d.name.as_bytes());
     data.extend_from_slice(d.uri.as_bytes());
     data.extend_from_slice(d.coll_name.as_bytes());
@@ -356,6 +359,59 @@ fn hand_back_ix(c: &Chain, d: &Drop, creator: &Address) -> Instruction {
     }
 }
 
+// ---------------------------------------------------------------- allowlists
+
+type Hash = [u8; 32];
+
+/// The leaf of a wallet in a drop's allowlist: the SHA-256 of a zero byte and its address.
+fn allow_leaf(w: &Address) -> Hash {
+    solana_sha256_hasher::hashv(&[&[0], w.as_ref()]).to_bytes()
+}
+
+/// What is above two hashes: the SHA-256 of a one byte and the two.
+fn allow_node(l: &Hash, r: &Hash) -> Hash {
+    solana_sha256_hasher::hashv(&[&[1], l, r]).to_bytes()
+}
+
+/// The tree of a list of wallets, lowest level first: their leaves in the list's order, filled up to a
+/// power of two with 32 zeros (the leaf of no wallet), and each level above the pairs of the one below.
+fn allow_tree(list: &[Address]) -> Vec<Vec<Hash>> {
+    let mut level: Vec<Hash> = list.iter().map(allow_leaf).collect();
+    level.resize(level.len().next_power_of_two(), [0; 32]);
+    let mut levels = vec![level];
+    while levels.last().unwrap().len() > 1 {
+        let below = levels.last().unwrap();
+        let above = below.chunks(2).map(|p| allow_node(&p[0], &p[1])).collect();
+        levels.push(above);
+    }
+    levels
+}
+
+/// The root of a list's tree; of no list, zeros, which is how a drop says it has none.
+fn allow_root(list: &[Address]) -> Hash {
+    if list.is_empty() {
+        return [0; 32];
+    }
+    allow_tree(list).last().unwrap()[0]
+}
+
+/// The proof for the wallet at `at` in the list: at each level the hash beside its own. Its path is
+/// `at` itself: bit `i` says whether, at level `i`, it is the right one of the two.
+fn allow_proof(list: &[Address], at: usize) -> Vec<Hash> {
+    let levels = allow_tree(list);
+    (0..levels.len() - 1).map(|i| levels[i][(at >> i) ^ 1]).collect()
+}
+
+/// A claim's data on a drop with an allowlist.
+fn claim_data(path: u32, proof: &[Hash]) -> Vec<u8> {
+    let mut data = vec![1u8];
+    data.extend_from_slice(&path.to_le_bytes());
+    for h in proof {
+        data.extend_from_slice(h);
+    }
+    data
+}
+
 /// A drop ready to open: a new address for it, and the two addresses of the program's that go with
 /// it, its authority and its collection, which the opening will make. The treasury is a wallet that
 /// already exists, and the chain's payer pays for the collection and is the drop's creator.
@@ -370,6 +426,7 @@ fn prepare(c: &mut Chain, cap: u64, price: u64, name: &str, uri: &str) -> (Drop,
         bump,
         treasury,
         creator: c.payer.pubkey(),
+        list: vec![],
         collection,
         coll_bump,
         coll_name: "Lean Apes".into(),
@@ -466,6 +523,11 @@ fn create_receipt_slowly_ixs(c: &Chain, d: &Drop, buyer: &Address) -> Vec<Instru
 /// A claim's instruction as the drop needs it: with the buyer's receipt if the drop has a limit.
 fn claim_ix_for(c: &Chain, d: &Drop, buyer: &Address, asset: &Address) -> Instruction {
     let mut ix = claim_ix(c, d, buyer, asset);
+    // on a drop with an allowlist, the buyer's proof; or, for a buyer not on it, the first wallet's
+    if !d.list.is_empty() {
+        let at = d.list.iter().position(|w| w == buyer).unwrap_or(0);
+        ix.data = claim_data(at as u32, &allow_proof(&d.list, at));
+    }
     if d.limit > 0 {
         ix.accounts.push(AccountMeta::new(receipt_address(c, d, buyer), false));
     }
@@ -1164,6 +1226,102 @@ fn hand_back(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
     r.check("one wallet that pays for the opening and is its creator takes the collection back", res.is_ok() && authority_of(&c, &d) == me.as_ref(), res.err().unwrap_or_default());
 }
 
+/// An allowlist: a drop that only the wallets of a list may claim from.
+fn allowlist(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
+    println!("--- an allowlist");
+    let mut c = Chain::new(drop_so, core_so);
+    let wallets: Vec<Keypair> = (0..5).map(|_| c.funded(10 * SOL)).collect();
+    let stranger = c.funded(10 * SOL);
+    let (mut d, key) = prepare(&mut c, 20, SOL / 100, "Listed #", "u/");
+    d.list = wallets.iter().map(|k| k.pubkey()).collect();
+    let root = allow_root(&d.list);
+    let res = open(&mut c, &d, &key);
+    r.check("a drop with a list of five wallets opens, and records the root of their tree", res.is_ok() && c.data(&d.key)[320..352] == root, res.err().unwrap_or_default());
+
+    // a claim by `who`, whose data is what `data` makes of the right one for the first wallet
+    let attempt = |c: &mut Chain, who: &Keypair, data: Vec<u8>| {
+        let asset = Keypair::new();
+        let mut ix = claim_ix(c, &d, &who.pubkey(), &asset.pubkey());
+        ix.data = data;
+        c.send(&[ix], &[who, &asset])
+    };
+    let proof = allow_proof(&d.list, 0);
+    r.check("its tree is three levels deep", proof.len() == 3, format!("{}", proof.len()));
+    let res = claim(&mut c, &d, &wallets[0]);
+    r.check("the first wallet of the list claims, with its proof", res.is_ok(), res.map(|(_, cu)| format!("{cu} CU")).unwrap_or_else(|e| e));
+    let res = claim(&mut c, &d, &wallets[4]);
+    r.check("and the last", res.is_ok(), res.err().unwrap_or_default());
+    let res = claim(&mut c, &d, &wallets[0]);
+    r.check("and the first again: the list says who, not how many", res.is_ok(), res.err().unwrap_or_default());
+    let res = attempt(&mut c, &stranger, vec![1]);
+    r.refused_with("a wallet not on the list, with no proof", res, "InvalidInstructionData");
+    let res = attempt(&mut c, &stranger, claim_data(0, &proof));
+    r.refused_with("with the first wallet's proof", res, "Custom(6006)");
+    let res = attempt(&mut c, &stranger, claim_data(5, &allow_proof(&d.list, 5)));
+    r.refused_with("with the proof of a place in the tree that no wallet has", res, "Custom(6006)");
+    let res = attempt(&mut c, &wallets[0], claim_data(1, &proof));
+    r.refused_with("the first wallet with its proof and another path", res, "Custom(6006)");
+    let res = attempt(&mut c, &wallets[0], claim_data(0, &allow_proof(&d.list, 1)));
+    r.refused_with("with the second wallet's proof", res, "Custom(6006)");
+    let mut bad = proof.clone();
+    bad[1][7] ^= 1;
+    let res = attempt(&mut c, &wallets[0], claim_data(0, &bad));
+    r.refused_with("with a bit of its proof changed", res, "Custom(6006)");
+    let res = attempt(&mut c, &wallets[0], claim_data(0, &proof[..2]));
+    r.refused_with("with a proof that stops a level short", res, "Custom(6006)");
+    let mut long = proof.clone();
+    long.push([0; 32]);
+    let res = attempt(&mut c, &wallets[0], claim_data(0, &long));
+    r.refused_with("with a level too many", res, "Custom(6006)");
+    let mut data = claim_data(0, &proof);
+    data.pop();
+    let res = attempt(&mut c, &wallets[0], data);
+    r.refused_with("with a byte missing", res, "InvalidInstructionData");
+    let res = attempt(&mut c, &wallets[0], claim_data(0, &[[0; 32]; 33]));
+    r.refused("with a proof of 33 hashes, one more than a claim may carry", res);
+    r.check("it minted the three that went through and no other", counts(&c, &d).0 == 3, String::new());
+
+    // a list of one: the root is its leaf, and its proof is empty
+    let (mut d, key) = prepare(&mut c, 5, 0, "Only #", "u/");
+    d.list = vec![wallets[2].pubkey()];
+    open(&mut c, &d, &key).expect("the drop does not open");
+    let res = claim(&mut c, &d, &wallets[2]);
+    r.check("a list of one wallet: it claims with an empty proof", res.is_ok(), res.err().unwrap_or_default());
+    let res = claim(&mut c, &d, &wallets[3]);
+    r.refused_with("and another does not", res, "Custom(6006)");
+
+    // with a limit per wallet: the list says who, the limit how many
+    let (mut d, key) = prepare(&mut c, 5, 0, "Both #", "u/");
+    d.list = wallets.iter().map(|k| k.pubkey()).collect();
+    d.limit = 1;
+    open(&mut c, &d, &key).expect("the drop does not open");
+    let res = claim(&mut c, &d, &wallets[1]);
+    r.check("a list and a limit of one: a wallet on the list claims", res.is_ok(), res.err().unwrap_or_default());
+    let res = claim(&mut c, &d, &wallets[1]);
+    r.refused_with("once", res, "Custom(6002)");
+    let res = claim(&mut c, &d, &stranger);
+    r.refused_with("and a wallet not on it, with a receipt of its own, not at all", res, "Custom(6006)");
+
+    // a thousand wallets
+    let mut many: Vec<Address> = (0..1000).map(|_| Keypair::new().pubkey()).collect();
+    many[776] = wallets[3].pubkey();
+    let (mut d, key) = prepare(&mut c, 5, 0, "Many #", "u/");
+    d.list = many;
+    open(&mut c, &d, &key).expect("the drop does not open");
+    let res = claim(&mut c, &d, &wallets[3]);
+    r.check("a list of a thousand: the 777th claims, with a proof of ten hashes", res.is_ok() && allow_proof(&d.list, 776).len() == 10, res.map(|(_, cu)| format!("{cu} CU")).unwrap_or_else(|e| e));
+    let res = claim(&mut c, &d, &stranger);
+    r.refused_with("and a wallet not among them does not", res, "Custom(6006)");
+
+    // no list: a claim's data past its first byte is not looked at
+    let d = opened(&mut c, 5, 0, "Anyone #", "u/");
+    let asset = Keypair::new();
+    let mut ix = claim_ix(&c, &d, &stranger.pubkey(), &asset.pubkey());
+    ix.data = claim_data(3, &proof);
+    let res = c.send(&[ix], &[&stranger, &asset]);
+    r.check("a drop with no list: anyone claims, a proof or none", res.is_ok(), res.err().unwrap_or_default());
+}
+
 /// A limit per wallet.
 fn wallet_limit(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
     println!("--- a limit per wallet: 10 NFTs, 2 to a wallet");
@@ -1479,6 +1637,7 @@ fn main() {
     around_the_drop(&mut r, &drop_so, &core_so);
     window(&mut r, &drop_so, &core_so);
     hand_back(&mut r, &drop_so, &core_so);
+    allowlist(&mut r, &drop_so, &core_so);
     wallet_limit(&mut r, &drop_so, &core_so);
     after_the_claim(&mut r, &drop_so, &core_so);
     core_counts_in_32_bits(&mut r, &drop_so, &core_so);

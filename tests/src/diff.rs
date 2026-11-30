@@ -253,6 +253,13 @@ impl World {
             d.stop = stop;
             // each has one of the wallets as its creator, but for one that has none
             d.creator = if i == 5 { Address::default() } else { wallets[i % 5] };
+            // and three have a list: of some of the wallets, of one, and of many others besides
+            d.list = match i {
+                3 => wallets[..3].to_vec(),
+                7 => vec![wallets[1]],
+                10 => (0..50).map(|k| if k % 10 == 3 { wallets[k / 10] } else { Keypair::new().pubkey() }).collect(),
+                _ => vec![],
+            };
             open(&mut c, &d, &key).expect("a drop does not open");
             keys.insert(d.key, key);
             drops.push(d);
@@ -364,6 +371,7 @@ impl World {
             bump: if odd(rng) { rng.below(256) as u8 } else { bump },
             treasury: self.wallets[rng.below(self.wallets.len() as u64) as usize],
             creator: if odd(rng) { Address::default() } else { self.wallets[rng.below(self.wallets.len() as u64) as usize] },
+            list: if rng.below(3) == 0 { self.wallets[..1 + rng.below(4) as usize].to_vec() } else { vec![] },
             collection: if odd(rng) { self.pick(rng) } else { collection },
             coll_bump: if odd(rng) { rng.below(256) as u8 } else { coll_bump },
             coll_name: text(rng, coll_name_len),
@@ -422,8 +430,8 @@ impl World {
                 "an account added".into()
             }
             7 => {
-                let variants: [Vec<u8>; 6] = [vec![], vec![0], vec![1], vec![2], vec![255], vec![1, 0]];
-                ix.data = variants[rng.below(6) as usize].clone();
+                let variants: [Vec<u8>; 8] = [vec![], vec![0], vec![1], vec![2], vec![255], vec![1, 0], vec![1, 0, 0, 0, 0], claim_data(1, &[[7; 32]; 2])];
+                ix.data = variants[rng.below(8) as usize].clone();
                 "the data replaced".into()
             }
             _ => {

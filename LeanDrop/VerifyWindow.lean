@@ -404,7 +404,9 @@ theorem handBackRule_succeeds {d : Ptr} {s : SvmState} (hsp : 40 < s.stackSp.toN
 
 A claim checks the time before it reads the limit per wallet and checks the buyer's receipt, so those
 are read from a state in which 40 bytes of stack have changed. What follows carries what is read then
-back to the state the claim began in, given that it is not in the stack. -/
+back to the state the claim began in, given that it is not in the stack. (Between the two a claim now
+checks its allowlist, which takes stack of its own; `LeanDrop.VerifyAllowlist` has what follows for
+any number of bytes, and that is what the theorems about a claim use.) -/
 
 /-- The `k` bytes at `p` do not wrap around `2^64`, and are none of the `n` bytes of stack below the
 stack pointer. (`OffStack` is this with `n = 112`.) -/
