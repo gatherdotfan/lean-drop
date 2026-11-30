@@ -9,4 +9,5 @@ import LeanDrop.VerifyAllowlist
 import LeanDrop.VerifyWrites
 import LeanDrop.VerifyCollection
 import LeanDrop.VerifyFrame
+import LeanDrop.VerifyPayment
 import LeanDrop.VerifyHandBack
