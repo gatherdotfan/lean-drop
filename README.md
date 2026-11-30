@@ -14,8 +14,10 @@ Metaplex Core create the next numbered NFT in the collection, owned by them.
   issued twice.
 - **No admin.** Nothing about a drop can be changed after it opens. Only claims can mint into its
   collection.
-- **Small.** 7 KB of sBPF, no heap allocation. A claim costs about 14,700 compute units, nearly all of it
-  Metaplex Core's.
+- **A limit per wallet,** if the drop wants one, counted on chain in an account only this program can
+  write to.
+- **Small.** 8 KB of sBPF, no heap allocation. A claim costs about 14,700 compute units, nearly all of it
+  Metaplex Core's, and about 600 more on a drop with a limit per wallet.
 
 > **Experimental and unaudited.** This is a learning project. lean-svm describes itself as for
 > educational and research use only, and this program has been tested locally (below) but never audited
@@ -27,8 +29,8 @@ Metaplex Core create the next numbered NFT in the collection, owned by them.
 
 | | | accounts |
 |---|---|---|
-| 0 | **OpenDrop** `bump, nameLen, uriLen, cap, price, name, uri` | drop (signer), treasury, collection |
-| 1 | **Claim** | buyer (signer), drop, authority, treasury, collection, asset (signer), system program, Metaplex Core |
+| 0 | **OpenDrop** `bump, nameLen, uriLen, cap, price, perWallet, name, uri` | drop (signer), treasury, collection |
+| 1 | **Claim** | buyer (signer), drop, authority, treasury, collection, asset (signer), system program, Metaplex Core, and on a drop with a limit per wallet the buyer's receipt |
 
 A drop is a 272-byte account of the program (its layout is in the file's header), created by whoever
 opens it as a new keypair. Its authority is the address `["auth", drop, bump]` of the program.
@@ -44,6 +46,26 @@ A claim mints NFT number `minted + 1`. Its name is the drop's name prefix follow
 (`"Lean Ape #"` gives `Lean Ape #7`), and its URI is the URI prefix, the number and `.json`
 (`https://example.com/apes/7.json`). The buyer signs with a new keypair for the asset, and pays the price
 to the treasury plus the asset's rent and Core's fee (about 0.0027 SOL in the tests).
+
+### A limit per wallet
+
+A drop opened with `perWallet` above zero lets one wallet claim that many NFTs and no more. The count is
+kept in a **receipt**: an 8-byte account of this program's, one for each wallet and drop.
+
+- **Where it is.** At the address the System program derives from the buyer, a seed and this program
+  (`create_with_seed`), the seed being the first 16 bytes of the drop's address in hexadecimal. There is
+  exactly one such address for a wallet and a drop.
+- **Who makes it.** The buyer, before their first claim, with the System program's
+  `CreateAccountWithSeed` in the same transaction. Only the buyer can, since the address is derived from
+  theirs and they must sign. If someone has sent lamports to the address first, which would make that
+  instruction fail, a transfer of the rent, `AllocateWithSeed` and `AssignWithSeed` do the same.
+- **What the program does.** A claim on such a drop takes the receipt as its ninth account. It checks
+  that the account is this program's, 8 bytes, and at that address, by hashing as the System program
+  does; refuses with error 6002 if the count has reached the limit; and adds one to the count. Only this
+  program can write to a receipt, and it has no instruction that lowers a count or closes one.
+
+The program makes no call of its own for any of this. A drop with no limit takes no receipt, and a claim
+that gives it one is refused.
 
 ### The call into Metaplex Core
 
@@ -169,13 +191,19 @@ These assume:
 ## Tests
 
 `make test` runs `build/lean_drop.so` in [LiteSVM](https://github.com/LiteSVM/litesvm) (Agave's runtime)
-beside the real Metaplex Core program, dumped from mainnet: 67 checks.
+beside the real Metaplex Core program, as it is on mainnet: 89 checks.
 
 - **A simple drop**: three NFTs at 0.1 SOL. Each claim's NFT is read back from Core's account: its owner,
   collection, name and URI, what it cost its buyer, what the treasury received, and what the drop and the
   collection count. The fourth claim is refused, and so is minting into the collection around the drop.
 - **Names and numbers**: a free drop of twelve, the longest name and URI there can be with a number of
   twenty digits, and a drop with no prefixes.
+- **A limit per wallet**: a drop of ten with two to a wallet. A wallet's first claim makes its receipt, its
+  second goes through, its third is refused and costs nothing, and another wallet is not held to its
+  count. Refused: a claim before the receipt exists, without it, with another wallet's, with the wallet's
+  own for another drop, with an account of the program's at no receipt's address, with a receipt that is
+  not writable or of the wrong size, and with a receipt on a drop that has no limit. A receipt whose
+  address someone sent a lamport to first is made in three steps and then works.
 - **What must be refused**: a drop of nothing, a sale that does not fit in 64 bits, prefixes too long, an
   opening without the drop's signature, a second opening, a collection that is not Core's or is an asset;
   claims that pay someone else, name another collection, another drop's authority or a fake Core or system
@@ -201,8 +229,8 @@ flipped, an account named twice, one left out or added, the data changed), gives
 - for a claim, the bytes the Lean side sent to Metaplex Core against the name and URI of the NFT the real
   Core made.
 
-On 20,000 instructions the two agreed on every one: 1,858 went through with the same result and 17,269
-were refused with the same error. The other 873 failed inside the System program or Core or at the
+On 20,000 instructions the two agreed on every one: 1,584 went through with the same result and 17,708
+were refused with the same error. The other 708 failed inside the System program or Core or at the
 runtime's checks on a call, which the Lean side does not have, and there it is only checked that the Lean
 side got as far as the call. Breaking the Lean side on purpose in three ways (another error code, a count
 off by one, a letter of the URI) was caught each time. `make diff N=20000` runs as many as asked for;
@@ -249,7 +277,10 @@ listed above as not proven and which `make diff` tests.
 
 - The collection's update authority is the drop's authority for good: after the drop, nobody can edit the
   collection or add plugins to it. Set royalties and the like when the collection is created.
-- No start time, no allowlist, no limit per wallet, one NFT per claim.
+- No start time, no allowlist, one NFT per claim.
+- A limit per wallet is per wallet. Someone with many wallets has that many limits.
+- A wallet that makes its receipt the wrong size cannot claim from that drop: no one can resize or close
+  a receipt.
 - The buyer cannot also be the treasury, and the treasury must be an account that already exists if the
   price is below an account's minimum rent.
 - A drop opened with the wrong bump, or on a collection it has no authority over, opens and then mints

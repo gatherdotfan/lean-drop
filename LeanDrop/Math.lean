@@ -11,6 +11,12 @@ moment it opens and through any sequence of claims, however many and whether the
 * the SOL counted as collected is exactly the price times the count minted;
 * the NFTs are numbered 1, 2, 3, … in the order they are claimed, so no number is issued twice and
   none is above the cap.
+
+And of one wallet's count on a drop that limits what a wallet may claim, through any number of attempts
+by that wallet (`LeanDrop.Program.receiptStep` is the program's, and `LeanDrop.Verify` proves the two
+agree):
+
+* the count never passes the limit, and after `k` attempts it is `k` or the limit, whichever is less.
 -/
 
 namespace LeanDrop.Math
@@ -150,5 +156,78 @@ theorem collected_fits (d : Drop) (hs : Sound d) (hlt : d.minted < d.cap) :
   have : d.price * d.minted + d.price = d.price * (d.minted + 1) := by rw [Nat.mul_add, Nat.mul_one]
   rw [this]
   exact Nat.mul_le_mul_left _ hlt
+
+/-! ## One wallet's count, on a drop with a limit per wallet -/
+
+/-- One attempt by a wallet that has claimed `count` of a drop allowing `limit` to a wallet: refused
+when the wallet has reached the limit; otherwise the wallet's count after. -/
+def attempt (limit count : Nat) : Option Nat :=
+  if count < limit then some (count + 1) else none
+
+/-- An attempt that goes through was below the limit, adds one, and stays within the limit. -/
+theorem attempt_ok {limit count count' : Nat} (h : attempt limit count = some count') :
+    count < limit ∧ count' = count + 1 ∧ count' ≤ limit := by
+  unfold attempt at h
+  split at h
+  · next hlt =>
+    simp only [Option.some.injEq] at h
+    omega
+  · cases h
+
+/-- An attempt is refused exactly when the wallet has reached the limit. -/
+theorem attempt_refused_iff (limit count : Nat) : attempt limit count = none ↔ limit ≤ count := by
+  unfold attempt
+  split <;> simp <;> omega
+
+/-- `k` attempts by one wallet, one after the other, each going through or refused: its count after. -/
+def attempts (limit count : Nat) : Nat → Nat
+  | 0 => count
+  | k + 1 =>
+    match attempt limit count with
+    | none => attempts limit count k
+    | some count' => attempts limit count' k
+
+/-- Any number of attempts keeps a count that is within the limit within it, and never lowers it. -/
+theorem attempts_within_limit (limit k : Nat) : ∀ count : Nat, count ≤ limit →
+    attempts limit count k ≤ limit ∧ count ≤ attempts limit count k := by
+  induction k with
+  | zero => intro count h; exact ⟨h, Nat.le_refl _⟩
+  | succ k ih =>
+    intro count h
+    unfold attempts
+    cases ha : attempt limit count with
+    | none => exact ih count h
+    | some count' =>
+      obtain ⟨_, hc, hle⟩ := attempt_ok ha
+      obtain ⟨h1, h2⟩ := ih count' hle
+      exact ⟨h1, by simp only; omega⟩
+
+/-- From a count within the limit, `k` attempts add `k` to it, or bring it to the limit. -/
+theorem attempts_eq (limit k : Nat) : ∀ count : Nat, count ≤ limit →
+    attempts limit count k = min (count + k) limit := by
+  induction k with
+  | zero => intro count h; simp only [attempts]; omega
+  | succ k ih =>
+    intro count h
+    unfold attempts
+    cases ha : attempt limit count with
+    | none =>
+      have := (attempt_refused_iff limit count).mp ha
+      simp only
+      rw [ih count h]
+      omega
+    | some count' =>
+      obtain ⟨_, hc, hle⟩ := attempt_ok ha
+      simp only
+      rw [ih count' hle]
+      omega
+
+/-- However many times a wallet tries, its count never passes the drop's limit. -/
+theorem never_over_limit (limit k : Nat) : attempts limit 0 k ≤ limit :=
+  (attempts_within_limit limit k 0 (Nat.zero_le _)).1
+
+/-- A wallet that has tried `k` times has claimed `k`, or the limit if that is less. -/
+theorem attempts_from_zero (limit k : Nat) : attempts limit 0 k = min k limit := by
+  rw [attempts_eq limit k 0 (Nat.zero_le _), Nat.zero_add]
 
 end LeanDrop.Math

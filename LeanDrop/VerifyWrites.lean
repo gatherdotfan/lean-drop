@@ -1,31 +1,45 @@
-import LeanDrop.VerifyChecks
+import LeanDrop.VerifyReceipts
 
 /-!
 # What the instructions write, verified
 
-`LeanDrop.Verify` is about the arithmetic of a claim and of an opening, and `LeanDrop.VerifyChecks`
-about the checks an instruction begins with. This file joins them to the instructions themselves, as
-lean-svm runs them: what `claim` and `openDrop` leave in the drop's account.
+`LeanDrop.Verify` is about the arithmetic of a claim and of an opening, `LeanDrop.VerifyChecks` about
+the checks an instruction begins with, and `LeanDrop.VerifyReceipts` about the limit per wallet. This
+file joins them to the instructions themselves, as lean-svm runs them: what `claim` and `openDrop`
+leave in the drop's account, and what `claim` leaves in the buyer's receipt.
 
 `claim_ok`: a claim that goes through passed its checks, read the drop's four counts from its account,
 ran `claimStep` on them, and left in the account's `minted` and `collected` exactly `claimStep`'s two
 results. `claim_is_the_model's` puts that together with `LeanDrop.Verify.claimStep_ok`: the counts
 before and after are one step of `LeanDrop.Math.claim`.
 
+`claim_counts_the_wallet`: on a drop with no limit per wallet a claim that goes through had eight
+accounts. On a drop with one it had nine; the ninth was the buyer's receipt for that drop, at the
+address derived from the two; the count in it was below the limit; and the claim left in it that count
+and one more. That is one step of `LeanDrop.Math.attempt`.
+
 `openDrop_ok` and `openDrop_opens`: an opening that goes through passed its checks and left the drop as
-`LeanDrop.Math.opened` of the cap and price it was given, which is sound.
+`LeanDrop.Math.opened` of the cap and price it was given, which is sound, with the limit per wallet it
+was given.
 
 What these do not say is that the rest of the drop's account (its cap, its price, its prefixes) is the
 same after a claim's calls to the system program and Metaplex Core as before them. That is
 `LeanDrop.VerifyFrame`.
 
-The one assumption is that the first 48 bytes of the drop account's data do not run off the end of the
-64-bit address space, as no account's can.
+The one assumption about the drop is that the first 48 bytes of its account's data do not run off the
+end of the 64-bit address space, as no account's can. About the receipt: that the addresses hashed to
+check it are not in the 112 bytes of stack the check takes (`ReceiptSetting`), and that its data is
+above the drop's two counts and does not run off the end either, as it is in an instruction's input,
+where the receipt comes after the drop.
 -/
 
 namespace LeanDrop.VerifyWrites
 
-open LeanSVM LeanSVM.CPI LeanDrop.Verify LeanDrop.VerifyChecks
+open LeanSVM LeanSVM.CPI LeanDrop.Verify LeanDrop.VerifyChecks LeanDrop.VerifyReceipts
+
+/-- Address arithmetic: sums of addresses read as natural numbers, then `omega`. -/
+local macro "aw" : tactic =>
+  `(tactic| ((try simp only [UInt64.toNat_add, UInt64.toNat_ofNat]) <;> omega))
 
 theorem claimStep_same {minted cap price collected : UInt64} {s s' : SvmState} {r : UInt64 × UInt64}
     (h : claimStep minted cap price collected s = .ok r s') : s = s' := by
@@ -59,16 +73,22 @@ theorem read_other_field (s : SvmState) (d i j v : UInt64)
   · apply UInt64.le_iff_toNat_le.mpr; rw [hdi, hmax]; omega
   · apply UInt64.le_iff_toNat_le.mpr; rw [hdj, hmax]; omega
 
-theorem storeU64_ok {p o v : UInt64} {s s' : SvmState} {u : Unit} (h : storeU64 p o v s = .ok u s') :
-    s' = s.writeU64 (p + o) v := by
-  unfold storeU64 rawStoreU64 at h; cases h; rfl
+/-- A step taken only on a condition, and what follows it: either the step was not taken, and nothing
+changed before what follows, or it was. -/
+theorem when_ok {β : Type} {c : Bool} {m : SolanaM Unit} {k : SolanaM β} {s s' : SvmState} {b : β}
+    (h : (if c = true then (m >>= fun _ => k) else k) s = .ok b s') :
+    ∃ s1, ((c = false ∧ s = s1) ∨ (c = true ∧ m s = .ok () s1)) ∧ k s1 = .ok b s' := by
+  cases c
+  · exact ⟨s, Or.inl ⟨rfl, rfl⟩, by simpa using h⟩
+  · obtain ⟨_, s1, h1, h2⟩ := bind_ok (m := m) (f := fun _ => k) (by simpa using h)
+    exact ⟨s1, Or.inr ⟨rfl, h1⟩, h2⟩
 
 /-! ## A claim -/
 
 /-- A claim that goes through passed every check; it ran `claimStep` on the four counts in the drop's
 account; and it left that function's two results in the account's `minted` and `collected`. -/
-theorem claim_ok (a0 : AccountView) (progId : Ptr) (s s' : SvmState)
-    (h : claim a0 progId s = .ok () s') :
+theorem claim_ok (a0 : AccountView) (n : UInt64) (progId : Ptr) (s s' : SvmState)
+    (h : claim a0 n progId s = .ok () s') :
     ∃ (c : ClaimAccounts) (number newCollected : UInt64),
       ClaimChecked s a0 progId c ∧
       claimStep (s.readU64 (AccountView.dataPtr c.drop + offMinted))
@@ -92,11 +112,15 @@ theorem claim_ok (a0 : AccountView) (progId : Ptr) (s s' : SvmState)
   obtain ⟨⟨number, newCollected⟩, s1, h1, h⟩ := bind_ok h
   obtain rfl := claimStep_same h1
   simp only at h
-  obtain ⟨_, s2, _, h⟩ := bind_ok h
-  obtain ⟨_, s3, h3, h⟩ := bind_ok h
-  have e3 := storeU64_ok h3
-  have e4 := storeU64_ok h
-  subst e3; subst e4
+  obtain ⟨limit, s2, _, h⟩ := bind_ok h                       -- the limit per wallet
+  obtain ⟨⟨receiptData, newCount⟩, s3, _, h⟩ := bind_ok h     -- the wallet's rule
+  simp only at h
+  obtain ⟨_, s4, _, h⟩ := bind_ok h                           -- the payment and the mint
+  obtain ⟨s5, _, h⟩ := when_ok h                              -- the wallet's count
+  obtain ⟨_, s6, h6, h⟩ := bind_ok h
+  have e6 := storeU64_ok h6
+  have e7 := storeU64_ok h
+  subst e6; subst e7
   refine ⟨c, number, newCollected, hc, h1, fun hd => ⟨?_, ?_⟩⟩
   · rw [read_other_field _ _ _ _ _ hd (by decide) (by decide) (by decide)]
     exact SvmState.readU64_writeU64_same _ _ _
@@ -105,8 +129,8 @@ theorem claim_ok (a0 : AccountView) (progId : Ptr) (s s' : SvmState)
 /-- So a claim that goes through is one step of the model: the counts in the drop's account before and
 after it are `LeanDrop.Math.claim`'s. The NFT it mints is number `minted + 1`, at most the cap, and
 the account counts one more minted and the price more collected. -/
-theorem claim_is_the_model's (a0 : AccountView) (progId : Ptr) (s s' : SvmState)
-    (h : claim a0 progId s = .ok () s') :
+theorem claim_is_the_model's (a0 : AccountView) (n : UInt64) (progId : Ptr) (s s' : SvmState)
+    (h : claim a0 n progId s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧
       ((AccountView.dataPtr c.drop).toNat + 48 < 18446744073709551616 →
         let d := AccountView.dataPtr c.drop
@@ -118,7 +142,7 @@ theorem claim_is_the_model's (a0 : AccountView) (progId : Ptr) (s s' : SvmState)
         (s'.readU64 (d + offMinted)).toNat = (s.readU64 (d + offMinted)).toNat + 1 ∧
         (s'.readU64 (d + offMinted)).toNat ≤ cap.toNat ∧
         (s'.readU64 (d + offCollected)).toNat = (s.readU64 (d + offCollected)).toNat + price.toNat) := by
-  obtain ⟨c, number, newCollected, hc, hstep, hw⟩ := claim_ok a0 progId s s' h
+  obtain ⟨c, number, newCollected, hc, hstep, hw⟩ := claim_ok a0 n progId s s' h
   refine ⟨c, hc, fun hd => ?_⟩
   obtain ⟨hm, hcol⟩ := hw hd
   obtain ⟨hmodel, hnum, hcap, hnc, _⟩ := claimStep_ok _ _ _ _ _ _ _ _ hstep
@@ -126,10 +150,93 @@ theorem claim_is_the_model's (a0 : AccountView) (progId : Ptr) (s s' : SvmState)
   rw [hm, hcol]
   exact ⟨hmodel, hnum, hcap, hnc⟩
 
+/-! ## A claim, and the wallet's count -/
+
+/-- **A claim counts the wallet.** A claim that goes through, on a drop with no limit per wallet, had
+eight accounts. On a drop with a limit it had nine: the ninth was a full entry of the input, the
+buyer's receipt for this drop (`ReceiptChecked`: writable, this program's, 8 bytes, at the address
+derived from the buyer and the drop); the count in it was below the limit; and after the claim it holds
+that count and one more. So the count before and after is one step of `LeanDrop.Math.attempt`.
+
+`ReceiptSetting` is what the check of the address assumes of where things are. The last part assumes
+that the receipt's data is above the drop's two counts, as it is in an instruction's input, and does
+not run off the end of the address space. -/
+theorem claim_counts_the_wallet (a0 : AccountView) (n : UInt64) (progId : Ptr) (s s' : SvmState)
+    (h : claim a0 n progId s = .ok () s') :
+    ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧
+      (ReceiptSetting s c progId →
+        let limit := (s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64
+        (limit = 0 ∧ n = 8) ∨
+        (∃ receipt count : UInt64, limit ≠ 0 ∧ n = 9 ∧
+          Follows s c.coreProg receipt ∧ Full s receipt ∧
+          ReceiptChecked s receipt c.buyer c.drop progId count ∧
+          count.toNat < limit.toNat ∧
+          ((AccountView.dataPtr c.drop).toNat + 48 ≤ (AccountView.dataPtr receipt).toNat →
+            (AccountView.dataPtr receipt).toNat + 8 ≤ 2 ^ 64 →
+            (s'.readU64 (AccountView.dataPtr receipt)).toNat = count.toNat + 1 ∧
+            Math.attempt limit.toNat count.toNat
+              = some (s'.readU64 (AccountView.dataPtr receipt)).toNat))) := by
+  unfold claim at h
+  obtain ⟨c, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, hc⟩ := claimAccounts_ok _ _ _ _ _ h1
+  obtain ⟨minted, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU64_ok h1
+  obtain ⟨cap, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU64_ok h1
+  obtain ⟨price, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU64_ok h1
+  obtain ⟨collected, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU64_ok h1
+  obtain ⟨⟨number, newCollected⟩, s1, h1, h⟩ := bind_ok h
+  obtain rfl := claimStep_same h1
+  simp only at h
+  obtain ⟨limit, s2, h2, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU32_ok h2
+  obtain ⟨⟨receiptData, newCount⟩, s3, hrule, h⟩ := bind_ok h
+  simp only at h
+  obtain ⟨_, s4, _, h⟩ := bind_ok h
+  obtain ⟨s5, hrec, h⟩ := when_ok h
+  obtain ⟨_, s6, h6, h7⟩ := bind_ok h
+  refine ⟨c, hc, fun hs => ?_⟩
+  simp only
+  rcases walletRule_ok hrule hs with ⟨hl, hn, -, -⟩ |
+    ⟨receipt, count, hl, hn, hfol, hfull, hchecked, hlt, hr, hadd, -⟩
+  · exact Or.inl ⟨hl, hn⟩
+  · refine Or.inr ⟨receipt, count, hl, hn, hfol, hfull, hchecked, hlt, fun habove hnw => ?_⟩
+    simp only [Prod.mk.injEq] at hr
+    obtain ⟨rfl, rfl⟩ := hr
+    have hne : (AccountView.dataPtr receipt != 0) = true := by
+      rw [bne_iff_ne]
+      intro h0
+      rw [h0] at habove
+      have : (0 : UInt64).toNat = 0 := rfl
+      omega
+    rcases hrec with ⟨hf, -⟩ | ⟨-, hst⟩
+    · rw [hne] at hf; cases hf
+    · have e0 : AccountView.dataPtr receipt + 0 = AccountView.dataPtr receipt := UInt64.add_zero _
+      have hlt' := (AccountView.dataPtr receipt).toNat_lt
+      have r5 : s5.readU64 (AccountView.dataPtr receipt) = count + 1 := by
+        have := storeU64_read hst (by rw [e0]; exact hnw)
+        rwa [e0] at this
+      have T6 : Touch s5 s6 ((AccountView.dataPtr c.drop).toNat + 32)
+          ((AccountView.dataPtr c.drop).toNat + 40) :=
+        storeU64_touch h6 (by show _ ≤ (AccountView.dataPtr c.drop + 32).toNat; aw)
+          (by show (AccountView.dataPtr c.drop + 32).toNat + 8 ≤ _; aw) (by omega)
+      have T7 : Touch s6 s' ((AccountView.dataPtr c.drop).toNat + 40)
+          ((AccountView.dataPtr c.drop).toNat + 48) :=
+        storeU64_touch h7 (by show _ ≤ (AccountView.dataPtr c.drop + 40).toNat; aw)
+          (by show (AccountView.dataPtr c.drop + 40).toNat + 8 ≤ _; aw) (by omega)
+      have r7 : s'.readU64 (AccountView.dataPtr receipt) = count + 1 :=
+        ((T7.readU64 hnw (by omega)).trans (T6.readU64 hnw (by omega))).trans r5
+      rw [r7, hadd]
+      refine ⟨rfl, ?_⟩
+      unfold Math.attempt
+      rw [ite_eq_left hlt]
+
 /-! ## An opening -/
 
 /-- An opening that goes through passed every check, and left the drop's account marked open, with the
-cap and price it was given, nothing minted and nothing collected. -/
+cap, the price and the limit per wallet it was given, nothing minted and nothing collected. -/
 theorem openDrop_ok (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (s s' : SvmState)
     (h : openDrop a0 progId ixPtr ixLen s = .ok () s') :
     ∃ o : OpenArgs, OpenChecked s a0 progId ixPtr ixLen o ∧
@@ -138,7 +245,8 @@ theorem openDrop_ok (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (s 
         s'.readU64 (AccountView.dataPtr o.drop + offCap) = o.cap ∧
         s'.readU64 (AccountView.dataPtr o.drop + offPrice) = o.price ∧
         s'.readU64 (AccountView.dataPtr o.drop + offMinted) = 0 ∧
-        s'.readU64 (AccountView.dataPtr o.drop + offCollected) = 0) := by
+        s'.readU64 (AccountView.dataPtr o.drop + offCollected) = 0 ∧
+        s'.readU32 (AccountView.dataPtr o.drop + offLimit) = o.limit.toUInt32) := by
   unfold openDrop at h
   obtain ⟨o, s1, h1, h⟩ := bind_ok h
   obtain ⟨rfl, ho⟩ := openChecks_ok _ _ _ _ _ _ _ h1
@@ -151,17 +259,45 @@ theorem openDrop_ok (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (s 
   obtain ⟨_, s1, _, h⟩ := bind_ok h  -- the bump
   obtain ⟨_, s1, _, h⟩ := bind_ok h  -- the name's length
   obtain ⟨_, s1, _, h⟩ := bind_ok h  -- the URI's
-  obtain ⟨_, s2, h2, h⟩ := bind_ok h
-  have e2 := storeU64_ok h2
+  obtain ⟨_, s2, hL, h⟩ := bind_ok h -- the limit per wallet
   obtain ⟨_, s3, h3, h⟩ := bind_ok h
-  have e3 := storeU64_ok h3
   obtain ⟨_, s4, h4, h⟩ := bind_ok h
-  have e4 := storeU64_ok h4
   obtain ⟨_, s5, h5, h⟩ := bind_ok h
+  obtain ⟨_, s6, h6, h⟩ := bind_ok h
+  refine ⟨o, ho, fun hd => ?_⟩
+  -- the limit is written before the five counts, none of which is where it is
+  have hlim : s'.readU32 (AccountView.dataPtr o.drop + offLimit) = o.limit.toUInt32 := by
+    have X3 : Touch s2 s3 (AccountView.dataPtr o.drop).toNat ((AccountView.dataPtr o.drop).toNat + 8) :=
+      storeU64_touch h3 (by show _ ≤ (AccountView.dataPtr o.drop + 0).toNat; aw)
+        (by show (AccountView.dataPtr o.drop + 0).toNat + 8 ≤ _; aw) (by omega)
+    have X4 : Touch s3 s4 ((AccountView.dataPtr o.drop).toNat + 16)
+        ((AccountView.dataPtr o.drop).toNat + 24) :=
+      storeU64_touch h4 (by show _ ≤ (AccountView.dataPtr o.drop + 16).toNat; aw)
+        (by show (AccountView.dataPtr o.drop + 16).toNat + 8 ≤ _; aw) (by omega)
+    have X5 : Touch s4 s5 ((AccountView.dataPtr o.drop).toNat + 24)
+        ((AccountView.dataPtr o.drop).toNat + 32) :=
+      storeU64_touch h5 (by show _ ≤ (AccountView.dataPtr o.drop + 24).toNat; aw)
+        (by show (AccountView.dataPtr o.drop + 24).toNat + 8 ≤ _; aw) (by omega)
+    have X6 : Touch s5 s6 ((AccountView.dataPtr o.drop).toNat + 32)
+        ((AccountView.dataPtr o.drop).toNat + 40) :=
+      storeU64_touch h6 (by show _ ≤ (AccountView.dataPtr o.drop + 32).toNat; aw)
+        (by show (AccountView.dataPtr o.drop + 32).toNat + 8 ≤ _; aw) (by omega)
+    have X7 : Touch s6 s' ((AccountView.dataPtr o.drop).toNat + 40)
+        ((AccountView.dataPtr o.drop).toNat + 48) :=
+      storeU64_touch h (by show _ ≤ (AccountView.dataPtr o.drop + 40).toNat; aw)
+        (by show (AccountView.dataPtr o.drop + 40).toNat + 8 ≤ _; aw) (by omega)
+    have e12 : (AccountView.dataPtr o.drop + offLimit).toNat = (AccountView.dataPtr o.drop).toNat + 12 := by
+      show (AccountView.dataPtr o.drop + 12).toNat = _; aw
+    exact (X7.readU32 (by omega) (by omega)).trans <| (X6.readU32 (by omega) (by omega)).trans <|
+      (X5.readU32 (by omega) (by omega)).trans <| (X4.readU32 (by omega) (by omega)).trans <|
+      (X3.readU32 (by omega) (by omega)).trans (storeU32_read hL (by omega))
+  have e3 := storeU64_ok h3
+  have e4 := storeU64_ok h4
   have e5 := storeU64_ok h5
-  have e6 := storeU64_ok h
-  subst e2; subst e3; subst e4; subst e5; subst e6
-  refine ⟨o, ho, fun hd => ⟨?_, ?_, ?_, ?_, ?_⟩⟩
+  have e6 := storeU64_ok h6
+  have e7 := storeU64_ok h
+  subst e3; subst e4; subst e5; subst e6; subst e7
+  refine ⟨?_, ?_, ?_, ?_, ?_, hlim⟩
   · rw [read_other_field _ _ _ _ _ hd (by decide) (by decide) (by decide),
         read_other_field _ _ _ _ _ hd (by decide) (by decide) (by decide),
         read_other_field _ _ _ _ _ hd (by decide) (by decide) (by decide),
@@ -194,7 +330,7 @@ theorem openDrop_opens (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) 
         (s'.readU64 (d + offPrice)).toNat * (s'.readU64 (d + offCap)).toNat < 18446744073709551616) := by
   obtain ⟨o, ho, hw⟩ := openDrop_ok a0 progId ixPtr ixLen s s' h
   refine ⟨o, ho, fun hd => ?_⟩
-  obtain ⟨_, hcap, hprice, hminted, hcollected⟩ := hw hd
+  obtain ⟨_, hcap, hprice, hminted, hcollected, _⟩ := hw hd
   simp only
   rw [hcap, hprice, hminted, hcollected]
   have heq : asDrop o.cap o.price 0 0 = Math.opened o.cap.toNat o.price.toNat := rfl

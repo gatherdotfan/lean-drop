@@ -17,6 +17,10 @@ of them: they take the definitions the program is compiled from and step through
 * `claimStep_succeeds`: on a drop that is sound, opened as above and not sold out, a claim's
   arithmetic always goes through. The count of SOL collected can never be what stops a sale.
 * `claimStep_sold_out`: on a drop that has minted its cap, it never does.
+* `receiptStep_ok`: on a drop that limits what one wallet may claim, a claim that passes the limit's
+  check is exactly `Math.attempt` on the wallet's count: the count was below the limit and the new one
+  is one more, with nothing wrapped. `receiptStep_at_limit`: a wallet that has reached the limit is
+  refused, with `errWalletLimit`. `receiptStep_succeeds`: one that has not is not.
 
 The step from one function to the whole instruction is by reading: `claim` in `LeanDrop.Program`
 reads the four counts from the drop's account, calls `claimStep`, and writes back the two results.
@@ -153,5 +157,47 @@ theorem claimStep_sold_out (minted cap price collected : UInt64) (s : SvmState)
     decide_eq_false (fun hlt => by have := UInt64.lt_iff_toNat_lt.mp hlt; omega)
   unfold claimStep
   simp [Bind.bind, SolanaM.bind, SolanaM.require, hltU, SolanaM.fail]
+
+/-! ## One wallet's count -/
+
+/-- The check of the limit per wallet, when it passes, is the model's `attempt`: the wallet's count was
+below the limit, and the count after is one more, as unbounded numbers, and within the limit. -/
+theorem receiptStep_ok (count limit : UInt64) (s s' : SvmState) (newCount : UInt64)
+    (h : receiptStep count limit s = .ok newCount s') :
+    Math.attempt limit.toNat count.toNat = some newCount.toNat ∧
+    newCount.toNat = count.toNat + 1 ∧ newCount.toNat ≤ limit.toNat ∧ s' = s := by
+  unfold receiptStep at h
+  obtain ⟨_, s1, h1, k1⟩ := bind_ok h
+  obtain ⟨hlt, rfl⟩ := require_ok h1
+  obtain ⟨hnew, rfl⟩ := pure_ok k1
+  simp only [decide_eq_true_eq] at hlt
+  have hltN : count.toNat < limit.toNat := UInt64.lt_iff_toNat_lt.mp hlt
+  have hlimN := limit.toNat_lt
+  have hnewN : newCount.toNat = count.toNat + 1 := by
+    rw [← hnew, UInt64.toNat_add]
+    have h1 : (1 : UInt64).toNat = 1 := rfl
+    rw [h1]
+    exact Nat.mod_eq_of_lt (by omega)
+  refine ⟨?_, hnewN, by omega, rfl⟩
+  unfold Math.attempt
+  simp only [hltN, ite_true, hnewN]
+
+/-- A wallet that has claimed as many as the drop allows one wallet is refused, and nothing changes. -/
+theorem receiptStep_at_limit (count limit : UInt64) (s : SvmState)
+    (h : limit.toNat ≤ count.toNat) :
+    receiptStep count limit s = .err errWalletLimit s := by
+  have hltU : decide (count < limit) = false :=
+    decide_eq_false (fun hlt => by have := UInt64.lt_iff_toNat_lt.mp hlt; omega)
+  unfold receiptStep
+  simp [Bind.bind, SolanaM.bind, SolanaM.require, hltU, SolanaM.fail]
+
+/-- A wallet that has claimed fewer is not refused by this check. -/
+theorem receiptStep_succeeds (count limit : UInt64) (s : SvmState)
+    (h : count.toNat < limit.toNat) :
+    ∃ newCount, receiptStep count limit s = .ok newCount s := by
+  have hltU : decide (count < limit) = true := decide_eq_true (UInt64.lt_iff_toNat_lt.mpr h)
+  refine ⟨count + 1, ?_⟩
+  unfold receiptStep
+  simp only [Bind.bind, SolanaM.bind, SolanaM.require, hltU, ite_true, SolanaM.pure, Pure.pure]
 
 end LeanDrop.Verify
