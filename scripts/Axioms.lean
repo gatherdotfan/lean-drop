@@ -2,6 +2,7 @@ import LeanDrop.Math
 import LeanDrop.Verify
 import LeanDrop.VerifyChecks
 import LeanDrop.VerifyWrites
+import LeanDrop.VerifyNames
 -- What each theorem rests on: Lean's own axioms at most, and no `sorryAx` anywhere.
 -- The model (LeanDrop.Math): any sequence of claims on a drop
 #print axioms LeanDrop.Math.claim_sound
@@ -28,3 +29,12 @@ import LeanDrop.VerifyWrites
 #print axioms LeanDrop.VerifyWrites.claim_is_the_model's
 #print axioms LeanDrop.VerifyWrites.openDrop_ok
 #print axioms LeanDrop.VerifyWrites.openDrop_opens
+-- The NFT's name and URI (LeanDrop.VerifyNames): the decimal numeral, and the bytes handed to Metaplex Core
+#print axioms LeanDrop.VerifyNames.decimal_injective
+#print axioms LeanDrop.VerifyNames.decimal_length
+#print axioms LeanDrop.VerifyNames.decimal_digits
+#print axioms LeanDrop.VerifyNames.decimal_eq_toString
+#print axioms LeanDrop.VerifyNames.writeDigits_spec
+#print axioms LeanDrop.VerifyNames.createData_spec
+#print axioms LeanDrop.VerifyNames.createData_run
+#print axioms LeanDrop.VerifyNames.createData_ok

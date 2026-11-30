@@ -57,9 +57,9 @@ wrapper) are passed as Core's own address, which is how Core reads an absent acc
 
 ## What is proven
 
-Four layers, all checked by Lean, with no `sorry` and no axiom of our own. `make proofs` prints what each
-theorem rests on: Lean's `propext`, `Quot.sound` and `Classical.choice` at most, except for the last layer.
-That one also rests on lean-svm's lemmas for reading back an 8-byte write, which lean-svm proved with
+Five layers, all checked by Lean, with no `sorry` and no axiom of our own. `make proofs` prints what each
+theorem rests on: Lean's `propext`, `Quot.sound` and `Classical.choice` at most, except for the layer on
+what the instructions write. That one also rests on lean-svm's lemmas for reading back an 8-byte write, which lean-svm proved with
 `bv_decide`: a SAT solver whose certificates Lean checks by running compiled code rather than in the kernel
 alone (17 bit-level facts, listed as `_native.bv_decide.ax_*`).
 
@@ -110,13 +110,32 @@ above, joined to the instructions themselves:
 These assume only that the first 48 bytes of the drop account's data do not run off the end of the
 64-bit address space.
 
+**The NFT's name and URI** ([`LeanDrop/VerifyNames.lean`](LeanDrop/VerifyNames.lean)). The bytes a claim
+hands Metaplex Core are built by `createData`, with the number written by `writeDigits`. Of those functions
+as lean-svm runs them:
+
+- `writeDigits_spec`: the digits written are exactly `decimal n`, the decimal numeral of the number with
+  no leading zeros, and nothing outside its 20-byte buffer changes.
+- `decimal_injective`, `decimal_eq_toString`: two different numbers never get the same numeral, so no
+  two NFTs of a drop get the same name; and the numeral is the one Lean's own `toString` gives.
+- `createData_spec`: the bytes built are exactly `createV1 name uri`, where the name is the drop's name
+  prefix followed by the numeral, the URI is its URI prefix, the numeral and `.json`, and `createV1` is
+  the layout of Core's `CreateV1`: `[0, 0]`, each string as a 32-bit length and its bytes, then `0` for
+  no plugins. They are at most 216 bytes, and building them leaves the drop's account as it was.
+- `createData_ok`: building them never fails.
+
+These assume that no address involved runs off the end of the 64-bit address space, that the prefixes'
+recorded lengths are within the 32 and 128 bytes an opening allows, and that the buffer being written, the
+drop's account and the stack's scratch space do not overlap.
+
 **Not proven, and tested instead:**
 
 - That the account checks are enough. Each is proven to do what it says; that no misuse gets past them is
   a claim about every possible misuse, which these theorems do not make. The tests try the ones we know.
 - That SOL and NFTs really move. The System program and Metaplex Core are trusted, and lean-svm's proof
   model has no description of Core.
-- The NFT's name and URI: the decimal digits and the bytes handed to Core.
+- That Metaplex Core reads those bytes as this repository does. `createV1` is our reading of Core's
+  source; the tests read every NFT back from Core's account and compare its name and URI.
 - That the rest of the drop's account (its cap, price and prefixes) is untouched while the System program
   and Core run during a claim. `claim` has no write to them, and Solana lets no other program write to an
   account this program owns, but that is the runtime's rule.
