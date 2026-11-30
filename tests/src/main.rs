@@ -23,6 +23,8 @@ const CORE: Address = address!("CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d");
 const SYSTEM: Address = address!("11111111111111111111111111111111");
 const TOKEN: Address = address!("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
 const DROP_SIZE: usize = 352;
+/// Where an opening's name prefix begins in its data, after what has a fixed place.
+const OPEN_HEADER: usize = 144;
 const SOL: u64 = 1_000_000_000;
 
 // ---------------------------------------------------------------- the chain
@@ -704,6 +706,195 @@ fn names(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
     let res = claim(&mut c, &d, &buyer);
     let a = res.as_ref().ok().and_then(|(asset, _)| read_asset(&c, asset));
     r.check("no prefixes: the NFT is \"1\", at \"1.json\"", a.map(|a| a.name == "1" && a.uri == "1.json") == Some(true), String::new());
+}
+
+/// `n` bytes that are text: characters of one to four bytes. With `wrong`, now and then a byte or a
+/// few that are no character, or a character cut short.
+fn nearly_text(rng: &mut Rng, n: usize, wrong: bool) -> Vec<u8> {
+    const NOT: [&[u8]; 14] = [
+        &[0x80], &[0xBF], &[0xC0, 0x80], &[0xC1, 0xBF], &[0xE0, 0x9F, 0xBF], &[0xED, 0xA0, 0x80], &[0xF0, 0x8F, 0xBF, 0xBF],
+        &[0xF4, 0x90, 0x80, 0x80], &[0xF5], &[0xFF], &[0xC2], &[0xE2, 0x82], &[0xF0, 0x9F, 0x98], &[0xE2, 0x41],
+    ];
+    let mut out = Vec::new();
+    while out.len() < n {
+        let left = n - out.len();
+        if wrong && rng.below(12) == 0 {
+            let bad = NOT[rng.below(NOT.len() as u64) as usize];
+            out.extend_from_slice(&bad[..bad.len().min(left)]);
+            continue;
+        }
+        let ch = match rng.below(4) {
+            0 => 0x20 + rng.below(0x5F) as u32,
+            1 => 0x80 + rng.below(0x780) as u32,
+            2 => {
+                let v = 0x800 + rng.below(0xF800) as u32;
+                if (0xD800..0xE000).contains(&v) { 0xFFFD } else { v }
+            }
+            _ => 0x10000 + rng.below(0x100000) as u32,
+        };
+        let mut buf = [0u8; 4];
+        let s = char::from_u32(ch).unwrap().encode_utf8(&mut buf).as_bytes();
+        if s.len() <= left {
+            out.extend_from_slice(s);
+        } else if wrong {
+            out.extend_from_slice(&s[..left]);
+        } else {
+            out.push(b'x');
+        }
+    }
+    out
+}
+
+/// An opening with these bytes as its name prefix and its URI prefix, whatever they are; `then` may
+/// change the instruction's data further.
+fn open_with_prefixes(c: &mut Chain, name: &[u8], uri: &[u8], then: impl FnOnce(&mut Vec<u8>)) -> Result<u64, String> {
+    let (d, key) = prepare(c, 1, 0, &"n".repeat(name.len()), &"u".repeat(uri.len()));
+    let rent = c.svm.minimum_balance_for_rent_exemption(DROP_SIZE);
+    let make = create_account_ix(&c.payer.pubkey(), &d.key, rent, DROP_SIZE as u64, &c.program);
+    let mut ix = open_ix(c, &d);
+    ix.data[OPEN_HEADER..OPEN_HEADER + name.len()].copy_from_slice(name);
+    ix.data[OPEN_HEADER + name.len()..OPEN_HEADER + name.len() + uri.len()].copy_from_slice(uri);
+    then(&mut ix.data);
+    c.send(&[make, ix], &[&key])
+}
+
+/// Core's CreateV1 for an asset on its own, in no collection, with these bytes as its name.
+fn core_create_alone_ix(asset: &Address, payer: &Address, name: &[u8]) -> Instruction {
+    let mut data = vec![0u8, 0u8];
+    borsh_str(&mut data, name);
+    borsh_str(&mut data, b"https://example.com/1.json");
+    data.push(0);
+    Instruction {
+        program_id: CORE,
+        accounts: vec![
+            AccountMeta::new(*asset, true),
+            AccountMeta::new_readonly(CORE, false),
+            AccountMeta::new_readonly(CORE, false),
+            AccountMeta::new(*payer, true),
+            AccountMeta::new_readonly(CORE, false),
+            AccountMeta::new_readonly(CORE, false),
+            AccountMeta::new_readonly(SYSTEM, false),
+            AccountMeta::new_readonly(CORE, false),
+        ],
+        data,
+    }
+}
+
+/// Prefixes that are text, and prefixes that are not: an opening takes exactly what Rust's
+/// `str::from_utf8` takes, which is what Core reads a name and a URI with.
+fn text(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
+    println!("--- prefixes are text");
+    let mut c = Chain::new(drop_so, core_so);
+    let buyer = c.funded(SOL);
+
+    let d = opened(&mut c, 2, 0, "Café №", "https://例え.jp/🦀/");
+    let res = claim(&mut c, &d, &buyer);
+    let a = res.as_ref().ok().and_then(|(asset, _)| read_asset(&c, asset));
+    r.check(
+        "prefixes in other letters than ASCII: the NFT is \"Café №1\", at \"https://例え.jp/🦀/1.json\"",
+        a.map(|a| a.name == "Café №1" && a.uri == "https://例え.jp/🦀/1.json") == Some(true),
+        res.map(|(_, cu)| format!("{cu} CU")).unwrap_or_else(|e| e),
+    );
+
+    // the first and the last character of each length, and those either side of the surrogates
+    let edges: String = ['\u{0}', '\u{7F}', '\u{80}', '\u{7FF}', '\u{800}', '\u{D7FF}', '\u{E000}', '\u{FFFF}', '\u{10000}', '\u{10FFFF}'].iter().collect();
+    let res = open_with_prefixes(&mut c, edges.as_bytes(), edges.as_bytes(), |_| ());
+    r.check("the first and last character of each length, as both prefixes", res.is_ok(), res.map(|cu| format!("{cu} CU")).unwrap_or_else(|e| e));
+    let name = "é".repeat(16);
+    let uri = "🦀".repeat(32);
+    let res = open_with_prefixes(&mut c, name.as_bytes(), uri.as_bytes(), |_| ());
+    r.check("the longest prefixes, all of characters of several bytes", res.is_ok(), res.map(|cu| format!("{cu} CU")).unwrap_or_else(|e| e));
+
+    // what is not text
+    let not: [(&str, &[u8]); 24] = [
+        ("a continuation byte alone", &[0x80]),
+        ("the last continuation byte alone", &[0xBF]),
+        ("two bytes for what fits in one", &[0xC0, 0x80]),
+        ("two bytes for what fits in one, the last", &[0xC1, 0xBF]),
+        ("three bytes for what fits in two", &[0xE0, 0x80, 0x80]),
+        ("three bytes for what fits in two, the last", &[0xE0, 0x9F, 0xBF]),
+        ("the first surrogate", &[0xED, 0xA0, 0x80]),
+        ("the last surrogate", &[0xED, 0xBF, 0xBF]),
+        ("four bytes for what fits in three", &[0xF0, 0x80, 0x80, 0x80]),
+        ("four bytes for what fits in three, the last", &[0xF0, 0x8F, 0xBF, 0xBF]),
+        ("one past the last character there is", &[0xF4, 0x90, 0x80, 0x80]),
+        ("a first byte past the last there is", &[0xF5, 0x80, 0x80, 0x80]),
+        ("the byte 0xFF", &[0xFF]),
+        ("a character of two bytes cut short", &[0xC2]),
+        ("a character of three bytes cut short", &[0xE2, 0x82]),
+        ("a character of four bytes cut short", &[0xF0, 0x9F, 0x98]),
+        ("a letter where the second byte should be", &[0xC2, 0x41]),
+        ("a letter where the third byte should be", &[0xE2, 0x82, 0x41]),
+        ("a letter where the fourth byte should be", &[0xF0, 0x9F, 0x98, 0x41]),
+        ("a letter in the middle of a character", &[0xE2, 0x41, 0xAC]),
+        ("text and then a byte that is none", b"ok\xFF"),
+        ("a byte that is no text and then text", b"\xFFok"),
+        ("a character cut short and then text", b"\xE2\x82ok"),
+        ("five bytes in the old way", &[0xF8, 0x88, 0x80, 0x80, 0x80]),
+    ];
+    let mut wrong = Vec::new();
+    for (what, bytes) in not {
+        assert!(std::str::from_utf8(bytes).is_err(), "{what} is text");
+        for as_name in [true, false] {
+            let res = if as_name { open_with_prefixes(&mut c, bytes, b"u/", |_| ()) } else { open_with_prefixes(&mut c, b"N #", bytes, |_| ()) };
+            if !matches!(&res, Err(e) if e.contains("Custom(6007)")) {
+                wrong.push(format!("{what} as the {}: {res:?}", if as_name { "name" } else { "URI" }));
+            }
+        }
+    }
+    r.check(&format!("{} kinds of bytes that are not text, as the name prefix and as the URI prefix: all refused with error 6007", not.len()), wrong.is_empty(), wrong.join("; "));
+
+    // a character cut short at the end of one prefix is not made whole by what comes after it
+    let res = open_with_prefixes(&mut c, &[b'N', 0xE2, 0x82], &[0xAC, b'/'], |_| ());
+    r.refused_with("a name prefix that ends in the middle of a character the URI prefix goes on with", res, "Custom(6007)");
+    let res = open_with_prefixes(&mut c, b"N #", &[b'u', 0xE2, 0x82], |data| data[OPEN_HEADER + 6] = 0xAC);
+    r.refused_with("a URI prefix that ends in the middle of one the collection's name goes on with", res, "Custom(6007)");
+
+    // what Core does with what is not text: the collection's name and URI go to it as they are
+    let res = open_with_prefixes(&mut c, b"N #", b"u/", |data| data[OPEN_HEADER + 5] = 0xFF);
+    let by_core = matches!(&res, Err(e) if !e.contains("Custom(6007)"));
+    r.check("a collection name that is not text is refused too, by Core", by_core, res.map(|_| "it went through".to_string()).unwrap_or_else(|e| e.chars().take(60).collect()));
+    let asset = Keypair::new();
+    let res = c.send(&[core_create_alone_ix(&asset.pubkey(), &c.payer.pubkey(), b"Alone")], &[&asset]);
+    r.check("Core makes an NFT with a name that is text", res.is_ok(), res.err().unwrap_or_default());
+    let asset = Keypair::new();
+    let res = c.send(&[core_create_alone_ix(&asset.pubkey(), &c.payer.pubkey(), b"Alone\xFF")], &[&asset]);
+    r.refused("and none with a name that is not: a drop with such a prefix could never mint", res);
+
+    // at random: an opening goes through exactly when Rust says both prefixes are text
+    let mut rng = Rng(0x7e47_0f_u64 * 0x9E37_79B9);
+    let (mut went, mut refused) = (0, 0);
+    let mut wrong = Vec::new();
+    for _ in 0..600 {
+        let (n, u) = (rng_len(&mut rng, 32), rng_len(&mut rng, 128));
+        let (wrong_name, wrong_uri) = (rng.below(3) == 0, rng.below(3) == 0);
+        let name = nearly_text(&mut rng, n, wrong_name);
+        let uri = nearly_text(&mut rng, u, wrong_uri);
+        let is_text = std::str::from_utf8(&name).is_ok() && std::str::from_utf8(&uri).is_ok();
+        let res = open_with_prefixes(&mut c, &name, &uri, |_| ());
+        let agrees = match &res {
+            Ok(_) => is_text,
+            Err(e) => !is_text && e.contains("Custom(6007)"),
+        };
+        if res.is_ok() { went += 1 } else { refused += 1 }
+        if !agrees && wrong.len() < 3 {
+            wrong.push(format!("{name:02x?} {uri:02x?}: {res:?}"));
+        }
+    }
+    r.check(
+        "600 openings with prefixes of random characters and random bytes: through when Rust reads both as text, refused with 6007 when not",
+        wrong.is_empty() && went >= 100 && refused >= 100,
+        if wrong.is_empty() { format!("{went} went through, {refused} refused") } else { wrong.join("; ") },
+    );
+}
+
+/// A length up to `most`, the two ends more often than the rest.
+fn rng_len(rng: &mut Rng, most: u64) -> usize {
+    match rng.below(6) {
+        0 => 0,
+        1 => most as usize,
+        _ => rng.below(most + 1) as usize,
+    }
 }
 
 fn refusals(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
@@ -1737,6 +1928,7 @@ fn main() {
     }
     simple_drop(&mut r, &drop_so, &core_so);
     names(&mut r, &drop_so, &core_so);
+    text(&mut r, &drop_so, &core_so);
     around_the_drop(&mut r, &drop_so, &core_so);
     window(&mut r, &drop_so, &core_so);
     hand_back(&mut r, &drop_so, &core_so);

@@ -54,8 +54,8 @@ To set a drop up, in one transaction:
 3. Send OpenDrop with the treasury's address, the creator's (or 32 zeros for none), the root of the
    allowlist (or 32 zeros for none), the collection's
    name and URI and, if wanted, royalties: a rate and up to five creators with their shares. The opening
-   has Metaplex Core create the collection, and the payer pays its rent. An opening costs about 7,600
-   compute units, or 16,000 with royalties.
+   has Metaplex Core create the collection, and the payer pays its rent. An opening costs about 8,400
+   compute units, or 16,300 with royalties.
 
 The treasury and the creator are given as addresses in the instruction's data, not as accounts, so
 either can be the wallet that pays for the opening, or the same wallet as the other.
@@ -64,6 +64,11 @@ A claim mints NFT number `minted + 1`. Its name is the drop's name prefix follow
 (`"Lean Ape #"` gives `Lean Ape #7`), and its URI is the URI prefix, the number and `.json`
 (`https://example.com/apes/7.json`). The buyer signs with a new keypair for the asset, and pays the price
 to the treasury plus the asset's rent and Core's fee (about 0.0027 SOL in the tests).
+
+Both prefixes must be text, which is to say well-formed UTF-8: `Café №` and `https://例え.jp/🦀/` are
+fine, and an opening with any other bytes is refused with error 6007. Core reads a name and a URI as
+text and refuses everything else, so a drop opened with such a prefix could never have minted. The
+program takes exactly what Rust's `str::from_utf8` takes, which is what Core reads them with.
 
 Anyone can send lamports to an address, and Core will not make an NFT at one that holds any. So a claim
 first has the System program send whatever is at the new NFT's address to the buyer, which the asset's
@@ -217,7 +222,7 @@ wrapper) are passed as Core's own address, which is how Core reads an absent acc
 
 ## What is proven
 
-Fourteen layers, all checked by Lean, with no `sorry` and no axiom of our own. Every theorem rests on
+Fifteen layers, all checked by Lean, with no `sorry` and no axiom of our own. Every theorem rests on
 Lean's `propext`, `Quot.sound` and `Classical.choice` at most: `make proofs` prints what each rests on
 and fails if any names another axiom ([`scripts/axioms.py`](scripts/axioms.py)), and CI runs it.
 
@@ -570,6 +575,32 @@ the collection. On Solana that would be Core's program account named twice, whic
 (tested); lean-svm's memory allows it. It changes nothing, and the theorem says which of the two cases
 held.
 
+<a name="prefixes-are-text"></a>
+**Prefixes are text** ([`LeanDrop/VerifyUtf8.lean`](LeanDrop/VerifyUtf8.lean),
+[`LeanDrop/VerifyText.lean`](LeanDrop/VerifyText.lean)). "Text" here is no definition of ours. It is
+Lean's own, `ByteArray.IsValidUTF8`, the one a Lean `String` is made of: the bytes are the UTF-8
+encoding of some list of Unicode characters (`text_iff_chars`).
+
+- `utf8Loop_iff`: the program's check goes through exactly when the bytes are text. It refuses
+  everything that is not (`utf8Loop_sound`) and nothing that is (`utf8Loop_complete`).
+- `utf8Width_eq_zero_iff`, `utf8Width_eq_succ_iff`: the table the check reads a character's length from
+  is right. It gives 0 exactly when no character's encoding begins those four bytes, and otherwise the
+  length of the one that does.
+- The opening's checks (`OpenChecked`) now include that both prefixes in the instruction's data are
+  text, and `openDrop_prefixes_are_text` says the prefixes an opening records in the drop are text.
+- `nftName_text`, `nftUri_text`: so the name and the URI of every NFT, which are a prefix, a number and
+  `.json`, are text.
+- `History.text`, `History.nfts_are_text`: and they stay so. No instruction changes the prefixes, so
+  at every point of a history that began with text prefixes, the next NFT's name and URI are text.
+
+The opening checks its prefixes before it calls the System program and Core, and copies them into the
+drop after. So `openDrop_prefixes_are_text` needs those calls to leave the instruction's data alone
+(`openDrop_keeps_its_data`). On Solana no called program can write it. In lean-svm's model a called
+program may write the accounts it is given, so the theorem assumes, beyond what the opening's other
+theorems do, that the data lies after the last account, which is where a validator puts it. And
+`History.text` takes the drop's first bytes to have text prefixes, which
+`openDrop_leaves_text_prefixes` gives on such a machine: that is not yet part of what a history is.
+
 **Not proven, and tested instead:**
 
 - That only the buyer can make their receipt, and that there is one for a wallet and a drop. That rests on
@@ -582,6 +613,9 @@ held.
   Core. That the real Core does the same is tested: `make diff` compares every account after every
   instruction that goes through, and the tests read each NFT and each collection back from the real Core.
   Where the real Core refuses a call, nothing is proven of it.
+- That Lean's text is Rust's. The check is proven against Lean's definition of well-formed UTF-8, and
+  Core reads names with Rust's `str::from_utf8`. Both follow the Unicode Standard's table; the tests
+  compare the program with Rust's on 24 kinds of bytes that are not text and on 600 random prefixes.
 - That lean-svm's model of the runtime is the validator's: what a called program may write, and what the
   System program's transfer does. The theorems about an instruction's calls are about that model; the
   tests check balances on the real System program.
@@ -591,7 +625,7 @@ held.
 ## Tests
 
 `make test` runs `build/lean_drop.so` in [LiteSVM](https://github.com/LiteSVM/litesvm) (Agave's runtime)
-beside the real Metaplex Core program, as it is on mainnet: 196 checks.
+beside the real Metaplex Core program, as it is on mainnet: 206 checks.
 
 The runtime is given the features active on mainnet: LiteSVM's own list of them, made on 2026-10-26, and
 the two activated since, which change how a program's memory is mapped and checked
@@ -610,6 +644,14 @@ version of Agave's crates knows: one newer than those is not seen until the crat
   collection count. The fourth claim is refused, and so is minting into the collection around the drop.
 - **Names and numbers**: a free drop of twelve, the longest name and URI there can be with a number of
   twenty digits, and a drop with no prefixes.
+- **Prefixes are text**: a drop named in accented letters, another script and an emoji mints NFTs so
+  named. The first and last character of each length go through. Refused with error 6007, as the name
+  prefix and as the URI prefix: 24 kinds of bytes that are not text (a continuation byte alone, the
+  overlong forms, the surrogates, anything past U+10FFFF, characters cut short), and a prefix that ends
+  in the middle of a character which the next field goes on with. Then 600 openings with prefixes of
+  random characters and random bytes: each goes through exactly when Rust's `str::from_utf8` takes
+  both. And what Core itself does with a name that is not text, for the collection and for an NFT: it
+  refuses.
 - **The collection**: the opening made it, Core's, at the program's address, with the name and URI
   given, the drop's authority as its update authority, empty and with no plugins. Refused: an opening that
   names the creator, or another drop's authority, as the update authority; one on a collection made
@@ -693,10 +735,12 @@ that the two models say what the real System program and the real Core do, on th
 makes.
 
 On 20,000 instructions, tried at ten different times around the drops' starts and stops, the two sides
-agreed on every one: 1,303 went through and left every account the same (413 openings, 648 claims, 242
-handings back) and 17,184 were refused with the same error, some 650 of them claims the allowlist turned
-away. One claim in eight is made on an address someone has sent lamports to. (The counts move a little
-from run to run: the keys are new each time.) The other 1,513 failed inside the System program or Core
+agreed on every one: 1,317 went through and left every account the same (374 openings, 706 claims, 237
+handings back) and 17,201 were refused with the same error, some 660 of them claims the allowlist turned
+away and some 100 openings whose prefixes were not text. One opening in three has prefixes of
+characters of several bytes, a third of those with bytes that are no character. One claim in eight is
+made on an address someone has sent lamports to. (The counts move a little
+from run to run: the keys are new each time.) The other 1,482 failed inside the System program or Core
 or at the runtime's checks on a call. There the Lean side must have got as far as the call, and may
 have gone on: the models refuse less than the real programs do (see
 [A model of Metaplex Core](#a-model-of-metaplex-core)). Breaking the Lean side on purpose was caught
@@ -835,6 +879,8 @@ listed above as not proven and which `make diff` tests.
   pays the wrong address, or one no claim can go through on (if it is one of the claim's other accounts).
 - Royalties are the only plugin a drop's collection can have.
 - One NFT per claim.
+- "Text" means well-formed UTF-8 and nothing more. A prefix can still hold control characters,
+  characters that do not show, or letters that look like others.
 - An allowlist cannot be changed after the opening, and it is only as good as the tree it is the root
   of: the program checks a proof against the root and knows nothing of the list. That only listed
   wallets have proofs rests on SHA-256, as it does for every Merkle tree. The list itself is nowhere
