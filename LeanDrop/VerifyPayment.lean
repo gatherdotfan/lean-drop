@@ -72,9 +72,10 @@ accounts the instruction was given: that the treasury a claim pays is the one th
 `ClaimChecked`'s `treasury_recorded`, and that an opening recorded the one its creator named is
 `LeanDrop.VerifyWrites.openDrop_records_treasury_and_creator`.
 
-No proof here uses `bv_decide`. `claim_collects_what_the_treasury_got` uses
-`LeanDrop.VerifyWrites.claim_is_the_model's`, which rests on lemmas of lean-svm's that do; nothing else
-here does.
+No proof here uses `bv_decide`, nor any lemma of lean-svm's that does.
+`claim_collects_what_the_treasury_got` uses `LeanDrop.VerifyWrites.claim_is_the_model's`, which reads
+back what a claim wrote by `LeanDrop.Bytes`'s two lemmas and not by lean-svm's, which were proved with
+it.
 -/
 
 namespace LeanDrop.VerifyPayment
@@ -683,8 +684,8 @@ So the two went up by the same amount: the count the program keeps, and the lamp
 program moved. The model's `LeanDrop.Math.collected_is_price_times_minted` is about the first, over
 any sequence of claims; this is that each of those claims moved that much to the treasury.
 
-Through `claim_is_the_model's` this rests on lean-svm's lemmas about reading back an 8-byte write,
-which lean-svm proved with `bv_decide`. Nothing else in this file does. -/
+Through `claim_is_the_model's` this uses the two lemmas about reading back an 8-byte write:
+`LeanDrop.Bytes`'s, proved without `bv_decide`, and not lean-svm's. -/
 theorem claim_collects_what_the_treasury_got (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
     (ixLen : UInt64) (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧

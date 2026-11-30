@@ -2056,8 +2056,8 @@ That is one claim. It is not put together over a drop's life as the drop's own c
 change a collection outside this program. The count of assets held goes down when an owner burns
 their NFT; and once the collection is handed back its new update authority can mint into it.
 
-Through `claim_is_the_model's` this rests on lean-svm's lemmas about reading back an 8-byte write,
-which lean-svm proved with `bv_decide`. -/
+Through `claim_is_the_model's` this uses the two lemmas about reading back an 8-byte write:
+`LeanDrop.Bytes`'s, proved without `bv_decide`, and not lean-svm's. -/
 theorem claim_counts_with_the_collection (r : UInt64) (a0 : AccountView) (n : UInt64)
     (progId ixPtr : Ptr) (ixLen : UInt64) (s s' : SvmState)
     (h : claim a0 n progId ixPtr ixLen s = .ok () s') :

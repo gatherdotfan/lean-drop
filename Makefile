@@ -1,6 +1,6 @@
 # make            the program: build/lean_drop.so (checks every proof first; needs Lean 4.36: lean-toolchain)
 # make test       run it in LiteSVM (Agave's runtime) beside the real Metaplex Core program
-# make proofs     what each theorem rests on
+# make proofs     what each theorem rests on, and that it is Lean's three axioms at most
 # make audit      that the program keeps to what lean-svm compiles faithfully
 # make fixtures   Metaplex Core as it is on mainnet, for the tests
 # make features   do the tests run under the runtime features mainnet has on now?
@@ -32,7 +32,10 @@ audit:
 
 proofs:
 	$(LAKE) build
-	$(LAKE) env lean scripts/Axioms.lean
+	mkdir -p build
+	$(LAKE) env lean scripts/Axioms.lean > build/axioms.txt || (cat build/axioms.txt; exit 1)
+	cat build/axioms.txt
+	python3 scripts/axioms.py build/axioms.txt
 
 # The program run as Lean (Model.lean), and the same instructions given to it and to build/lean_drop.so
 diff: build/lean_drop.so tests/fixtures/mpl_core.so

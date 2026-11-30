@@ -83,10 +83,12 @@ parser of the input returned; and `entrypoint_step` that it is then one of the t
 
 ## What these rest on
 
-The theorems about counts (`Claims.counts` and everything after it that speaks of `minted` or
-`collected` changing) go through `claim_is_the_model's`, and so rest on lean-svm's lemmas about reading
-back an 8-byte write, which lean-svm proved with `bv_decide`. The others (the terms, the lengths, what
-an opening leaves, that a drop is opened once, the entry point) use none of them.
+Lean's own three axioms at most. The theorems about counts (`Claims.counts` and everything after it
+that speaks of `minted` or `collected` changing) go through `claim_is_the_model's`, and so through the
+two lemmas about reading back an 8-byte write. Those are `LeanDrop.Bytes`'s, proved without
+`bv_decide`, and not lean-svm's, which were proved with it; so no theorem here rests on `bv_decide`.
+The others (the terms, the lengths, what an opening leaves, that a drop is opened once, the entry
+point) use neither.
 -/
 
 namespace LeanDrop.VerifyHistory
