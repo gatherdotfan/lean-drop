@@ -417,19 +417,21 @@ make test       # the LiteSVM checks (Rust)
 make proofs     # what each theorem rests on
 make audit      # that the program keeps to what lean-svm compiles faithfully
 make diff       # the compiled program beside the Lean definition, on 3,000 random instructions
-make onchain PROGRAM=<address>   # is that program this commit's build?
+make onchain PROGRAM=<address>   # is that program this commit's build, and can it be replaced?
 ```
 
 Needs Lean 4.36 through [elan](https://github.com/leanprover/elan) (lean-svm is fetched by Lake), and for
 the tests Rust and Python 3 (`make fixtures` downloads Metaplex Core from a mainnet RPC node). Deploying,
 and `make onchain`, need the Solana CLI 4.x, the first to know sBPF v3.
 
-## Is a deployed program this source?
+## Is a deployed program this source, and can it be replaced?
 
-The proofs are about this source. To check that a program on chain was built from it:
+The proofs are about this source. To check that a program on chain was built from it, and whether anyone
+can put another program in its place:
 
 ```sh
-make onchain PROGRAM=<address> URL=devnet    # or mainnet-beta, or an RPC URL
+make onchain PROGRAM=<address> URL=devnet            # or mainnet-beta, or an RPC URL
+make onchain PROGRAM=<address> URL=devnet FINAL=1    # and fail unless it can never be replaced
 ```
 
 It builds `build/lean_drop.so` from the commit checked out (which checks every proof), dumps what runs at
@@ -441,6 +443,12 @@ That only means something if a commit gives the same bytes on every machine. CI
 ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) builds on Linux and on macOS on every push and
 fails unless the two builds are identical. It also runs every proof, refuses a `sorry`, and on Linux runs
 `make test` and `make diff`.
+
+**Who can replace it.** A program deployed in the usual way has an upgrade authority, and whoever holds
+that key can put another program at the same address at any time. Until that authority is removed, a
+match says what runs there now, and nothing about tomorrow. `make onchain` prints the authority, or that
+there is none ([`scripts/authority.py`](scripts/authority.py) reads it over RPC), and with `FINAL=1` fails
+unless there is none. `solana program set-upgrade-authority <address> --final` removes it, for good.
 
 What this does not show is that the bytes do what the source says: that is the compiler's part, which is
 listed above as not proven and which `make diff` tests.
@@ -468,7 +476,8 @@ listed above as not proven and which `make diff` tests.
 - The buyer cannot also be the treasury, and the treasury must be an account that already exists if the
   price is below an account's minimum rent.
 - All of this is what Metaplex Core does today. Core is an upgradeable program, and what it lets a
-  collection's update authority, plugins or address do could change.
+  collection's update authority, plugins or address do could change. (`scripts/authority.py` on Core's
+  address shows its upgrade authority.)
 
 ## Credits
 

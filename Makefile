@@ -4,7 +4,8 @@
 # make audit      that the program keeps to what lean-svm compiles faithfully
 # make fixtures   Metaplex Core as it is on mainnet, for the tests
 # make diff       the compiled program beside the Lean definition, on random instructions (N=3000)
-# make onchain PROGRAM=<address> [URL=…]   is that program this commit's build, the one the proofs are about?
+# make onchain PROGRAM=<address> [URL=…] [FINAL=1]   is that program this commit's build, the one the proofs
+#                 are about, and can it be replaced? (FINAL=1: fail unless it cannot)
 LAKE ?= $(shell command -v lake || echo $(HOME)/.elan/bin/lake)
 
 build/lean_drop.so: LeanDrop.lean LeanDrop/*.lean lakefile.toml lean-toolchain
@@ -35,6 +36,6 @@ diff: build/lean_drop.so tests/fixtures/mpl_core.so
 	cargo run --release --manifest-path tests/Cargo.toml -- diff $(or $(N),3000)
 
 onchain: build/lean_drop.so
-	scripts/onchain.sh $(PROGRAM) $(or $(URL),mainnet-beta)
+	scripts/onchain.sh $(PROGRAM) $(or $(URL),mainnet-beta) $(if $(FINAL),final,)
 
 .PHONY: test proofs audit fixtures diff onchain
