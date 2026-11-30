@@ -23,6 +23,7 @@ Drop account (272 bytes, owned by the program; created by whoever opens the drop
     [8]        bump of the authority  ["auth", drop, bump]
     [9]        length of the name prefix (at most 32)
     [10]       length of the URI prefix (at most 128)
+    [12..16]   how many NFTs one wallet may claim (0: as many as it likes)
     [16..24]   cap: how many NFTs the drop will ever mint
     [24..32]   price of one, in lamports
     [32..40]   minted so far
@@ -30,11 +31,12 @@ Drop account (272 bytes, owned by the program; created by whoever opens the drop
     [48..80]   treasury               [80..112]  collection
     [112..144] name prefix            [144..272] URI prefix
 
-    0 OpenDrop   [0, bump, nameLen u8, uriLen u8, cap u64, price u64, name…, uri…]
+    0 OpenDrop   [0, bump, nameLen u8, uriLen u8, cap u64, price u64, perWallet u32, name…, uri…]
                  drop (W,S), treasury, collection
     1 Claim      [1]
                  buyer (W,S), drop (W), authority, treasury (W), collection (W), asset (W,S),
-                 system program, Metaplex Core program
+                 system program, Metaplex Core program,
+                 and, on a drop with a limit per wallet, the buyer's receipt (W)
 
 The NFT a claim creates is number `minted + 1`: its name is the name prefix followed by that number,
 its URI the URI prefix, the number and ".json". The asset is a new keypair the buyer signs with; the
@@ -53,6 +55,16 @@ can. So a drop opens only on a Metaplex Core collection
 Only this program can sign for that authority, and it signs for nothing but a claim's mint. Only the
 update authority or an UpdateDelegate can add a plugin, and there is none. So while a collection is as
 a drop found it, only claims mint into it.
+
+## A limit per wallet
+
+A drop can say how many NFTs one wallet may claim. The count is kept in a receipt: an account of this
+program's, 8 bytes, at the address the system program derives from the buyer, a seed and this program
+(`create_with_seed`), the seed being the first 16 bytes of the drop's address in hexadecimal. There is
+one such address for a buyer and a drop, the buyer alone can create an account there (with the system
+program's CreateAccountWithSeed, before their first claim), and only this program can write to it. A
+claim checks that the receipt it is given is at that address by hashing, as the system program does;
+refuses if the count has reached the limit; and adds one to it.
 -/
 
 open LeanSVM
@@ -69,6 +81,7 @@ abbrev offMagic      : UInt64 := 0
 abbrev offBump       : UInt64 := 8
 abbrev offNameLen    : UInt64 := 9
 abbrev offUriLen     : UInt64 := 10
+abbrev offLimit      : UInt64 := 12
 abbrev offCap        : UInt64 := 16
 abbrev offPrice      : UInt64 := 24
 abbrev offMinted     : UInt64 := 32
@@ -78,6 +91,8 @@ abbrev offCollection : UInt64 := 80
 abbrev offName       : UInt64 := 112
 abbrev offUri        : UInt64 := 144
 abbrev dropSize      : UInt64 := 272
+/-- A receipt: how many NFTs of a drop a wallet has claimed. -/
+abbrev receiptSize   : UInt64 := 8
 
 abbrev maxName : UInt64 := 32
 abbrev maxUri  : UInt64 := 128
@@ -85,6 +100,8 @@ abbrev maxUri  : UInt64 := 128
 /-- A claim on a drop that has minted its cap: custom error 6001, a number neither the system program
 nor Metaplex Core uses, whose own errors a failed claim can also end with. -/
 abbrev errSoldOut : UInt64 := 6001
+/-- A claim by a wallet that has claimed as many as the drop allows one wallet: custom error 6002. -/
+abbrev errWalletLimit : UInt64 := 6002
 
 /-- Metaplex Core (`CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d`) as 4 little-endian words. -/
 abbrev CORE_W0 : UInt64 := 0x42a597bd10ab54af
@@ -191,6 +208,12 @@ def claimStep (minted cap price collected : UInt64) : SolanaM (UInt64 × UInt64)
   let newCollected ← checkedAdd64 collected price
   return (minted + 1, newCollected)
 
+/-- A claim by a wallet that has claimed `count` of a drop allowing `limit` to a wallet: the count
+after. Refused when the wallet has reached the limit. -/
+def receiptStep (count limit : UInt64) : SolanaM UInt64 := do
+  SolanaM.require (count < limit) errWalletLimit
+  return count + 1
+
 /-! ## Names -/
 
 /-- Writes the decimal digits of `n` into `buf`, the last of them at `buf + pos - 1` and the others
@@ -215,6 +238,63 @@ decreasing_by
   rw [UInt64.toNat_sub_of_le, h1]
   · omega
   · exact UInt64.le_iff_toNat_le.mpr (by rw [h1]; omega)
+
+/-! ## Receipts -/
+
+/-- A number below 16 as its hexadecimal digit, in lower case. -/
+@[inline] def hexDigit (x : UInt64) : UInt8 := (if x < 10 then x + 48 else x + 87).toUInt8
+
+/-- Writes the `n` bytes at `src` in hexadecimal at `dst`, two digits each. -/
+def writeHex (dst src : Ptr) (n : UInt64) : SolanaM Unit := do
+  if h : n = 0 then
+    return ()
+  else
+    let b := (← loadU8 src 0).toUInt64
+    storeU8 dst 0 (hexDigit (b >>> 4))
+    storeU8 dst 1 (hexDigit (b &&& 15))
+    writeHex (dst + 2) (src + 1) (n - 1)
+termination_by n.toNat
+decreasing_by
+  have h1 : (1 : UInt64).toNat = 1 := rfl
+  have hpos : 0 < n.toNat := by
+    have hne : n.toNat ≠ 0 := fun hz => h (UInt64.toNat_inj.mp (by rw [hz]; rfl))
+    omega
+  change (n - 1).toNat < n.toNat
+  rw [UInt64.toNat_sub_of_le, h1]
+  · omega
+  · exact UInt64.le_iff_toNat_le.mpr (by rw [h1]; omega)
+
+/-- Is the address at `key` the one the system program derives from the base at `base`, the seed that
+is the first 16 bytes of the address at `drop` in hexadecimal, and the owner at `owner`? That address
+is the SHA-256 of the three, one after the other. -/
+@[noinline] def isReceiptKey (key base drop owner : Ptr) : SolanaM Bool := do
+  -- 32 bytes of seed, 32 of hash, and the three slices (address, length) to hash
+  let buf ← stackAlloc 112
+  let seed := buf
+  let hash := buf + 32
+  let slices := buf + 64
+  writeHex seed drop 16
+  storeU64 slices 0  base
+  storeU64 slices 8  32
+  storeU64 slices 16 seed
+  storeU64 slices 24 32
+  storeU64 slices 32 owner
+  storeU64 slices 40 32
+  let rc ← sha256 slices 3 hash
+  SolanaM.require (rc == 0) rc
+  pubkeyEq hash key
+
+/-- The buyer's receipt for the drop, checked, and what it counts: a full account, writable, this
+program's, of a receipt's size, at the address derived from the buyer and the drop. -/
+@[noinline] def receiptCount (receipt buyer drop : AccountView) (progId : Ptr) : SolanaM UInt64 := do
+  SolanaM.require (← AccountView.isWritable receipt) Err.invalidAccountData
+  SolanaM.require (← pubkeyEq (AccountView.ownerPtr receipt) progId) Err.illegalOwner
+  SolanaM.require ((← AccountView.dataLen receipt) == receiptSize) Err.invalidAccountData
+  let count ← loadU64 (AccountView.dataPtr receipt) 0
+  SolanaM.require
+    (← isReceiptKey (AccountView.keyPtr receipt) (AccountView.keyPtr buyer) (AccountView.keyPtr drop) progId)
+    Err.invalidSeeds
+  return count
 
 /-! ## Metaplex Core -/
 
@@ -286,10 +366,11 @@ structure OpenArgs where
   uriLen : UInt64
   cap : UInt64
   price : UInt64
+  limit : UInt64
 
 /-- The checks of an opening. They only read. -/
 @[noinline] def openChecks (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) : SolanaM OpenArgs := do
-  SolanaM.require (ixLen >= 20) Err.invalidInstructionData
+  SolanaM.require (ixLen >= 24) Err.invalidInstructionData
   let drop := a0
   AccountView.requireNonDup drop
   let treasury ← nextDistinct drop
@@ -303,8 +384,9 @@ structure OpenArgs where
   let uriLen := (← loadU8 ixPtr 3).toUInt64
   let cap ← loadU64 ixPtr 4
   let price ← loadU64 ixPtr 12
+  let limit := (← loadU32 ixPtr 20).toUInt64
   SolanaM.require (nameLen <= maxName && uriLen <= maxUri) Err.invalidArgument
-  SolanaM.require (ixLen == 20 + nameLen + uriLen) Err.invalidInstructionData
+  SolanaM.require (ixLen == 24 + nameLen + uriLen) Err.invalidInstructionData
   openStep cap price
   -- the collection is one of Metaplex Core's
   SolanaM.require (← isCoreKey (AccountView.ownerPtr collection)) Err.illegalOwner
@@ -312,7 +394,7 @@ structure OpenArgs where
   SolanaM.require ((← AccountView.readDataU8 collection 0) == coreKeyCollection) Err.invalidAccountData
   -- and has no plugins, so that no one but its update authority can mint into it
   checkPlain collection
-  return ⟨drop, treasury, collection, nameLen, uriLen, cap, price⟩
+  return ⟨drop, treasury, collection, nameLen, uriLen, cap, price, limit⟩
 
 @[noinline] def openDrop (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) : SolanaM Unit := do
   let o ← openChecks a0 progId ixPtr ixLen
@@ -324,11 +406,12 @@ structure OpenArgs where
     Err.invalidSeeds
   pubkeyCopy (d + offTreasury) (AccountView.keyPtr o.treasury)
   pubkeyCopy (d + offCollection) (AccountView.keyPtr o.collection)
-  memcpy (d + offName) (ixPtr + 20) o.nameLen
-  memcpy (d + offUri) (ixPtr + 20 + o.nameLen) o.uriLen
+  memcpy (d + offName) (ixPtr + 24) o.nameLen
+  memcpy (d + offUri) (ixPtr + 24 + o.nameLen) o.uriLen
   storeU8 d offBump bump
   storeU8 d offNameLen o.nameLen.toUInt8
   storeU8 d offUriLen o.uriLen.toUInt8
+  storeU32 d offLimit o.limit.toUInt32
   -- the counts last: a drop opens with its cap and price, nothing minted and nothing collected
   storeU64 d offMagic magic
   storeU64 d offCap o.cap
@@ -413,7 +496,24 @@ prefix and the number in decimal; the URI its URI prefix, the number and ".json"
   storeU64 accs 40 c.sysProg
   coreCreateSigned accs data dataLen (AccountView.keyPtr c.drop) bump
 
-@[noinline] def claim (a0 : AccountView) (progId : Ptr) : SolanaM Unit := do
+/-- The drop's rule on how many one wallet may claim, applied to a claim given `n` accounts: where to
+write the wallet's new count, and that count. On a drop with no such rule the claim has its eight
+accounts and there is nothing to write, which is `0` for the place. On a drop with one, the ninth
+account is the buyer's receipt (`receiptCount`), and the count must be below the limit
+(`receiptStep`). -/
+@[inline] def walletRule (c : ClaimAccounts) (n : UInt64) (progId : Ptr) (limit : UInt64) :
+    SolanaM (Ptr × UInt64) := do
+  if limit == 0 then
+    SolanaM.require (n == 8) Err.notEnoughAccountKeys
+    return (0, 0)
+  else
+    SolanaM.require (n == 9) Err.notEnoughAccountKeys
+    let receipt ← nextDistinct c.coreProg
+    let count ← receiptCount receipt c.buyer c.drop progId
+    let newCount ← receiptStep count limit
+    return (AccountView.dataPtr receipt, newCount)
+
+@[noinline] def claim (a0 : AccountView) (n : UInt64) (progId : Ptr) : SolanaM Unit := do
   let c ← claimAccounts a0 progId
   let d := AccountView.dataPtr c.drop
   let minted ← loadU64 d offMinted
@@ -422,7 +522,12 @@ prefix and the number in decimal; the URI its URI prefix, the number and ".json"
   let collected ← loadU64 d offCollected
   -- which NFT this is, and the counts after (claimStep)
   let (number, newCollected) ← claimStep minted cap price collected
+  -- the wallet's own count, if the drop limits it (walletRule)
+  let limit := (← loadU32 d offLimit).toUInt64
+  let (receiptData, newCount) ← walletRule c n progId limit
   payAndMint c number price
+  if receiptData != 0 then
+    storeU64 receiptData 0 newCount
   storeU64 d offMinted number
   storeU64 d offCollected newCollected
 
@@ -434,8 +539,9 @@ def entrypoint (input : Ptr) : SolanaM Unit := do
     SolanaM.require (n == 3) Err.notEnoughAccountKeys
     openDrop a0 progId ix.ptr ix.len
   else if op == 1 then
-    SolanaM.require (n == 8) Err.notEnoughAccountKeys
-    claim a0 progId
+    -- eight accounts, or nine with a receipt: which of the two is the drop's to say (walletRule)
+    SolanaM.require (n == 8 || n == 9) Err.notEnoughAccountKeys
+    claim a0 n progId
   else
     SolanaM.fail Err.invalidInstructionData
 

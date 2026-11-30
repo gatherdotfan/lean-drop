@@ -82,13 +82,13 @@ theorem loadU8_ok {p o : UInt64} {v : UInt8} {s s' : SvmState} (h : loadU8 p o s
     v = s.readU8 (p + o) ∧ s = s' := by
   unfold loadU8 rawLoadU8 at h; cases h; exact ⟨rfl, rfl⟩
 
-theorem loadU32_ok {p o : UInt64} {v : UInt32} {s s' : SvmState} (h : loadU32 p o s = .ok v s') :
-    v = s.readU32 (p + o) ∧ s = s' := by
-  unfold loadU32 rawLoadU32 at h; cases h; exact ⟨rfl, rfl⟩
-
 theorem loadU64_ok {p o v : UInt64} {s s' : SvmState} (h : loadU64 p o s = .ok v s') :
     v = s.readU64 (p + o) ∧ s = s' := by
   unfold loadU64 rawLoadU64 at h; cases h; exact ⟨rfl, rfl⟩
+
+theorem loadU32_ok {p o : UInt64} {v : UInt32} {s s' : SvmState} (h : loadU32 p o s = .ok v s') :
+    v = s.readU32 (p + o) ∧ s = s' := by
+  unfold loadU32 rawLoadU32 at h; cases h; exact ⟨rfl, rfl⟩
 
 theorem isSigner_ok {acc : AccountView} {b : Bool} {s s' : SvmState}
     (h : AccountView.isSigner acc s = .ok b s') :
@@ -301,10 +301,12 @@ structure OpenChecked (s : SvmState) (a0 : AccountView) (progId ixPtr : Ptr) (ix
   uriLen : o.uriLen = (s.readU8 (ixPtr + 3)).toUInt64
   cap : o.cap = s.readU64 (ixPtr + 4)
   price : o.price = s.readU64 (ixPtr + 12)
+  /-- how many one wallet may claim, 0 for as many as it likes: a 32-bit number -/
+  limit : o.limit = (s.readU32 (ixPtr + 20)).toUInt64
   /-- the prefixes fit, and the data is exactly as long as they say -/
   name_fits : o.nameLen.toNat ≤ 32
   uri_fits : o.uriLen.toNat ≤ 128
-  length : ixLen = 20 + o.nameLen + o.uriLen
+  length : ixLen = 24 + o.nameLen + o.uriLen
   /-- at least one NFT, and a whole sale that fits in 64 bits (`openStep`) -/
   some : 0 < o.cap.toNat
   sale_fits : o.price.toNat * o.cap.toNat < 18446744073709551616
@@ -354,6 +356,8 @@ theorem openChecks_ok (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (
   obtain ⟨rfl, rfl⟩ := loadU64_ok h1
   obtain ⟨price, s1, h1, h⟩ := bind_ok h
   obtain ⟨rfl, rfl⟩ := loadU64_ok h1
+  obtain ⟨limit, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU32_ok h1
   obtain ⟨_, s1, h1, h⟩ := bind_ok h
   obtain ⟨hfits, rfl⟩ := require_ok' h1
   obtain ⟨_, s1, h1, h⟩ := bind_ok h
@@ -385,6 +389,6 @@ theorem openChecks_ok (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (
   rw [hmaxUri] at hu
   exact ⟨rfl, ⟨⟨rfl, hdrop⟩, htreasury, hcollection, by simpa [Signed] using hsig,
     by simpa [Writable] using hw, hown ho, by simpa using hlen, by simpa using hm,
-    rfl, rfl, rfl, rfl, hn, hu, by simpa using hixlen, hsome, hsale, hck hcb, by simpa using hkey, hplain⟩⟩
+    rfl, rfl, rfl, rfl, rfl, hn, hu, by simpa using hixlen, hsome, hsale, hck hcb, by simpa using hkey, hplain⟩⟩
 
 end LeanDrop.VerifyChecks

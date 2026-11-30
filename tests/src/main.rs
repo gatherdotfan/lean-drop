@@ -244,6 +244,8 @@ struct Drop {
     collection: Address,
     cap: u64,
     price: u64,
+    /// how many one wallet may claim (0: as many as it likes)
+    limit: u32,
     name: String,
     uri: String,
 }
@@ -257,10 +259,11 @@ fn create_account_ix(payer: &Address, new: &Address, lamports: u64, space: u64, 
     Instruction { program_id: SYSTEM, accounts: vec![AccountMeta::new(*payer, true), AccountMeta::new(*new, true)], data }
 }
 
-fn open_data(bump: u8, cap: u64, price: u64, name: &[u8], uri: &[u8]) -> Vec<u8> {
+fn open_data(bump: u8, cap: u64, price: u64, limit: u32, name: &[u8], uri: &[u8]) -> Vec<u8> {
     let mut data = vec![0u8, bump, name.len() as u8, uri.len() as u8];
     data.extend_from_slice(&cap.to_le_bytes());
     data.extend_from_slice(&price.to_le_bytes());
+    data.extend_from_slice(&limit.to_le_bytes());
     data.extend_from_slice(name);
     data.extend_from_slice(uri);
     data
@@ -274,7 +277,7 @@ fn open_ix(c: &Chain, d: &Drop) -> Instruction {
             AccountMeta::new_readonly(d.treasury, false),
             AccountMeta::new_readonly(d.collection, false),
         ],
-        data: open_data(d.bump, d.cap, d.price, d.name.as_bytes(), d.uri.as_bytes()),
+        data: open_data(d.bump, d.cap, d.price, d.limit, d.name.as_bytes(), d.uri.as_bytes()),
     }
 }
 
@@ -304,7 +307,7 @@ fn prepare(c: &mut Chain, cap: u64, price: u64, name: &str, uri: &str) -> (Drop,
     let collection = Keypair::new();
     let payer = c.payer.pubkey();
     c.send(&[create_collection_ix(&collection.pubkey(), &auth, &payer, "Lean Apes")], &[&collection]).expect("the collection");
-    (Drop { key: key.pubkey(), auth, bump, treasury, collection: collection.pubkey(), cap, price, name: name.into(), uri: uri.into() }, key)
+    (Drop { key: key.pubkey(), auth, bump, treasury, collection: collection.pubkey(), cap, price, limit: 0, name: name.into(), uri: uri.into() }, key)
 }
 
 /// Opens it the way a client would: the drop's account made and the drop opened in one transaction.
@@ -315,16 +318,98 @@ fn open(c: &mut Chain, d: &Drop, key: &Keypair) -> Result<u64, String> {
     c.send(&[make, ix], &[key])
 }
 
+fn opened_with_limit(c: &mut Chain, cap: u64, price: u64, limit: u32, name: &str, uri: &str) -> Drop {
+    let (mut d, key) = prepare(c, cap, price, name, uri);
+    d.limit = limit;
+    open(c, &d, &key).expect("the drop does not open");
+    d
+}
+
 fn opened(c: &mut Chain, cap: u64, price: u64, name: &str, uri: &str) -> Drop {
     let (d, key) = prepare(c, cap, price, name, uri);
     open(c, &d, &key).expect("the drop does not open");
     d
 }
 
+// ---------------------------------------------------------------- receipts: a wallet's count on a drop with a limit
+
+/// The seed of a drop's receipts: the first 16 bytes of its address, in hexadecimal.
+fn receipt_seed(d: &Drop) -> String {
+    d.key.as_ref()[..16].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Where a buyer's receipt for a drop is: the address the system program derives from the buyer, that
+/// seed and the program.
+fn receipt_address(c: &Chain, d: &Drop, buyer: &Address) -> Address {
+    Address::create_with_seed(buyer, &receipt_seed(d), &c.program).unwrap()
+}
+
+fn with_seed(op: u32, base: &Address, seed: &str) -> Vec<u8> {
+    let mut data = op.to_le_bytes().to_vec();
+    data.extend_from_slice(base.as_ref());
+    data.extend_from_slice(&(seed.len() as u64).to_le_bytes());
+    data.extend_from_slice(seed.as_bytes());
+    data
+}
+
+/// The system program's CreateAccountWithSeed: the buyer makes their receipt, of `space` bytes.
+fn create_receipt_ix(c: &Chain, d: &Drop, buyer: &Address, space: u64) -> Instruction {
+    let mut data = with_seed(3, buyer, &receipt_seed(d));
+    data.extend_from_slice(&c.svm.minimum_balance_for_rent_exemption(space as usize).to_le_bytes());
+    data.extend_from_slice(&space.to_le_bytes());
+    data.extend_from_slice(c.program.as_ref());
+    Instruction {
+        program_id: SYSTEM,
+        accounts: vec![AccountMeta::new(*buyer, true), AccountMeta::new(receipt_address(c, d, buyer), false)],
+        data,
+    }
+}
+
+/// The same in three steps, which also work on an address someone has already sent lamports to: a
+/// transfer of the rent, AllocateWithSeed and AssignWithSeed.
+fn create_receipt_slowly_ixs(c: &Chain, d: &Drop, buyer: &Address) -> Vec<Instruction> {
+    let receipt = receipt_address(c, d, buyer);
+    let seed = receipt_seed(d);
+    let mut transfer = 2u32.to_le_bytes().to_vec();
+    transfer.extend_from_slice(&c.svm.minimum_balance_for_rent_exemption(8).to_le_bytes());
+    let mut allocate = with_seed(9, buyer, &seed);
+    allocate.extend_from_slice(&8u64.to_le_bytes());
+    allocate.extend_from_slice(c.program.as_ref());
+    let mut assign = with_seed(10, buyer, &seed);
+    assign.extend_from_slice(c.program.as_ref());
+    let metas = vec![AccountMeta::new(receipt, false), AccountMeta::new_readonly(*buyer, true)];
+    vec![
+        Instruction { program_id: SYSTEM, accounts: vec![AccountMeta::new(*buyer, true), AccountMeta::new(receipt, false)], data: transfer },
+        Instruction { program_id: SYSTEM, accounts: metas.clone(), data: allocate },
+        Instruction { program_id: SYSTEM, accounts: metas, data: assign },
+    ]
+}
+
+/// A claim's instruction as the drop needs it: with the buyer's receipt if the drop has a limit.
+fn claim_ix_for(c: &Chain, d: &Drop, buyer: &Address, asset: &Address) -> Instruction {
+    let mut ix = claim_ix(c, d, buyer, asset);
+    if d.limit > 0 {
+        ix.accounts.push(AccountMeta::new(receipt_address(c, d, buyer), false));
+    }
+    ix
+}
+
+/// What a buyer's receipt counts (0 if there is none).
+fn receipt_count(c: &Chain, d: &Drop, buyer: &Address) -> u64 {
+    let data = c.data(&receipt_address(c, d, buyer));
+    if data.len() == 8 { u64::from_le_bytes(data[..].try_into().unwrap()) } else { 0 }
+}
+
+/// A claim as a wallet would send it: on a drop with a limit, the receipt is made first if it is not
+/// there, in the same transaction.
 fn claim(c: &mut Chain, d: &Drop, buyer: &Keypair) -> Result<(Address, u64), String> {
     let asset = Keypair::new();
-    let ix = claim_ix(c, d, &buyer.pubkey(), &asset.pubkey());
-    c.send(&[ix], &[buyer, &asset]).map(|cu| (asset.pubkey(), cu))
+    let mut ixs = vec![];
+    if d.limit > 0 && c.svm.get_account(&receipt_address(c, d, &buyer.pubkey())).is_none() {
+        ixs.push(create_receipt_ix(c, d, &buyer.pubkey(), 8));
+    }
+    ixs.push(claim_ix_for(c, d, &buyer.pubkey(), &asset.pubkey()));
+    c.send(&ixs, &[buyer, &asset]).map(|cu| (asset.pubkey(), cu))
 }
 
 /// What the drop counts: minted, collected.
@@ -705,7 +790,7 @@ fn around_the_drop(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
         let authority = if drop_is_authority { auth } else { who };
         let ix = create_collection_with_ix(&collection.pubkey(), &authority, &who, "Open Door", &plugins(&who, &auth));
         c.send(&[ix], &[&creator, &collection]).expect("Core does not make the collection");
-        let d = Drop { key: key.pubkey(), auth, bump, treasury: who, collection: collection.pubkey(), cap: 2, price: 0, name: "Door #".into(), uri: "u/".into() };
+        let d = Drop { key: key.pubkey(), auth, bump, treasury: who, collection: collection.pubkey(), cap: 2, price: 0, limit: 0, name: "Door #".into(), uri: "u/".into() };
         let res = open(&mut c, &d, &key);
         r.refused_with(&format!("a drop on a collection with {what}"), res, error);
     }
@@ -718,6 +803,115 @@ fn around_the_drop(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
     let ix = core_create_ix(&asset.pubkey(), &collection.pubkey(), &who, "Not from any drop");
     let res = c.send(&[ix], &[&creator, &asset]);
     r.check("which is what Core would allow there: a delegate mints into the collection directly", res.is_ok() && collection_counts(&c, &collection.pubkey()) == (1, 1), res.err().unwrap_or_default());
+}
+
+/// A limit per wallet.
+fn wallet_limit(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
+    println!("--- a limit per wallet: 10 NFTs, 2 to a wallet");
+    let mut c = Chain::new(drop_so, core_so);
+    let price = SOL / 100;
+    let (mut d, key) = prepare(&mut c, 10, price, "Fair #", "https://example.com/fair/");
+    d.limit = 2;
+    let res = open(&mut c, &d, &key);
+    r.check("a drop with a limit of 2 to a wallet opens", res.is_ok() && c.data(&d.key)[12..16] == 2u32.to_le_bytes(), res.err().unwrap_or_default());
+    let ann = c.funded(SOL);
+    let bob = c.funded(SOL);
+    let res = claim(&mut c, &d, &ann);
+    let a = res.as_ref().ok().and_then(|(asset, _)| read_asset(&c, asset));
+    r.check(
+        "a wallet's first claim makes its receipt and mints \"Fair #1\"",
+        a.map(|a| a.name == "Fair #1" && a.owner == ann.pubkey()) == Some(true) && receipt_count(&c, &d, &ann.pubkey()) == 1,
+        res.map(|(_, cu)| format!("{cu} CU, with the receipt's creation")).unwrap_or_else(|e| e),
+    );
+    let res = claim(&mut c, &d, &ann);
+    r.check("its second claim goes through, and its receipt counts 2", res.is_ok() && receipt_count(&c, &d, &ann.pubkey()) == 2, res.map(|(_, cu)| format!("{cu} CU")).unwrap_or_else(|e| e));
+    let before = c.balance(&ann.pubkey());
+    let res = claim(&mut c, &d, &ann);
+    r.refused_with("its third claim", res, "Custom(6002)");
+    r.check("which cost it nothing, and changed no count", c.balance(&ann.pubkey()) == before && receipt_count(&c, &d, &ann.pubkey()) == 2 && counts(&c, &d) == (2, 2 * price), String::new());
+    let res = claim(&mut c, &d, &bob);
+    r.check("another wallet is not held to the first one's count", res.is_ok() && receipt_count(&c, &d, &bob.pubkey()) == 1 && counts(&c, &d).0 == 3, res.err().unwrap_or_default());
+
+    println!("--- what must be refused: receipts");
+    let cat = c.funded(SOL);
+    let (ann_k, bob_k, cat_k) = (ann.pubkey(), bob.pubkey(), cat.pubkey());
+    // each attempt is a claim by `cat` that would go through, with one thing changed
+    let attempt = |c: &mut Chain, who: &Keypair, change: &dyn Fn(&mut Instruction)| {
+        let asset = Keypair::new();
+        let mut ix = claim_ix_for(c, &d, &who.pubkey(), &asset.pubkey());
+        change(&mut ix);
+        c.send(&[ix], &[who, &asset])
+    };
+    let res = attempt(&mut c, &cat, &|_| ());
+    r.refused_with("a claim before the wallet has made its receipt", res, "IllegalOwner");
+    let ix = create_receipt_ix(&c, &d, &cat_k, 8);
+    c.send(&[ix], &[&cat]).expect("the receipt");
+    let res = attempt(&mut c, &cat, &|ix| ix.accounts.pop().map(|_| ()).unwrap());
+    r.refused_with("a claim without its receipt, on a drop with a limit", res, "NotEnoughAccountKeys");
+    let bobs = receipt_address(&c, &d, &bob_k);
+    let res = attempt(&mut c, &cat, &|ix| ix.accounts[8] = AccountMeta::new(bobs, false));
+    r.refused_with("a claim with another wallet's receipt", res, "InvalidSeeds");
+    let other = opened_with_limit(&mut c, 10, 0, 5, "Other #", "u/");
+    let ix = create_receipt_ix(&c, &other, &cat_k, 8);
+    c.send(&[ix], &[&cat]).expect("the receipt");
+    let elsewhere = receipt_address(&c, &other, &cat_k);
+    let res = attempt(&mut c, &cat, &|ix| ix.accounts[8] = AccountMeta::new(elsewhere, false));
+    r.refused_with("a claim with the wallet's receipt for another drop", res, "InvalidSeeds");
+    let fake = Keypair::new().pubkey();
+    let rent = c.svm.minimum_balance_for_rent_exemption(8);
+    c.svm.set_account(fake, Account { lamports: rent, data: vec![0; 8], owner: c.program, ..Default::default() }).unwrap();
+    let res = attempt(&mut c, &cat, &|ix| ix.accounts[8] = AccountMeta::new(fake, false));
+    r.refused_with("a claim with an account of the program's that is at no receipt's address", res, "InvalidSeeds");
+    let cats = receipt_address(&c, &d, &cat_k);
+    let res = attempt(&mut c, &cat, &|ix| ix.accounts[8] = AccountMeta::new_readonly(cats, false));
+    r.refused_with("a claim with its receipt not writable", res, "InvalidAccountData");
+    let res = attempt(&mut c, &cat, &|ix| ix.accounts[8] = AccountMeta::new(d.key, false));
+    r.refused("a claim with the drop named as the receipt", res);
+    r.check("none of which counted", receipt_count(&c, &d, &cat_k) == 0 && counts(&c, &d).0 == 3, String::new());
+    let res = attempt(&mut c, &cat, &|_| ());
+    r.check("and the same claim as it should be", res.is_ok() && receipt_count(&c, &d, &cat_k) == 1, res.err().unwrap_or_default());
+
+    // a receipt of the wrong size: the wallet can make one, and then cannot claim
+    let dan = c.funded(SOL);
+    let ix = create_receipt_ix(&c, &d, &dan.pubkey(), 16);
+    c.send(&[ix], &[&dan]).expect("the receipt");
+    let res = attempt(&mut c, &dan, &|_| ());
+    r.refused_with("a claim with a receipt of 16 bytes", res, "InvalidAccountData");
+
+    // a receipt's address someone else has sent lamports to
+    let eve = c.funded(SOL);
+    let eves = receipt_address(&c, &d, &eve.pubkey());
+    c.svm.set_account(eves, Account { lamports: 1, ..Default::default() }).unwrap();
+    let ix = create_receipt_ix(&c, &d, &eve.pubkey(), 8);
+    let res = c.send(&[ix], &[&eve]);
+    r.refused("making a receipt at an address someone has sent a lamport to, in one step", res);
+    let ixs = create_receipt_slowly_ixs(&c, &d, &eve.pubkey());
+    let res = c.send(&ixs, &[&eve]);
+    r.check("making it in three steps instead", res.is_ok(), res.err().unwrap_or_default());
+    let res = attempt(&mut c, &eve, &|_| ());
+    r.check("and then claiming", res.is_ok() && receipt_count(&c, &d, &eve.pubkey()) == 1, res.err().unwrap_or_default());
+
+    // a drop with no limit takes no receipt
+    let free = opened(&mut c, 5, 0, "Open #", "u/");
+    let asset = Keypair::new();
+    let mut ix = claim_ix(&c, &free, &ann_k, &asset.pubkey());
+    ix.accounts.push(AccountMeta::new(receipt_address(&c, &d, &ann_k), false));
+    let res = c.send(&[ix], &[&ann, &asset]);
+    r.refused_with("a claim with a receipt, on a drop with no limit", res, "NotEnoughAccountKeys");
+
+    // a limit of one, and more wallets than NFTs
+    let one = opened_with_limit(&mut c, 3, 0, 1, "One #", "u/");
+    let wallets: Vec<Keypair> = (0..4).map(|_| c.funded(SOL)).collect();
+    let mut ok = true;
+    for (i, w) in wallets[..3].iter().enumerate() {
+        ok &= claim(&mut c, &one, w).is_ok();
+        // a second is refused for the wallet's limit, or, once the last is gone, for the drop's
+        let why = if i < 2 { "Custom(6002)" } else { "Custom(6001)" };
+        ok &= claim(&mut c, &one, w).map_err(|e| e.contains(why)) == Err(true);
+    }
+    r.check("a drop of 3 with 1 to a wallet: three wallets get one each, and no second", ok && counts(&c, &one).0 == 3, String::new());
+    let res = claim(&mut c, &one, &wallets[3]);
+    r.refused_with("and a fourth wallet finds it sold out", res, "Custom(6001)");
 }
 
 /// Core's UpdateV1: a new name for an asset of a collection, with `authority` signing.
@@ -750,7 +944,7 @@ fn after_the_claim(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
     let collection = Keypair::new();
     let ix = create_collection_ix(&collection.pubkey(), &auth, &creator.pubkey(), "Kept Key");
     c.send(&[ix], &[&creator, &collection]).expect("the collection");
-    let d = Drop { key: key.pubkey(), auth, bump, treasury: creator.pubkey(), collection: collection.pubkey(), cap: 2, price: 0, name: "Mine #".into(), uri: "u/".into() };
+    let d = Drop { key: key.pubkey(), auth, bump, treasury: creator.pubkey(), collection: collection.pubkey(), cap: 2, price: 0, limit: 0, name: "Mine #".into(), uri: "u/".into() };
     open(&mut c, &d, &key).expect("the drop does not open");
     let buyer = c.funded(SOL);
     let (asset, _) = claim(&mut c, &d, &buyer).expect("a claim");
@@ -868,6 +1062,7 @@ fn main() {
     simple_drop(&mut r, &drop_so, &core_so);
     names(&mut r, &drop_so, &core_so);
     around_the_drop(&mut r, &drop_so, &core_so);
+    wallet_limit(&mut r, &drop_so, &core_so);
     after_the_claim(&mut r, &drop_so, &core_so);
     refusals(&mut r, &drop_so, &core_so);
     random_run(&mut r, &drop_so, &core_so, 1500);
