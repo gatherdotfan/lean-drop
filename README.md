@@ -62,7 +62,8 @@ numbering gone around by whoever set the collection up. So OpenDrop refuses a co
   can sign as the authority to add one.
 
 So while the collection is as the drop found it, only claims mint into it. A drop with the wrong bump, or
-on a collection it has no authority over, is refused at opening.
+on a collection it has no authority over, is refused at opening. This is about minting only: see
+[Limits](#limits) for what the collection's creator can still do to an NFT after it is claimed.
 
 An earlier version of this program checked neither, and this README said that only claims could mint
 into a drop's collection. That was wrong for a collection with an `UpdateDelegate` plugin. A review of
@@ -241,7 +242,7 @@ the check uses. They are in the instruction's input, which Solana puts well abov
 ## Tests
 
 `make test` runs `build/lean_drop.so` in [LiteSVM](https://github.com/LiteSVM/litesvm) (Agave's runtime)
-beside the real Metaplex Core program, as it is on mainnet: 92 checks.
+beside the real Metaplex Core program, as it is on mainnet: 94 checks.
 
 - **A simple drop**: three NFTs at 0.1 SOL. Each claim's NFT is read back from Core's account: its owner,
   collection, name and URI, what it cost its buyer, what the treasury received, and what the drop and the
@@ -258,6 +259,8 @@ beside the real Metaplex Core program, as it is on mainnet: 92 checks.
   own for another drop, with an account of the program's at no receipt's address, with a receipt that is
   not writable or of the wrong size, and with a receipt on a drop that has no limit. A receipt whose
   address someone sent a lamport to first is made in three steps and then works.
+- **Who can change a claimed NFT**: a known limit. The collection's own keypair renames a buyer's NFT;
+  a stranger cannot.
 - **What must be refused**: a drop of nothing, a sale that does not fit in 64 bits, prefixes too long, an
   opening without the drop's signature, a second opening, a collection that is not Core's or is an asset;
   claims that pay someone else, name another collection, another drop's authority or a fake Core or system
@@ -334,6 +337,11 @@ listed above as not proven and which `make diff` tests.
 
 - The collection's update authority is the drop's authority for good: after the drop, nobody can edit the
   collection or add plugins to it.
+- **Whoever created the collection can change a claimed NFT.** Core takes the update authority of an NFT
+  in a collection to be the collection's own address, and a collection signs its own creation, so its
+  creator holds that key. With it they can change an NFT's name and URI or take it out of the collection.
+  They cannot transfer or burn it. The tests show this against the real Core (`after_the_claim`).
+- A collection can come to a drop with NFTs already in it: an opening does not look at its counts.
 - The collection can have no plugins, not even one that lets nobody mint, such as royalties. A drop's
   collection cannot carry collection-level royalties yet.
 - No start time, no allowlist, one NFT per claim.
