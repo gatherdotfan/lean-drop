@@ -325,6 +325,12 @@ the two activated since, which change how a program's memory is mapped and check
 473,472,000 and 473,904,000). A new feature on mainnet has to be added by hand
 (`SINCE_LITESVM` in [`tests/src/main.rs`](tests/src/main.rs)).
 
+`make features` checks that this is still so: it asks a mainnet RPC node which of the features the tests
+know of are activated, and fails if mainnet has one on that the tests do not. A workflow
+([`.github/workflows/features.yml`](.github/workflows/features.yml)) runs it every week. Today mainnet has
+254 of the 287 known features on, and the tests the same 254. It can only ask about features this
+version of Agave's crates knows: one newer than those is not seen until the crates are updated.
+
 - **A simple drop**: three NFTs at 0.1 SOL. Each claim's NFT is read back from Core's account: its owner,
   collection, name and URI, what it cost its buyer, what the treasury received, and what the drop and the
   collection count. The fourth claim is refused, and so is minting into the collection around the drop.
@@ -413,6 +419,7 @@ yet.
 ```sh
 make            # build/lean_drop.so, after checking every proof
 make fixtures   # Metaplex Core from mainnet, for the tests
+make features   # do the tests run under the features mainnet has on now?
 make test       # the LiteSVM checks (Rust)
 make proofs     # what each theorem rests on
 make audit      # that the program keeps to what lean-svm compiles faithfully

@@ -3,6 +3,7 @@
 # make proofs     what each theorem rests on
 # make audit      that the program keeps to what lean-svm compiles faithfully
 # make fixtures   Metaplex Core as it is on mainnet, for the tests
+# make features   do the tests run under the runtime features mainnet has on now?
 # make diff       the compiled program beside the Lean definition, on random instructions (N=3000)
 # make onchain PROGRAM=<address> [URL=…]   is that program this commit's build, the one the proofs are about?
 LAKE ?= $(shell command -v lake || echo $(HOME)/.elan/bin/lake)
@@ -18,6 +19,9 @@ tests/fixtures/mpl_core.so:
 	python3 scripts/fetch-core.py tests/fixtures/mpl_core.so
 
 fixtures: tests/fixtures/mpl_core.so
+
+features:
+	cargo run --release --manifest-path tests/Cargo.toml -- features | python3 scripts/features.py
 
 test: build/lean_drop.so tests/fixtures/mpl_core.so
 	cargo run --release --manifest-path tests/Cargo.toml
@@ -37,4 +41,4 @@ diff: build/lean_drop.so tests/fixtures/mpl_core.so
 onchain: build/lean_drop.so
 	scripts/onchain.sh $(PROGRAM) $(or $(URL),mainnet-beta)
 
-.PHONY: test proofs audit fixtures diff onchain
+.PHONY: test proofs audit fixtures features diff onchain
