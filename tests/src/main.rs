@@ -26,6 +26,24 @@ const SOL: u64 = 1_000_000_000;
 
 // ---------------------------------------------------------------- the chain
 
+/// Features mainnet has activated since LiteSVM's own list of them was made (its features.rs says
+/// 2026-10-26), with the slots they were activated at: the two that change how a program's memory is
+/// mapped and checked (SIMD-0459 and SIMD-0460). Each is a feature account on mainnet whose
+/// `activated_at` can be read with getAccountInfo.
+const SINCE_LITESVM: [(Address, u64); 2] = [
+    (address!("7VgiehxNxu53KdxgLspGQY8myE6f7UokaWa4jsGcaSz"), 473_472_000), // virtual_address_space_adjustments
+    (address!("CR3dVN2Yoo95Y96kLSTaziWDAQT2MNEpiWh5cqVq2pNE"), 473_904_000), // account_data_direct_mapping
+];
+
+/// The features active on mainnet: LiteSVM's list, and those activated since.
+fn mainnet_features() -> agave_feature_set::FeatureSet {
+    let mut features = LiteSVM::mainnet_feature_set();
+    for (id, slot) in SINCE_LITESVM {
+        features.activate(&id, slot);
+    }
+    features
+}
+
 struct Chain {
     svm: LiteSVM,
     payer: Keypair,
@@ -34,7 +52,15 @@ struct Chain {
 
 impl Chain {
     fn new(drop_so: &[u8], core_so: &[u8]) -> Chain {
-        let mut svm = LiteSVM::new();
+        let mut svm = LiteSVM::default()
+            .with_feature_set(mainnet_features())
+            .with_builtins()
+            .with_lamports(1_000_000 * SOL)
+            .with_sysvars()
+            .with_feature_accounts()
+            .with_default_programs()
+            .with_sigverify(true)
+            .with_blockhash_check(true);
         let payer = Keypair::new();
         let program = Address::new_unique();
         svm.add_program(program, drop_so).expect("the program does not load");
