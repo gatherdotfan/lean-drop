@@ -244,6 +244,12 @@ the check uses. They are in the instruction's input, which Solana puts well abov
 `make test` runs `build/lean_drop.so` in [LiteSVM](https://github.com/LiteSVM/litesvm) (Agave's runtime)
 beside the real Metaplex Core program, as it is on mainnet: 94 checks.
 
+The runtime is given the features active on mainnet: LiteSVM's own list of them, made on 2026-10-26, and
+the two activated since, which change how a program's memory is mapped and checked
+(`virtual_address_space_adjustments` and `account_data_direct_mapping`, live on mainnet from slots
+473,472,000 and 473,904,000). A new feature on mainnet has to be added by hand
+(`SINCE_LITESVM` in [`tests/src/main.rs`](tests/src/main.rs)).
+
 - **A simple drop**: three NFTs at 0.1 SOL. Each claim's NFT is read back from Core's account: its owner,
   collection, name and URI, what it cost its buyer, what the treasury received, and what the drop and the
   collection count. The fourth claim is refused, and so is minting into the collection around the drop.

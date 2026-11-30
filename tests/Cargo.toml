@@ -8,6 +8,7 @@ publish = false
 # dumped from mainnet into tests/fixtures/mpl_core.so:
 #   cargo run --release --manifest-path tests/Cargo.toml
 [dependencies]
+agave-feature-set = "4.3.2"
 litesvm = "0.18.2"
 solana-account = "4"
 solana-address = { version = "~2.7.0", features = ["curve25519", "sha2"] }
