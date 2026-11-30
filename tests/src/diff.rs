@@ -313,7 +313,7 @@ impl World {
             auth,
             bump: if rng.below(10) == 0 { rng.below(256) as u8 } else { bump },
             treasury: self.wallets[rng.below(self.wallets.len() as u64) as usize],
-            collection: if rng.below(6) == 0 { self.pick(rng) } else { self.collections[rng.below(self.collections.len() as u64) as usize] },
+            collection: self.collection_for(rng, &auth),
             cap: caps[rng.below(caps.len() as u64) as usize],
             price: prices[rng.below(prices.len() as u64) as usize],
             limit: [0, 0, 0, 1, 2, 5, u32::MAX][rng.below(7) as usize],
@@ -324,6 +324,22 @@ impl World {
         let d = if rng.below(15) == 0 { super::Drop { key: self.drops[0].key, ..d } } else { d };
         self.keys.insert(key.pubkey(), key);
         open_ix(&self.c, &d)
+    }
+
+    /// A collection for a drop about to open whose authority is `auth`: most often a new one that is
+    /// that authority's, as an opening requires; sometimes another drop's, or any account at all.
+    fn collection_for(&mut self, rng: &mut Rng, auth: &Address) -> Address {
+        match rng.below(8) {
+            0 => self.pick(rng),
+            1 => self.collections[rng.below(self.collections.len() as u64) as usize],
+            _ => {
+                let collection = Keypair::new();
+                let payer = self.c.payer.pubkey();
+                let ix = create_collection_ix(&collection.pubkey(), auth, &payer, "Tried");
+                self.c.send(&[ix], &[&collection]).expect("Core does not make the collection");
+                collection.pubkey()
+            }
+        }
     }
 
     /// One thing done to an instruction that it was not written with. Returns what, for the report.
