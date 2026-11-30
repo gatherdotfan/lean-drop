@@ -1,6 +1,7 @@
 # make            the program: build/lean_drop.so (checks every proof first; needs Lean 4.36: lean-toolchain)
 # make test       run it in LiteSVM (Agave's runtime) beside the real Metaplex Core program
 # make proofs     what each theorem rests on
+# make audit      that the program keeps to what lean-svm compiles faithfully
 # make fixtures   Metaplex Core as it is on mainnet, for the tests
 # make diff       the compiled program beside the Lean definition, on random instructions (N=3000)
 # make onchain PROGRAM=<address> [URL=…]   is that program this commit's build, the one the proofs are about?
@@ -21,6 +22,9 @@ fixtures: tests/fixtures/mpl_core.so
 test: build/lean_drop.so tests/fixtures/mpl_core.so
 	cargo run --release --manifest-path tests/Cargo.toml
 
+audit:
+	python3 scripts/audit.py
+
 proofs:
 	$(LAKE) build
 	$(LAKE) env lean scripts/Axioms.lean
@@ -33,4 +37,4 @@ diff: build/lean_drop.so tests/fixtures/mpl_core.so
 onchain: build/lean_drop.so
 	scripts/onchain.sh $(PROGRAM) $(or $(URL),mainnet-beta)
 
-.PHONY: test proofs fixtures diff onchain
+.PHONY: test proofs audit fixtures diff onchain
