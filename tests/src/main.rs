@@ -11,6 +11,7 @@ use {
     litesvm::LiteSVM,
     solana_account::Account,
     solana_address::{address, Address},
+    solana_clock::Clock,
     solana_instruction::{account_meta::AccountMeta, Instruction},
     solana_keypair::Keypair,
     solana_message::Message,
@@ -21,7 +22,7 @@ use {
 const CORE: Address = address!("CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d");
 const SYSTEM: Address = address!("11111111111111111111111111111111");
 const TOKEN: Address = address!("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
-const DROP_SIZE: usize = 272;
+const DROP_SIZE: usize = 352;
 const SOL: u64 = 1_000_000_000;
 
 // ---------------------------------------------------------------- the chain
@@ -100,6 +101,17 @@ impl Chain {
 
     fn u64_at(&self, a: &Address, o: usize) -> u64 {
         u64::from_le_bytes(self.data(a)[o..o + 8].try_into().unwrap())
+    }
+
+    /// The time, as Solana's clock tells it to programs.
+    fn now(&self) -> u64 {
+        self.svm.get_sysvar::<Clock>().unix_timestamp as u64
+    }
+
+    fn set_time(&mut self, t: u64) {
+        let mut clock: Clock = self.svm.get_sysvar();
+        clock.unix_timestamp = t as i64;
+        self.svm.set_sysvar(&clock);
     }
 
     fn funded(&mut self, lamports: u64) -> Keypair {
@@ -246,6 +258,9 @@ struct Drop {
     price: u64,
     /// how many one wallet may claim (0: as many as it likes)
     limit: u32,
+    /// when claims start and stop, in seconds since 1970 (0: no such time)
+    start: u64,
+    stop: u64,
     name: String,
     uri: String,
 }
@@ -259,11 +274,14 @@ fn create_account_ix(payer: &Address, new: &Address, lamports: u64, space: u64, 
     Instruction { program_id: SYSTEM, accounts: vec![AccountMeta::new(*payer, true), AccountMeta::new(*new, true)], data }
 }
 
-fn open_data(bump: u8, cap: u64, price: u64, limit: u32, name: &[u8], uri: &[u8]) -> Vec<u8> {
+#[allow(clippy::too_many_arguments)]
+fn open_data(bump: u8, cap: u64, price: u64, limit: u32, start: u64, stop: u64, name: &[u8], uri: &[u8]) -> Vec<u8> {
     let mut data = vec![0u8, bump, name.len() as u8, uri.len() as u8];
     data.extend_from_slice(&cap.to_le_bytes());
     data.extend_from_slice(&price.to_le_bytes());
     data.extend_from_slice(&limit.to_le_bytes());
+    data.extend_from_slice(&start.to_le_bytes());
+    data.extend_from_slice(&stop.to_le_bytes());
     data.extend_from_slice(name);
     data.extend_from_slice(uri);
     data
@@ -277,7 +295,7 @@ fn open_ix(c: &Chain, d: &Drop) -> Instruction {
             AccountMeta::new_readonly(d.treasury, false),
             AccountMeta::new_readonly(d.collection, false),
         ],
-        data: open_data(d.bump, d.cap, d.price, d.limit, d.name.as_bytes(), d.uri.as_bytes()),
+        data: open_data(d.bump, d.cap, d.price, d.limit, d.start, d.stop, d.name.as_bytes(), d.uri.as_bytes()),
     }
 }
 
@@ -307,7 +325,7 @@ fn prepare(c: &mut Chain, cap: u64, price: u64, name: &str, uri: &str) -> (Drop,
     let collection = Keypair::new();
     let payer = c.payer.pubkey();
     c.send(&[create_collection_ix(&collection.pubkey(), &auth, &payer, "Lean Apes")], &[&collection]).expect("the collection");
-    (Drop { key: key.pubkey(), auth, bump, treasury, collection: collection.pubkey(), cap, price, limit: 0, name: name.into(), uri: uri.into() }, key)
+    (Drop { key: key.pubkey(), auth, bump, treasury, collection: collection.pubkey(), cap, price, limit: 0, start: 0, stop: 0, name: name.into(), uri: uri.into() }, key)
 }
 
 /// Opens it the way a client would: the drop's account made and the drop opened in one transaction.
@@ -790,7 +808,7 @@ fn around_the_drop(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
         let authority = if drop_is_authority { auth } else { who };
         let ix = create_collection_with_ix(&collection.pubkey(), &authority, &who, "Open Door", &plugins(&who, &auth));
         c.send(&[ix], &[&creator, &collection]).expect("Core does not make the collection");
-        let d = Drop { key: key.pubkey(), auth, bump, treasury: who, collection: collection.pubkey(), cap: 2, price: 0, limit: 0, name: "Door #".into(), uri: "u/".into() };
+        let d = Drop { key: key.pubkey(), auth, bump, treasury: who, collection: collection.pubkey(), cap: 2, price: 0, limit: 0, start: 0, stop: 0, name: "Door #".into(), uri: "u/".into() };
         let res = open(&mut c, &d, &key);
         r.refused_with(&format!("a drop on a collection with {what}"), res, error);
     }
@@ -803,6 +821,74 @@ fn around_the_drop(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
     let ix = core_create_ix(&asset.pubkey(), &collection.pubkey(), &who, "Not from any drop");
     let res = c.send(&[ix], &[&creator, &asset]);
     r.check("which is what Core would allow there: a delegate mints into the collection directly", res.is_ok() && collection_counts(&c, &collection.pubkey()) == (1, 1), res.err().unwrap_or_default());
+}
+
+/// A time to start and a time to stop.
+fn window(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
+    println!("--- a start and a stop");
+    let mut c = Chain::new(drop_so, core_so);
+    let t = 1_800_000_000;
+    c.set_time(t);
+    r.check("the clock can be set", c.now() == t, String::new());
+    let buyer = c.funded(10 * SOL);
+    let (mut d, key) = prepare(&mut c, 10, SOL / 100, "Timed #", "u/");
+    d.start = t + 100;
+    d.stop = t + 200;
+    let res = open(&mut c, &d, &key);
+    r.check("a drop that starts in 100 seconds and stops in 200 opens", res.is_ok() && c.u64_at(&d.key, 272) == t + 100 && c.u64_at(&d.key, 280) == t + 200, res.err().unwrap_or_default());
+    let res = claim(&mut c, &d, &buyer);
+    r.refused_with("a claim before its start", res, "Custom(6003)");
+    c.set_time(t + 99);
+    let res = claim(&mut c, &d, &buyer);
+    r.refused_with("a claim a second before its start", res, "Custom(6003)");
+    c.set_time(t + 100);
+    let res = claim(&mut c, &d, &buyer);
+    r.check("a claim at its start", res.is_ok(), res.map(|(_, cu)| format!("{cu} CU")).unwrap_or_else(|e| e));
+    c.set_time(t + 199);
+    let res = claim(&mut c, &d, &buyer);
+    r.check("a claim a second before its stop", res.is_ok(), res.err().unwrap_or_default());
+    c.set_time(t + 200);
+    let res = claim(&mut c, &d, &buyer);
+    r.refused_with("a claim at its stop", res, "Custom(6004)");
+    c.set_time(t + 100_000);
+    let res = claim(&mut c, &d, &buyer);
+    r.refused_with("a claim long after", res, "Custom(6004)");
+    r.check("it minted the two in between and no other", counts(&c, &d).0 == 2, String::new());
+
+    c.set_time(t);
+    let (mut d, key) = prepare(&mut c, 10, 0, "Later #", "u/");
+    d.start = t + 50;
+    open(&mut c, &d, &key).expect("the drop does not open");
+    let res = claim(&mut c, &d, &buyer);
+    r.refused_with("a drop with a start and no stop: a claim before", res, "Custom(6003)");
+    c.set_time(t + 1_000_000_000);
+    let res = claim(&mut c, &d, &buyer);
+    r.check("and one thirty years after", res.is_ok(), res.err().unwrap_or_default());
+
+    c.set_time(t);
+    let (mut d, key) = prepare(&mut c, 10, 0, "Early #", "u/");
+    d.stop = t + 50;
+    open(&mut c, &d, &key).expect("the drop does not open");
+    let res = claim(&mut c, &d, &buyer);
+    r.check("a drop with a stop and no start: a claim before", res.is_ok(), res.err().unwrap_or_default());
+    c.set_time(t + 50);
+    let res = claim(&mut c, &d, &buyer);
+    r.refused_with("and one at the stop", res, "Custom(6004)");
+
+    for (start, stop, what) in [(t + 10, t + 10, "a drop that stops when it starts"), (t + 10, t + 9, "a drop that stops before it starts"), (u64::MAX, 1, "a drop that starts at the end of time and stops at its beginning")] {
+        let (mut d, key) = prepare(&mut c, 10, 0, "Never #", "u/");
+        d.start = start;
+        d.stop = stop;
+        let res = open(&mut c, &d, &key);
+        r.refused_with(what, res, "InvalidArgument");
+    }
+    let (mut d, key) = prepare(&mut c, 10, 0, "Past #", "u/");
+    d.start = 1;
+    d.stop = 2;
+    let res = open(&mut c, &d, &key);
+    r.check("a drop whose time has already passed opens", res.is_ok(), res.err().unwrap_or_default());
+    let res = claim(&mut c, &d, &buyer);
+    r.refused_with("and mints nothing", res, "Custom(6004)");
 }
 
 /// A limit per wallet.
@@ -944,7 +1030,7 @@ fn after_the_claim(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
     let collection = Keypair::new();
     let ix = create_collection_ix(&collection.pubkey(), &auth, &creator.pubkey(), "Kept Key");
     c.send(&[ix], &[&creator, &collection]).expect("the collection");
-    let d = Drop { key: key.pubkey(), auth, bump, treasury: creator.pubkey(), collection: collection.pubkey(), cap: 2, price: 0, limit: 0, name: "Mine #".into(), uri: "u/".into() };
+    let d = Drop { key: key.pubkey(), auth, bump, treasury: creator.pubkey(), collection: collection.pubkey(), cap: 2, price: 0, limit: 0, start: 0, stop: 0, name: "Mine #".into(), uri: "u/".into() };
     open(&mut c, &d, &key).expect("the drop does not open");
     let buyer = c.funded(SOL);
     let (asset, _) = claim(&mut c, &d, &buyer).expect("a claim");
@@ -1062,6 +1148,7 @@ fn main() {
     simple_drop(&mut r, &drop_so, &core_so);
     names(&mut r, &drop_so, &core_so);
     around_the_drop(&mut r, &drop_so, &core_so);
+    window(&mut r, &drop_so, &core_so);
     wallet_limit(&mut r, &drop_so, &core_so);
     after_the_claim(&mut r, &drop_so, &core_so);
     refusals(&mut r, &drop_so, &core_so);
