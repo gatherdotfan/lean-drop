@@ -784,6 +784,21 @@ match says what runs there now, and nothing about tomorrow. `make onchain` print
 there is none ([`scripts/authority.py`](scripts/authority.py) reads it over RPC), and with `FINAL=1` fails
 unless there is none. `solana program set-upgrade-authority <address> --final` removes it, for good.
 
+**The explorers' "verified build".** Explorers mark a program as verified when
+[solana-verify](https://github.com/solana-foundation/solana-verifiable-build) can rebuild it from its
+repository: it runs `cargo build-sbf` in a pinned Docker image, in a folder that must hold a
+`Cargo.lock`, and compares the result with what is on chain. This program is not Rust. Lean and lean-svm
+build it, that pipeline has nothing here to build, and so Lean Drop cannot have that mark today. What
+the mark stands for can still be checked, in its three parts:
+
+- **A commit gives the same bytes on any machine**: CI, as above.
+- **The deployed bytes are those bytes**: `make onchain`, as above. So that this need not rest on this
+  repository's script, it ends with the program's hash as solana-verify computes it: the SHA-256 of the
+  code without the zeros after it ([`scripts/program-hash.py`](scripts/program-hash.py)).
+  `solana-verify get-program-hash -u <url> <address>` prints the same for the address, `make` prints
+  it for the build, and CI puts it in the summary of every run.
+- **Nobody can put another program there afterwards**: `FINAL=1`, as above.
+
 What this does not show is that the bytes do what the source says: that is the compiler's part, which is
 listed above as not proven and which `make diff` tests.
 

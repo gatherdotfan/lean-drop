@@ -28,6 +28,8 @@ echo "built from this commit: $built ($n bytes)"
 echo "running on chain:       $chain"
 if [ "$built" = "$chain" ] && [ "$rest" -eq 0 ]; then
   echo "the same program: the theorems in this commit are about the code at $P"
+  # the same check by someone else's tool: `solana-verify get-program-hash` prints this for the address
+  echo "as solana-verify gives it: $(python3 "$(dirname "$0")/program-hash.py" "$D")"
 else
   echo "a different program from this commit's build"
   exit 1
