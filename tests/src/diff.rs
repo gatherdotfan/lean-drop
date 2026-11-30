@@ -259,6 +259,10 @@ impl World {
             d.limit = limit;
             d.start = start;
             d.stop = stop;
+            // every third has one of the wallets as its treasury, so that the treasury claims too
+            if i % 3 == 0 {
+                d.treasury = wallets[i % 4];
+            }
             // each has one of the wallets as its creator, but for one that has none
             d.creator = if i == 5 { Address::default() } else { wallets[i % 5] };
             // and three have a list: of some of the wallets, of one, and of many others besides
@@ -469,6 +473,8 @@ impl World {
 #[derive(Default)]
 struct Tally {
     went: u32,
+    /// of those that went through, how many named an account twice
+    twice: u32,
     refused: u32,
     at_call: u32,
     skipped: u32,
@@ -601,6 +607,9 @@ fn compare(w: &mut World, model: &mut Model, ix: Instruction, what: &str, t: &mu
                 }
             }
             t.went += 1;
+            if entries.iter().any(|e| e.at.is_none()) {
+                t.twice += 1;
+            }
         }
     }
 }
@@ -636,13 +645,15 @@ pub fn run(r: &mut Report, drop_so: &[u8], core_so: &[u8], model_path: &Path, ca
             &format!("{name}: the compiled program and the Lean definition agree on every one"),
             t.differ == 0,
             if t.differ == 0 {
-                format!("{} went through with the same result, {} refused with the same error, {} failed at or inside a call, which the Lean side had reached, {} not accepted as transactions", t.went, t.refused, t.at_call, t.skipped)
+                format!("{} went through with the same result, {} of them with an account named twice, {} refused with the same error, {} failed at or inside a call, which the Lean side had reached, {} not accepted as transactions", t.went, t.twice, t.refused, t.at_call, t.skipped)
             } else {
                 format!("{} differ; the first: {}", t.differ, t.first)
             },
         );
         let codes: Vec<String> = t.codes.iter().map(|(k, v)| format!("{k} × {v}")).collect();
         println!("      the errors both sides gave: {}", codes.join(", "));
-        r.check(&format!("{name}: enough of each kind were tried to mean something"), t.went >= 20 && t.refused >= 50, String::new());
+        // a claim by its drop's own treasury is the one instruction that goes through naming an account twice
+        let twice = if name == "claims" { t.twice >= 2 } else { t.twice == 0 };
+        r.check(&format!("{name}: enough of each kind were tried to mean something"), t.went >= 20 && t.refused >= 50 && twice, String::new());
     }
 }
