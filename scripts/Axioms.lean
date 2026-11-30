@@ -8,6 +8,7 @@ import LeanDrop.VerifyReceipts
 import LeanDrop.VerifyWindow
 import LeanDrop.VerifyAllowlist
 import LeanDrop.VerifyFrame
+import LeanDrop.VerifyPayment
 import LeanDrop.VerifyHandBack
 -- What each theorem rests on: Lean's own axioms at most, and no `sorryAx` anywhere.
 -- The model (LeanDrop.Math): any sequence of claims on a drop
@@ -170,6 +171,24 @@ import LeanDrop.VerifyHandBack
 -- Core for the name and the URI those prefixes and the NFT's number make
 #print axioms LeanDrop.VerifyFrame.claim_keeps_lengths
 #print axioms LeanDrop.VerifyFrame.claim_names_the_nft
+-- How many lamports the calls to the System program move, and to whom (LeanDrop.VerifyPayment), by
+-- lean-svm's model of its Transfer: reading back a word a callee wrote, one transfer, and what a claim's
+-- payment and sweep leave the treasury, the buyer and the new asset's address with when Metaplex Core
+-- is called, and the treasury with when the claim ends
+#print axioms LeanDrop.VerifyPayment.memReadU64_memWriteU64
+#print axioms LeanDrop.VerifyPayment.defaultCpiHandler_transfer_moves
+#print axioms LeanDrop.VerifyPayment.transfer_commit
+#print axioms LeanDrop.VerifyPayment.systemTransfer_moves
+#print axioms LeanDrop.VerifyPayment.payAndMint_moves
+#print axioms LeanDrop.VerifyPayment.claim_moves_the_lamports
+-- that what a claim adds to the drop's `collected` is what it adds to the treasury's lamports: this one
+-- uses `claim_is_the_model's` above, and so rests on lean-svm's bv_decide lemmas as that does
+#print axioms LeanDrop.VerifyPayment.claimChecked_unique
+#print axioms LeanDrop.VerifyPayment.claim_collects_what_the_treasury_got
+-- and an opening's sweep of its collection's address, which the program signs for
+#print axioms LeanDrop.VerifyPayment.systemTransferSigned_call
+#print axioms LeanDrop.VerifyPayment.systemTransferSigned_moves
+#print axioms LeanDrop.VerifyPayment.openDrop_sweeps_the_collection
 -- Handing the collection back (LeanDrop.VerifyHandBack): what a handing back checked and found, that
 -- its call to Metaplex Core and the rest of it leave the drop's account alone, the lengths of its
 -- prefixes among the rest, and whose the collection is after

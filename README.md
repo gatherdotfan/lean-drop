@@ -202,9 +202,10 @@ wrapper) are passed as Core's own address, which is how Core reads an absent acc
 
 ## What is proven
 
-Eleven layers, all checked by Lean, with no `sorry` and no axiom of our own. `make proofs` prints what each
-theorem rests on: Lean's `propext`, `Quot.sound` and `Classical.choice` at most, except for two theorems
-about what a claim writes, `claim_ok` and `claim_is_the_model's`. Those also rest on lean-svm's lemmas for
+Twelve layers, all checked by Lean, with no `sorry` and no axiom of our own. `make proofs` prints what each
+theorem rests on: Lean's `propext`, `Quot.sound` and `Classical.choice` at most, except for three theorems
+about what a claim writes, `claim_ok`, `claim_is_the_model's` and `claim_collects_what_the_treasury_got`,
+which uses them. Those also rest on lean-svm's lemmas for
 reading back an 8-byte write, which lean-svm proved with `bv_decide`: a SAT solver whose certificates Lean
 checks by running compiled code rather than in the kernel alone (17 bit-level facts, listed as
 `_native.bv_decide.ax_*`).
@@ -352,6 +353,29 @@ These assume:
 - that the prefix lengths recorded in the drop are in range (`Lengths`), which holds of every drop this
   program opened: see above.
 
+**The lamports a claim moves** ([`LeanDrop/VerifyPayment.lean`](LeanDrop/VerifyPayment.lean)). Against
+lean-svm's model of the System program's transfer (`SystemModelled`), and with nothing assumed of Core:
+
+- `systemTransfer_moves`: a transfer that goes through takes exactly the amount from the one account
+  and adds exactly it to the other. The one had at least that much and the other does not pass 2^64:
+  the model refuses a transfer otherwise, it does not wrap.
+- `claim_moves_the_lamports`: of a claim that goes through. When it comes to call Core, the treasury
+  has exactly the drop's recorded price more than when the claim began; the buyer has that price less,
+  and whatever was at the new NFT's address more; that address holds nothing; and no other account's
+  bytes have changed. And **at the end of the claim the treasury still has exactly the price more**,
+  whatever Core did, since Core is not handed the treasury.
+- `claim_collects_what_the_treasury_got`: so what a claim adds to the drop's count of SOL collected is
+  what it added to the treasury: both are the recorded price.
+- `openDrop_sweeps_the_collection`: of an opening. When it comes to call Core, the collection's address
+  holds nothing and the payer has what was there.
+
+The buyer's balance after Core's call is not stated, nor the payer's after an opening's: Core is handed
+both, takes its rent and fee from them, and is not modelled. And these are about lean-svm's model of a
+transfer, which checks that both accounts are writable, that the one can pay and that the other does not
+overflow. It does not check that the payer signed, that the System program owns it, or that it holds no
+data, all of which the real System program does: a real validator can refuse a transfer the model lets
+through, which fails the instruction. It cannot move a different amount.
+
 **The time to start and the time to stop** ([`LeanDrop/VerifyWindow.lean`](LeanDrop/VerifyWindow.lean), with
 additions to the files above).
 
@@ -463,8 +487,9 @@ call it.
 
 - That the account checks are enough. Each is proven to do what it says; that no misuse gets past them is
   a claim about every possible misuse, which these theorems do not make. The tests try the ones we know.
-- That SOL and NFTs really move. The System program and Metaplex Core are trusted, and lean-svm's proof
-  model has no description of Core.
+- That NFTs really are made, and what Core takes from the buyer for one. Metaplex Core is trusted, and
+  lean-svm's proof model has no description of it. That SOL moves as the program asks is proven only
+  against lean-svm's model of the System program (above), and the tests check balances on the real one.
 - That Metaplex Core reads those bytes as this repository does. `createV1` is our reading of Core's
   source; the tests read every NFT back from Core's account and compare its name and URI.
 - That lean-svm's model of the runtime is the validator's: what a called program may write, and what the

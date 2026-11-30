@@ -100,7 +100,8 @@ asset's address) calls only Core, and for it `SystemModelled` is not needed.
 They are about lean-svm's model of the runtime's bound on a callee, not about the runtime. They say
 nothing of what the calls do to the other seven accounts, but that the sweep leaves the asset no
 lamports in the program's memory: not that the buyer has them after, nor what Core finds at the
-asset's address on a real validator.
+asset's address on a real validator. (How many lamports the two transfers move, and to whom, is
+`LeanDrop.VerifyPayment`.)
 
 The theorems about the drop's lengths are each about one instruction that goes through, in lean-svm's
 machine: `Lengths` at its end, given, for a claim or a handing back, `Lengths` at its beginning. They
@@ -1550,7 +1551,9 @@ theorem payAndMint_names_the_nft_of_layout {c : ClaimAccounts} {number price : U
 state `t` and left it in `s3`, with the number of the NFT one more than the drop had minted; and, on
 the machine a claim runs on (`Setting`) and on a drop whose lengths are a drop's (`Lengths`), `t` is
 as `payAndMint` needs it and differs from `s` only below the accounts, and from `s3` to the end no
-byte of the drop's data changes but `minted` and `collected` (bytes 32 to 48).
+byte of the drop's data changes but `minted` and `collected` (bytes 32 to 48). Nor does any other byte
+up to the end of the eight accounts: that is the last part, which says it of every byte below where
+the entry after Metaplex Core's would begin.
 
 The check of the time, the check of the proof and the check of the buyer's receipt write only to the
 stack, and the buyer's new count is written to the receipt, which comes after all eight accounts in
@@ -1565,8 +1568,12 @@ theorem claim_around_its_calls (a0 : AccountView) (n : UInt64) (progId ixPtr : P
         Lengths t (AccountView.dataPtr c.drop) ∧
         t.cpiHandler = s.cpiHandler ∧
         (∀ y : UInt64, c.buyer.toNat ≤ y.toNat → t.mem y = s.mem y) ∧
-        ∀ x : UInt64, (AccountView.dataPtr c.drop).toNat ≤ x.toNat →
+        (∀ x : UInt64, (AccountView.dataPtr c.drop).toNat ≤ x.toNat →
           x.toNat < (AccountView.dataPtr c.drop).toNat + 352 →
+          (x.toNat < (AccountView.dataPtr c.drop).toNat + 32 ∨
+            (AccountView.dataPtr c.drop).toNat + 48 ≤ x.toNat) →
+          s'.mem x = s3.mem x) ∧
+        ∀ x : UInt64, x.toNat < c.coreProg.toNat + lenOf s c.coreProg + 10336 →
           (x.toNat < (AccountView.dataPtr c.drop).toNat + 32 ∨
             (AccountView.dataPtr c.drop).toNat + 48 ≤ x.toNat) →
           s'.mem x = s3.mem x) := by
@@ -1622,7 +1629,13 @@ theorem claim_around_its_calls (a0 : AccountView) (n : UInt64) (progId ixPtr : P
   have hlt' : Lengths t (AccountView.dataPtr c.drop) :=
     hl.of_frame (hup _ (by show _ ≤ (c.drop + 88 + 9).toNat; aw))
       (hup _ (by show _ ≤ (c.drop + 88 + 10).toNat; aw))
-  refine ⟨L.of_frame hup, by omega, by omega, hlt', wh, hup, fun x hx1 hx2 hx3 => ?_⟩
+  refine ⟨L.of_frame hup, by omega, by omega, hlt', wh, hup, ?_⟩
+  -- after its calls a claim writes the buyer's count and the drop's two, and nothing else
+  suffices hrest : ∀ x : UInt64, x.toNat < c.coreProg.toNat + lenOf s c.coreProg + 10336 →
+      (x.toNat < (AccountView.dataPtr c.drop).toNat + 32 ∨
+        (AccountView.dataPtr c.drop).toNat + 48 ≤ x.toNat) →
+      s'.mem x = s3.mem x from ⟨fun x _ hx2 hx3 => hrest x (by omega) hx3, hrest⟩
+  intro x hx2 hx3
   -- the buyer's count, written to the receipt: it is past all eight accounts
   have hrcp : s4.mem x = s3.mem x := by
     rcases hrec with ⟨-, rfl⟩ | ⟨hcnd, hst⟩
@@ -1674,7 +1687,7 @@ theorem claim_keeps_the_rest (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr
           s'.mem x = s.mem x) := by
   obtain ⟨c, hc, t, s3, number, hpm, -, hrun⟩ := claim_around_its_calls a0 n progId ixPtr ixLen s s' h
   refine ⟨c, hc, fun hs hl hm x hx1 hx2 hx3 => ?_⟩
-  obtain ⟨Lt, hroom, hstack, hlt', wh, hup, hrest⟩ := hrun hs hl
+  obtain ⟨Lt, hroom, hstack, hlt', wh, hup, hrest, -⟩ := hrun hs hl
   have L := layout hc hs
   have l1 := L.drop
   have l2 := L.auth
