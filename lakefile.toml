@@ -5,7 +5,7 @@ defaultTargets = ["LeanDrop"]
 [[require]]
 name = "lean-svm"
 git = "https://github.com/aeyakovenko/lean-svm"
-rev = "0b534f9df7dbb53c39579a1c89f827b26ae20e42"
+rev = "1f8b0572a391a258e5c419b3c0f0830b5006d39e"
 
 [[lean_lib]]
 name = "LeanDrop"
