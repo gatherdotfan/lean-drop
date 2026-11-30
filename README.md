@@ -8,7 +8,7 @@ which Core collection the NFTs join. Anyone can then claim: they pay the price, 
 Metaplex Core create the next numbered NFT in the collection, owned by them.
 
 - **Mints real Core NFTs from Lean.** The program calls Metaplex Core's `CreateV1` itself, signing as
-  the collection's authority. As far as we know this is the first lean-svm program to call Metaplex.
+  the collection's authority.
 - **Proven counts.** Lean's kernel checks that, over any sequence of claims, a drop never mints more than
   its cap, counts exactly price × minted as collected, and numbers its NFTs 1, 2, 3, … with no number
   issued twice.
