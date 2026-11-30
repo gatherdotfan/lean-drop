@@ -22,6 +22,9 @@ machine state `SvmState`.
   does: the theorem is about every `cpiHandler`.
 * `handBack_keeps_the_drop`: a handing back that goes through changes no byte of the drop's 352 bytes
   of data. The program itself writes nothing there, and the drop's account is not given to Core.
+* `handBack_keeps_lengths`: so it keeps the lengths the drop records for its two prefixes within what
+  a drop opens with (`LeanDrop.VerifyNames.Lengths`), as a claim does
+  (`LeanDrop.VerifyFrame.claim_keeps_lengths`).
 * `handBack_gives_the_collection_to_the_recorded_creator`: and what the collection has as its update
   authority after is the 32 bytes the drop recorded as its creator before, which are the creator
   account's address before.
@@ -52,7 +55,7 @@ namespace LeanDrop.VerifyHandBack
 
 open LeanSVM LeanSVM.CPI LeanDrop.Verify LeanDrop.VerifyChecks LeanDrop.VerifyReceipts
   LeanDrop.VerifyWindow LeanDrop.VerifyWrites LeanDrop.VerifyFrame
-open LeanDrop.VerifyNames (readBytes_eq_of_mem_eq)
+open LeanDrop.VerifyNames (readBytes_eq_of_mem_eq Lengths)
 
 /-- Address arithmetic: sums of addresses read as natural numbers, then `omega`. -/
 local macro "aw" : tactic =>
@@ -452,6 +455,33 @@ theorem handBack_keeps_the_drop (a0 : AccountView) (progId : Ptr) (s s' : SvmSta
   have hd := dataPtr_toNat (A := b.drop) (by omega)
   rw [hd] at hx1 hx2
   exact hkeep hs.room x (by omega) (L.clear hstack (Or.inr ⟨hx1, hx2⟩))
+
+/-- **A handing back keeps the drop's lengths.** If the lengths the drop records are no more than a
+drop opens with (`Lengths`) when a handing back begins, they are no more when it has gone through: it
+changes no byte of the drop's data (`handBack_keeps_the_drop`). This is for any model of Metaplex Core,
+on the machine a handing back runs on (`HandBackSetting`).
+
+With `LeanDrop.VerifyWrites.openDrop_lengths` and `LeanDrop.VerifyFrame.claim_keeps_lengths` it covers
+every instruction the program has. Like them it is about an instruction that goes through: one that
+fails changes nothing on Solana, which discards what it wrote, and is not covered here. -/
+theorem handBack_keeps_lengths (a0 : AccountView) (progId : Ptr) (s s' : SvmState)
+    (h : handBack a0 progId s = .ok () s') :
+    ∃ b : HandBackAccounts, HandBackChecked s a0 progId b ∧
+      (HandBackSetting s b → Lengths s (AccountView.dataPtr b.drop) →
+        Lengths s' (AccountView.dataPtr b.drop)) := by
+  obtain ⟨b, hc, hkeep⟩ := handBack_keeps_the_drop a0 progId s s' h
+  refine ⟨b, hc, fun hs hl => ?_⟩
+  have L := handBack_layout hc hs
+  have l2 := L.auth
+  have hlt := b.auth.toNat_lt
+  have hd := dataPtr_toNat (A := b.drop) (by omega)
+  have e9 : (AccountView.dataPtr b.drop + offNameLen).toNat
+      = (AccountView.dataPtr b.drop).toNat + 9 := by
+    show (AccountView.dataPtr b.drop + 9).toNat = _; aw
+  have e10 : (AccountView.dataPtr b.drop + offUriLen).toNat
+      = (AccountView.dataPtr b.drop).toNat + 10 := by
+    show (AccountView.dataPtr b.drop + 10).toNat = _; aw
+  exact hl.of_frame (hkeep hs _ (by omega) (by omega)) (hkeep hs _ (by omega) (by omega))
 
 /-- **A handing back gives the collection to the creator the drop recorded.** A handing back that goes
 through at a state `s` passed its checks, and in the state it ends in the 32 bytes of the collection's

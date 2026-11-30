@@ -19,6 +19,10 @@ runs them over its machine state `SvmState`, byte by byte:
   `createData_run` adds what else it leaves: the stack pointer, and every byte outside the output and
   the scratch buffer.
 * `createData_ok`: it always runs, so the above is never about nothing.
+* `Lengths`: what `createData` needs of the drop it reads: that the two lengths the drop records are
+  no more than the 32 and 128 bytes a drop opens with. It is not assumed of a drop. An opening leaves
+  it so (`LeanDrop.VerifyWrites.openDrop_lengths`), and a claim and a handing back keep it
+  (`LeanDrop.VerifyFrame.claim_keeps_lengths`, `LeanDrop.VerifyHandBack.handBack_keeps_lengths`).
 
 Addresses are 64-bit and wrap, so every theorem that reads or writes a range says the range does not
 wrap around `2^64`, and those that copy say source and destination do not overlap.
@@ -521,10 +525,42 @@ theorem createV1_length (nb ub dg : List UInt8) :
   simp [createV1, dotJson, le32]
   omega
 
+/-- **The lengths a drop records are lengths a drop opens with.** `d` is where a drop's data is. The
+byte at `offNameLen` says how many of the 32 bytes at `offName` are the name prefix, and the byte at
+`offUriLen` how many of the 128 at `offUri` are the URI prefix: this says the first is no more than 32
+and the second no more than 128. `createData` copies the two prefixes by these lengths into 224 bytes,
+which is what those bounds fit.
+
+This is an invariant of a drop, not an assumption about one. It is so after the opening
+(`LeanDrop.VerifyWrites.openDrop_lengths`: `openChecks` refuses longer prefixes, and `openDrop` records
+the lengths it checked). And each of the two instructions that take an open drop leaves it so, if it
+was so before: a claim (`LeanDrop.VerifyFrame.claim_keeps_lengths`) and a handing back
+(`LeanDrop.VerifyHandBack.handBack_keeps_lengths`). The program has no other instruction, and an
+opening refuses a drop that is already open (`LeanDrop.VerifyChecks.OpenChecked.fresh`).
+
+Those three theorems are about instructions that go through: `openDrop`, `claim` or `handBack` ending
+in `.ok`. They say nothing of one that fails, and need not: Solana discards everything a failed
+instruction wrote, so the account is then as it was. That is the runtime's, and is not proven here.
+And each is about the drop the instruction is given as its drop. What an instruction on one drop
+could do to another drop's account, were it handed that account in some other place, they do not say:
+on Solana only the program that owns an account can change its data, which lean-svm's bound on what a
+called program may write does not model. -/
+structure Lengths (s : SvmState) (d : UInt64) : Prop where
+  /-- the name prefix is no longer than the 32 bytes a drop has for it -/
+  name : (s.readU8 (d + offNameLen)).toNat ≤ 32
+  /-- the URI prefix is no longer than the 128 bytes a drop has for it -/
+  uri : (s.readU8 (d + offUriLen)).toNat ≤ 128
+
+/-- It is about two bytes, so it is still so in any state where those two are as they were. -/
+theorem Lengths.of_frame {s t : SvmState} {d : UInt64} (h : Lengths s d)
+    (hn : t.mem (d + offNameLen) = s.mem (d + offNameLen))
+    (hu : t.mem (d + offUriLen) = s.mem (d + offUriLen)) : Lengths t d :=
+  ⟨by show (t.mem _).toNat ≤ 32; rw [hn]; exact h.name,
+   by show (t.mem _).toNat ≤ 128; rw [hu]; exact h.uri⟩
+
 /-- Everything `createData` does. -/
 theorem createData_run (data d number len : UInt64) (s s' : SvmState)
-    (hname : (s.readU8 (d + offNameLen)).toNat ≤ 32)
-    (huri : (s.readU8 (d + offUriLen)).toNat ≤ 128)
+    (hl : Lengths s d)
     (hdata : data.toNat + 224 ≤ 2 ^ 64)
     (hd : d.toNat + 352 ≤ 2 ^ 64)
     (hsp : 24 ≤ s.stackSp.toNat)
@@ -544,6 +580,7 @@ theorem createData_run (data d number len : UInt64) (s s' : SvmState)
     s'.stackSp = s.stackSp - 24 ∧
     (∀ x : UInt64, (x.toNat < data.toNat ∨ data.toNat + 224 ≤ x.toNat) →
       (x.toNat < s.stackSp.toNat - 24 ∨ s.stackSp.toNat ≤ x.toNat) → s'.mem x = s.mem x) := by
+  obtain ⟨hname, huri⟩ := hl
   unfold createData at h
   obtain ⟨_, _, h1, k1⟩ := bind_ok h
   obtain ⟨rfl, rfl⟩ := loadU8_ok h1
@@ -717,18 +754,17 @@ theorem createData_run (data d number len : UInt64) (s s' : SvmState)
     rw [B13.frame x hx1, e3 x (by ow hscb), hm1]
 
 /-- **`createData`.** For the drop whose account data is at `d`, with a name prefix of `nameLen ≤ 32`
-bytes and a URI prefix of `uriLen ≤ 128` bytes (what `open` checks before it records them), the
-`len ≤ 216` bytes written at `data` are exactly Metaplex Core's `CreateV1` for the name
-`prefix ++ number` and the URI `prefix ++ number ++ ".json"`, the number in decimal; and the drop's
-account data is untouched.
+bytes and a URI prefix of `uriLen ≤ 128` bytes (`Lengths`: what `open` checks before it records them,
+and what the drop's account says from then on), the `len ≤ 216` bytes written at `data` are exactly
+Metaplex Core's `CreateV1` for the name `prefix ++ number` and the URI `prefix ++ number ++ ".json"`,
+the number in decimal; and the drop's account data is untouched.
 
 The hypotheses: no address wraps around `2^64`, and the three regions do not overlap: the 224 bytes at
 `data`, the drop's 352 bytes at `d`, and the 24 bytes of scratch that `stackAlloc 24` takes just below
 `s.stackSp`. In the program `data` is what `stackAlloc 224` has just returned, so `s.stackSp = data`
 and the scratch is the 24 bytes just below `data`, which `hsd` allows. -/
 theorem createData_spec (data d number len : UInt64) (s s' : SvmState)
-    (hname : (s.readU8 (d + offNameLen)).toNat ≤ 32)
-    (huri : (s.readU8 (d + offUriLen)).toNat ≤ 128)
+    (hl : Lengths s d)
     (hdata : data.toNat + 224 ≤ 2 ^ 64)
     (hd : d.toNat + 352 ≤ 2 ^ 64)
     (hsp : 24 ≤ s.stackSp.toNat)
@@ -743,8 +779,7 @@ theorem createData_spec (data d number len : UInt64) (s s' : SvmState)
     len.toNat = (createV1 name uri).length ∧
     len.toNat ≤ 216 ∧
     (∀ x : UInt64, d.toNat ≤ x.toNat → x.toNat < d.toNat + 352 → s'.mem x = s.mem x) := by
-  obtain ⟨r1, r2, r3, _, r5⟩ := createData_run data d number len s s' hname huri hdata hd hsp hdd hsd
-    hsdr h
+  obtain ⟨r1, r2, r3, _, r5⟩ := createData_run data d number len s s' hl hdata hd hsp hdd hsd hsdr h
   exact ⟨r1, r2, r3, fun x h1 h2 => r5 x (by omega) (by omega)⟩
 
 /-! ## They always run

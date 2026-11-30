@@ -303,9 +303,20 @@ as lean-svm runs them:
   no plugins. They are at most 216 bytes, and building them leaves the drop's account as it was.
 - `createData_ok`: building them never fails.
 
-These assume that no address involved runs off the end of the 64-bit address space, that the prefixes'
-recorded lengths are within the 32 and 128 bytes an opening allows, and that the buffer being written, the
-drop's account and the stack's scratch space do not overlap.
+These assume that no address involved runs off the end of the 64-bit address space, and that the buffer
+being written, the drop's account and the stack's scratch space do not overlap. They also need the
+prefixes' recorded lengths to be within the 32 and 128 bytes a drop has for them (`Lengths`), which is
+not assumed of a drop but proven of every drop the program opened:
+
+- `openDrop_lengths`: an opening that goes through leaves the lengths it checked, which are in range.
+- `claim_keeps_lengths`, `handBack_keeps_lengths`: a claim or a handing back that goes through on a drop
+  whose lengths are in range leaves them in range.
+- `claim_names_the_nft`: so, of a whole claim: the bytes it has ready for Core when it calls it are
+  `createV1` of the drop's name prefix and the number of the NFT, and of its URI prefix, that number and
+  `.json`, the number being one more than the drop had minted.
+
+Each of these is about one instruction that goes through. That the next instruction finds the account
+as the last one left it is Solana's own rule for accounts, not a theorem here.
 
 **A claim changes nothing in a drop but its two counts** ([`LeanDrop/VerifyFrame.lean`](LeanDrop/VerifyFrame.lean)).
 Between reading a drop's counts and writing them back, a claim calls two other programs: the System
@@ -338,7 +349,8 @@ These assume:
   free to do anything;
 - that no account's data is over Solana's limit of 10 MiB, that the stack lies below the input with 1,544
   bytes free, and that the input is below 2^48, as on Solana (`Setting`);
-- that the prefix lengths recorded in the drop are within the 32 and 128 bytes an opening allows.
+- that the prefix lengths recorded in the drop are in range (`Lengths`), which holds of every drop this
+  program opened: see above.
 
 **The time to start and the time to stop** ([`LeanDrop/VerifyWindow.lean`](LeanDrop/VerifyWindow.lean), with
 additions to the files above).
