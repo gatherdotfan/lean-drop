@@ -450,10 +450,17 @@ listed above as not proven and which `make diff` tests.
 - Nobody can change the collection or an NFT in it, ever: not its name, not its URI, not its royalties.
   That rules out a drop whose NFTs are revealed or corrected later.
 - Royalties are the only plugin a drop's collection can have.
-- Someone who sees a claim before it lands can send a lamport to the new NFT's address, and that claim
-  then fails: Core will not make an NFT at an address that holds lamports. Nothing is lost, and the buyer
-  claims again with a new address. (An opening is not open to this: it sends whatever is at its
-  collection's address to the payer first.)
+- **A claim can be blocked by sending a lamport to the new NFT's address before the claim lands.** Core
+  will not make an NFT at an address that holds lamports, so that claim fails. Nothing is lost: no price
+  is taken, and the buyer claims again with a new address. It takes seeing the claim before it lands,
+  since the address is new with each claim, and it has to be done again for every claim.
+
+  *Not fixed yet.* An opening is not open to this, because it sends whatever is at its collection's
+  address to the payer first. A claim can do the same: the new NFT's keypair signs the claim, so the
+  program can have the System program move what is at that address to the buyer before it calls Core.
+  What that costs is in the proofs: it puts one more call to another program inside a claim, and the
+  theorems that a claim's calls leave the drop's account alone (`LeanDrop/VerifyFrame.lean`) have to be
+  redone around it.
 - No allowlist, one NFT per claim.
 - A limit per wallet is per wallet. Someone with many wallets has that many limits.
 - A wallet that makes its receipt the wrong size cannot claim from that drop: no one can resize or close

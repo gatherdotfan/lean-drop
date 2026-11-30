@@ -700,7 +700,11 @@ prefix and the number in decimal; the URI its URI prefix, the number and ".json"
   storeU8 e 5 0           -- no plugins
   return 6 + nameTotal + 4 + uriTotal + 1
 
-/-- The price to the treasury, and NFT `number` from Metaplex Core to the buyer. -/
+/-- The price to the treasury, and NFT `number` from Metaplex Core to the buyer.
+
+Not done here, and a known limit (see the README): Core will not make an asset at an address that holds
+lamports, and this does not first send what is at the new asset's address to the buyer, as an opening
+does for its collection's. Someone who sees a claim before it lands can make it fail that way. -/
 @[inline] def payAndMint (c : ClaimAccounts) (number price : UInt64) : SolanaM Unit := do
   let d := AccountView.dataPtr c.drop
   if price != 0 then
