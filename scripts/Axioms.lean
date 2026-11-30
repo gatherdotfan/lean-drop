@@ -1,5 +1,6 @@
 import LeanDrop.Math
 import LeanDrop.Verify
+import LeanDrop.VerifyChecks
 -- What each theorem rests on: Lean's own axioms at most, and no `sorryAx` anywhere.
 -- The model (LeanDrop.Math): any sequence of claims on a drop
 #print axioms LeanDrop.Math.claim_sound
@@ -16,3 +17,6 @@ import LeanDrop.Verify
 #print axioms LeanDrop.Verify.claimStep_ok
 #print axioms LeanDrop.Verify.claimStep_succeeds
 #print axioms LeanDrop.Verify.claimStep_sold_out
+-- The account checks (LeanDrop.VerifyChecks), as lean-svm runs them
+#print axioms LeanDrop.VerifyChecks.claimAccounts_ok
+#print axioms LeanDrop.VerifyChecks.openChecks_ok

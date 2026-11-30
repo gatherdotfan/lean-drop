@@ -57,7 +57,7 @@ wrapper) are passed as Core's own address, which is how Core reads an absent acc
 
 ## What is proven
 
-Two layers, both checked by Lean's kernel, with no `sorry` and no axiom of our own (`make proofs` prints
+Three layers, all checked by Lean's kernel, with no `sorry` and no axiom of our own (`make proofs` prints
 what each theorem rests on: Lean's `propext`, `Quot.sound` and `Classical.choice` at most).
 
 **The model** ([`LeanDrop/Math.lean`](LeanDrop/Math.lean)): a drop as four numbers and a claim as a step
@@ -82,9 +82,21 @@ theorems are about those functions as lean-svm runs them, with 64-bit words, not
   The count of SOL collected can never overflow and stop a sale.
 - `claimStep_sold_out`: on a drop that has minted its cap, it never does.
 
+**The account checks** ([`LeanDrop/VerifyChecks.lean`](LeanDrop/VerifyChecks.lean)). Each instruction begins
+with checks that only read: `claimAccounts` and `openChecks`. Of those functions as lean-svm runs them:
+
+- `claimAccounts_ok`: a claim's checks change nothing, and if they pass then its eight accounts are the
+  instruction's first eight, each a full entry (none is named twice); the buyer signed; the drop is
+  writable, this program's, of a drop's size and opened; the two programs are the System program and
+  Metaplex Core; and the treasury and the collection are the ones the drop recorded when it opened.
+- `openChecks_ok`: likewise for an opening. The drop's own account signed, is this program's, of a drop's
+  size and not opened before; the prefixes fit and the data is exactly as long as they say; `openStep`
+  passed; and the collection is an account of Metaplex Core's that is marked as a collection.
+
 **Not proven, and tested instead:**
 
-- The account checks: which accounts an instruction accepts.
+- That the account checks are enough. Each is proven to do what it says; that no misuse gets past them is
+  a claim about every possible misuse, which these theorems do not make. The tests try the ones we know.
 - That SOL and NFTs really move. The System program and Metaplex Core are trusted, and lean-svm's proof
   model has no description of Core.
 - The NFT's name and URI: the decimal digits and the bytes handed to Core.

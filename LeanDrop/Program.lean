@@ -211,9 +211,23 @@ program's address standing in their place. -/
   let rc ← sysInvokeSignedC buf infos 6 signersArr 1
   SolanaM.require (rc == 0) rc
 
-/-! ## Instructions -/
+/-! ## Instructions
 
-@[noinline] def openDrop (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) : SolanaM Unit := do
+Each instruction is in parts, so that of each part it can be said, and proven, what it does: the checks,
+which only read; the arithmetic above; the name; and the writes. -/
+
+/-- What an opening was given, once checked. -/
+structure OpenArgs where
+  drop : AccountView
+  treasury : AccountView
+  collection : AccountView
+  nameLen : UInt64
+  uriLen : UInt64
+  cap : UInt64
+  price : UInt64
+
+/-- The checks of an opening. They only read. -/
+@[noinline] def openChecks (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) : SolanaM OpenArgs := do
   SolanaM.require (ixLen >= 20) Err.invalidInstructionData
   let drop := a0
   AccountView.requireNonDup drop
@@ -224,33 +238,50 @@ program's address standing in their place. -/
   SolanaM.require (← pubkeyEq (AccountView.ownerPtr drop) progId) Err.illegalOwner
   SolanaM.require ((← AccountView.dataLen drop) == dropSize) Err.invalidAccountData
   SolanaM.require ((← loadU64 (AccountView.dataPtr drop) offMagic) == 0) Err.accountAlreadyInitialized
-  let bump ← loadU8 ixPtr 1
-  let nameLen ← loadU8 ixPtr 2
-  let uriLen ← loadU8 ixPtr 3
+  let nameLen := (← loadU8 ixPtr 2).toUInt64
+  let uriLen := (← loadU8 ixPtr 3).toUInt64
   let cap ← loadU64 ixPtr 4
   let price ← loadU64 ixPtr 12
-  SolanaM.require (nameLen.toUInt64 <= maxName && uriLen.toUInt64 <= maxUri) Err.invalidArgument
-  SolanaM.require (ixLen == 20 + nameLen.toUInt64 + uriLen.toUInt64) Err.invalidInstructionData
+  SolanaM.require (nameLen <= maxName && uriLen <= maxUri) Err.invalidArgument
+  SolanaM.require (ixLen == 20 + nameLen + uriLen) Err.invalidInstructionData
   openStep cap price
   -- the collection is one of Metaplex Core's
   SolanaM.require (← isCoreKey (AccountView.ownerPtr collection)) Err.illegalOwner
   SolanaM.require ((← AccountView.dataLen collection) >= 33) Err.invalidAccountData
   SolanaM.require ((← AccountView.readDataU8 collection 0) == coreKeyCollection) Err.invalidAccountData
-  let d := AccountView.dataPtr drop
-  storeU64 d offMagic magic
+  return ⟨drop, treasury, collection, nameLen, uriLen, cap, price⟩
+
+@[noinline] def openDrop (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) : SolanaM Unit := do
+  let o ← openChecks a0 progId ixPtr ixLen
+  let d := AccountView.dataPtr o.drop
+  let bump ← loadU8 ixPtr 1
+  pubkeyCopy (d + offTreasury) (AccountView.keyPtr o.treasury)
+  pubkeyCopy (d + offCollection) (AccountView.keyPtr o.collection)
+  memcpy (d + offName) (ixPtr + 20) o.nameLen
+  memcpy (d + offUri) (ixPtr + 20 + o.nameLen) o.uriLen
   storeU8 d offBump bump
-  storeU8 d offNameLen nameLen
-  storeU8 d offUriLen uriLen
-  storeU64 d offCap cap
-  storeU64 d offPrice price
+  storeU8 d offNameLen o.nameLen.toUInt8
+  storeU8 d offUriLen o.uriLen.toUInt8
+  -- the counts last: a drop opens with its cap and price, nothing minted and nothing collected
+  storeU64 d offMagic magic
+  storeU64 d offCap o.cap
+  storeU64 d offPrice o.price
   storeU64 d offMinted 0
   storeU64 d offCollected 0
-  pubkeyCopy (d + offTreasury) (AccountView.keyPtr treasury)
-  pubkeyCopy (d + offCollection) (AccountView.keyPtr collection)
-  memcpy (d + offName) (ixPtr + 20) nameLen.toUInt64
-  memcpy (d + offUri) (ixPtr + 20 + nameLen.toUInt64) uriLen.toUInt64
 
-@[noinline] def claim (a0 : AccountView) (progId : Ptr) : SolanaM Unit := do
+/-- The accounts of a claim, once checked. -/
+structure ClaimAccounts where
+  buyer : AccountView
+  drop : AccountView
+  auth : AccountView
+  treasury : AccountView
+  collection : AccountView
+  asset : AccountView
+  sysProg : AccountView
+  coreProg : AccountView
+
+/-- The checks of a claim. They only read. -/
+@[noinline] def claimAccounts (a0 : AccountView) (progId : Ptr) : SolanaM ClaimAccounts := do
   let buyer := a0
   AccountView.requireNonDup buyer
   let drop ← nextDistinct buyer
@@ -266,26 +297,21 @@ program's address standing in their place. -/
   SolanaM.require (← isCoreKey (AccountView.keyPtr coreProg)) Err.incorrectProgramId
   requireRecorded drop treasury offTreasury
   requireRecorded drop collection offCollection
-  let d := AccountView.dataPtr drop
-  let minted ← loadU64 d offMinted
-  let cap ← loadU64 d offCap
-  let price ← loadU64 d offPrice
-  let collected ← loadU64 d offCollected
-  let bump ← loadU8 d offBump
+  return ⟨buyer, drop, auth, treasury, collection, asset, sysProg, coreProg⟩
+
+/-- Core's `CreateV1` data for NFT `number` of the drop whose account data is at `d`, written at `data`,
+which has 224 bytes; returns its length. It is `[0, 0, name, uri, 0]`: CreateV1, kept in the account,
+the name and the URI each as a 32-bit length and its bytes, and no plugins. The name is the drop's name
+prefix and the number in decimal; the URI its URI prefix, the number and ".json". At most
+6 + (32 + 20) + 4 + (128 + 20 + 5) + 1 = 216 bytes. -/
+@[inline] def createData (data d : Ptr) (number : UInt64) : SolanaM UInt64 := do
   let nameLen := (← loadU8 d offNameLen).toUInt64
   let uriLen := (← loadU8 d offUriLen).toUInt64
-  -- which NFT this is, and the counts after (claimStep)
-  let (number, newCollected) ← claimStep minted cap price collected
-  -- the price, to the treasury
-  if price != 0 then
-    systemTransfer sysProg buyer treasury price
   -- the number, in decimal: `digits` of them from `num`
   let scratch ← stackAlloc 24
   let first ← writeDigits scratch 20 number 20
   let num := scratch + first
   let digits := 20 - first
-  -- Core's CreateV1: [0, 0, name, uri, 0], at most 6 + 52 + 4 + 153 + 1 = 216 bytes
-  let data ← stackAlloc 224
   storeU8 data 0 0
   storeU8 data 1 0
   let nameTotal := nameLen + digits
@@ -301,14 +327,35 @@ program's address standing in their place. -/
   storeU32 e 0 0x6f736a2e -- ".jso"
   storeU8 e 4 0x6e        -- "n"
   storeU8 e 5 0           -- no plugins
+  return 6 + nameTotal + 4 + uriTotal + 1
+
+/-- The price to the treasury, and NFT `number` from Metaplex Core to the buyer. -/
+@[inline] def payAndMint (c : ClaimAccounts) (number price : UInt64) : SolanaM Unit := do
+  let d := AccountView.dataPtr c.drop
+  if price != 0 then
+    systemTransfer c.sysProg c.buyer c.treasury price
+  let bump ← loadU8 d offBump
+  let data ← stackAlloc 224
+  let dataLen ← createData data d number
   let accs ← stackAlloc 48
-  storeU64 accs 0  coreProg
-  storeU64 accs 8  asset
-  storeU64 accs 16 collection
-  storeU64 accs 24 auth
-  storeU64 accs 32 buyer
-  storeU64 accs 40 sysProg
-  coreCreateSigned accs data (6 + nameTotal + 4 + uriTotal + 1) (AccountView.keyPtr drop) bump
+  storeU64 accs 0  c.coreProg
+  storeU64 accs 8  c.asset
+  storeU64 accs 16 c.collection
+  storeU64 accs 24 c.auth
+  storeU64 accs 32 c.buyer
+  storeU64 accs 40 c.sysProg
+  coreCreateSigned accs data dataLen (AccountView.keyPtr c.drop) bump
+
+@[noinline] def claim (a0 : AccountView) (progId : Ptr) : SolanaM Unit := do
+  let c ← claimAccounts a0 progId
+  let d := AccountView.dataPtr c.drop
+  let minted ← loadU64 d offMinted
+  let cap ← loadU64 d offCap
+  let price ← loadU64 d offPrice
+  let collected ← loadU64 d offCollected
+  -- which NFT this is, and the counts after (claimStep)
+  let (number, newCollected) ← claimStep minted cap price collected
+  payAndMint c number price
   storeU64 d offMinted number
   storeU64 d offCollected newCollected
 
