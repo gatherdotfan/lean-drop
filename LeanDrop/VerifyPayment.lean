@@ -362,7 +362,7 @@ the stack is below them with room, and the System program's account is the Syste
 the System program as lean-svm models it, `payAndMint` reaches the minting in a state `t` where, as
 numbers and against the state `s` it began in: the buyer had the price; the treasury has the price
 more; the buyer has the price less and what was at the asset's address more; and the asset has
-nothing. Above the stack nothing else has changed. -/
+nothing. Above the stack nothing else has changed, and the model of the other programs is as it was. -/
 theorem payAndMint_moves_to_mint {c : ClaimAccounts} {number price : UInt64} {s s' : SvmState}
     (h : payAndMint c number price s = .ok () s') (L : Layout s c)
     (hroom : 400 ≤ s.stackSp.toNat) (hstack : s.stackSp.toNat ≤ c.buyer.toNat)
@@ -376,15 +376,17 @@ theorem payAndMint_moves_to_mint {c : ClaimAccounts} {number price : UInt64} {s 
         = (s.readU64 (c.buyer + ABI.accLamportsOffset)).toNat
           + (s.readU64 (c.asset + ABI.accLamportsOffset)).toNat ∧
       t.readU64 (c.asset + ABI.accLamportsOffset) = 0 ∧
-      ∀ x : UInt64, s.stackSp.toNat ≤ x.toNat →
+      (∀ x : UInt64, s.stackSp.toNat ≤ x.toNat →
         (x.toNat < c.buyer.toNat + 72 ∨ c.buyer.toNat + 80 ≤ x.toNat) →
         (x.toNat < c.treasury.toNat + 72 ∨ c.treasury.toNat + 80 ≤ x.toNat) →
-        (x.toNat < c.asset.toNat + 72 ∨ c.asset.toNat + 80 ≤ x.toNat) → t.mem x = s.mem x := by
+        (x.toNat < c.asset.toNat + 72 ∨ c.asset.toNat + 80 ≤ x.toNat) → t.mem x = s.mem x) ∧
+      t.cpiHandler = s.cpiHandler := by
   obtain ⟨s1, s2, hpay, hsweep, hmint⟩ := payAndMint_steps h
   obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8⟩ := L
   -- the payment, if there is one
   have P : s1.stackSp.toNat ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ s1.stackSp.toNat + 200 ∧
       SystemModelled s1 ∧ IsSystem s1 (AccountView.keyPtr c.sysProg) ∧
+      s1.cpiHandler = s.cpiHandler ∧
       price.toNat ≤ (s.readU64 (c.buyer + ABI.accLamportsOffset)).toNat ∧
       (s1.readU64 (c.treasury + ABI.accLamportsOffset)).toNat
         = (s.readU64 (c.treasury + ABI.accLamportsOffset)).toNat + price.toNat ∧
@@ -395,13 +397,15 @@ theorem payAndMint_moves_to_mint {c : ClaimAccounts} {number price : UInt64} {s 
         (x.toNat < c.treasury.toNat + 72 ∨ c.treasury.toNat + 80 ≤ x.toNat) → s1.mem x = s.mem x := by
     rcases hpay with ⟨hz, rfl⟩ | ⟨-, hpay⟩
     · have hz' : price.toNat = 0 := by rw [hz]; rfl
-      exact ⟨Nat.le_refl _, by omega, hmodel, hsys, by omega, by omega, by omega, fun _ _ _ _ => rfl⟩
+      exact ⟨Nat.le_refl _, by omega, hmodel, hsys, rfl, by omega, by omega, by omega,
+        fun _ _ _ _ => rfl⟩
     · obtain ⟨hhas, -, hb, ht, hsp1, hfr⟩ := systemTransfer_moves hpay hmodel hsys (by omega)
         (by omega) (by omega) (by omega) (by omega)
       exact ⟨by omega, by omega, hmodel.of_handler (systemTransfer_handler hpay (by omega)),
         isSystem_of_frame hsys (by omega) fun x h1 h2 => hfr x (by omega) (by omega) (by omega),
+        systemTransfer_handler hpay (by omega),
         hhas, ht, hb, fun x hx h1 h2 => hfr x (by omega) h1 h2⟩
-  obtain ⟨p1, p2, hmodel1, hsys1, hhas, ht1, hb1, hfr1⟩ := P
+  obtain ⟨p1, p2, hmodel1, hsys1, hh1, hhas, ht1, hb1, hfr1⟩ := P
   -- the payment leaves what is at the asset's address
   have ha1 : s1.readU64 (c.asset + ABI.accLamportsOffset)
       = s.readU64 (c.asset + ABI.accLamportsOffset) :=
@@ -409,7 +413,8 @@ theorem payAndMint_moves_to_mint {c : ClaimAccounts} {number price : UInt64} {s 
   -- the sweep, if there is anything to sweep
   rcases hsweep with ⟨hz, rfl⟩ | ⟨-, hsw⟩
   · have hz' : (s.readU64 (c.asset + ABI.accLamportsOffset)).toNat = 0 := by rw [← ha1, hz]; rfl
-    exact ⟨s1, hmint, p1, by omega, hhas, ht1, by omega, hz, fun x hx h1 h2 _ => hfr1 x hx h1 h2⟩
+    exact ⟨s1, hmint, p1, by omega, hhas, ht1, by omega, hz, fun x hx h1 h2 _ => hfr1 x hx h1 h2,
+      hh1⟩
   · obtain ⟨-, -, -, hb2, hsp2, hfr2⟩ := systemTransfer_moves hsw hmodel1 hsys1 (by omega)
       (by omega) (by omega) (by omega) (by omega)
     have hz := systemTransfer_all hsw hmodel1 hsys1 (by omega) (by omega) (by omega) (by omega)
@@ -420,7 +425,8 @@ theorem payAndMint_moves_to_mint {c : ClaimAccounts} {number price : UInt64} {s 
       lamports_congr (by omega) fun y hy1 hy2 => hfr2 y (by omega) (by omega) (by omega)
     rw [ha1] at hb2
     exact ⟨s2, hmint, by omega, by omega, hhas, by rw [ht2]; exact ht1, by omega, hz,
-      fun x hx h1 h2 h3 => (hfr2 x (by omega) h3 h1).trans (hfr1 x hx h1 h2)⟩
+      fun x hx h1 h2 h3 => (hfr2 x (by omega) h3 h1).trans (hfr1 x hx h1 h2),
+      (systemTransfer_handler hsw (by omega)).trans hh1⟩
 
 /-- What the System program moved before Metaplex Core was called, and that Core's call leaves the
 treasury's lamports, in any state where the accounts are laid out as a claim's are, the stack is below
@@ -447,7 +453,7 @@ theorem payAndMint_moves_of_layout {c : ClaimAccounts} {number price : UInt64}
         (x.toNat < c.buyer.toNat + 72 ∨ c.buyer.toNat + 80 ≤ x.toNat) →
         (x.toNat < c.treasury.toNat + 72 ∨ c.treasury.toNat + 80 ≤ x.toNat) →
         (x.toNat < c.asset.toNat + 72 ∨ c.asset.toNat + 80 ≤ x.toNat) → t.mem x = s.mem x := by
-  obtain ⟨t0, hmint, hsp1, hsp2, hhas, ht, hb, hz, hfr⟩ :=
+  obtain ⟨t0, hmint, hsp1, hsp2, hhas, ht, hb, hz, hfr, -⟩ :=
     payAndMint_moves_to_mint h L (by omega) hstack hsys hmodel
   obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8⟩ := L
   have hlt := c.auth.toNat_lt

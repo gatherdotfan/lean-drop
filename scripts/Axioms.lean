@@ -11,6 +11,7 @@ import LeanDrop.VerifyFrame
 import LeanDrop.VerifyPayment
 import LeanDrop.VerifyHandBack
 import LeanDrop.VerifyHistory
+import LeanDrop.VerifyCore
 -- What each theorem rests on: Lean's own axioms at most, and no `sorryAx` anywhere.
 -- The model (LeanDrop.Math): any sequence of claims on a drop
 #print axioms LeanDrop.Math.claim_sound
@@ -245,3 +246,62 @@ import LeanDrop.VerifyHistory
 #print axioms LeanDrop.VerifyHistory.parseIxOnly_ok
 #print axioms LeanDrop.VerifyHistory.entrypoint_ok
 #print axioms LeanDrop.VerifyHistory.entrypoint_step
+-- What the calls to Metaplex Core leave if Core is as LeanDrop.CoreModel models it (LeanDrop.VerifyCore).
+-- These are about Core as modelled, and about instructions that go through. That a machine can be so:
+-- the System program as lean-svm models it and Core as modelled do not clash
+#print axioms LeanDrop.VerifyCore.modelled_with_handler
+-- the model's writes, and reading them back as lean-svm reads memory
+#print axioms LeanDrop.VerifyCore.write_outside
+#print axioms LeanDrop.VerifyCore.write_inside
+#print axioms LeanDrop.VerifyCore.apply_outside
+#print axioms LeanDrop.VerifyCore.apply_nth
+#print axioms LeanDrop.VerifyCore.bytes_eq_readBytes
+#print axioms LeanDrop.VerifyCore.readBytes_of_getD
+#print axioms LeanDrop.VerifyCore.readU32_of_le32
+#print axioms LeanDrop.VerifyCore.readU64_of_le64
+#print axioms LeanDrop.VerifyCore.memReadU64_write_le64
+-- what lean-svm lets a called program write of an account it was given as writable
+#print axioms LeanDrop.VerifyCore.cpiAccountWritable_owner
+#print axioms LeanDrop.VerifyCore.cpiAccountWritable_len
+#print axioms LeanDrop.VerifyCore.cpiAccountWritable_data
+-- a claim: the call it makes to Core in full, the model's `createAsset` when it goes through, what
+-- lean-svm commits of what it writes, and the claim end to end
+#print axioms LeanDrop.VerifyFrame.createData_handler
+#print axioms LeanDrop.VerifyCore.coreCreateSigned_call
+#print axioms LeanDrop.VerifyCore.createAsset_zero
+#print axioms LeanDrop.VerifyCore.asset_commit
+#print axioms LeanDrop.VerifyCore.coreCreateSigned_made
+#print axioms LeanDrop.VerifyCore.claim_makes_the_nft
+-- that the drop's count and the collection's go up together: this one uses `claim_is_the_model's`
+-- above, and so rests on lean-svm's bv_decide lemmas as that does
+#print axioms LeanDrop.VerifyCore.claim_counts_with_the_collection
+-- a handing back: the call it makes to Core, the model's `updateCollection` when it goes through, and
+-- that it changes nothing but the collection's update authority
+#print axioms LeanDrop.VerifyCore.coreUpdateCollectionSigned_call
+#print axioms LeanDrop.VerifyCore.updateCollection_zero
+#print axioms LeanDrop.VerifyCore.coreUpdateCollectionSigned_made
+#print axioms LeanDrop.VerifyCore.handBack_changes_only_the_authority
+-- an opening: the call it makes to Core in full, the model's `createCollection` when it goes through,
+-- what lean-svm commits of what it writes, the opening around its call, and the opening end to end,
+-- with no royalty creators and with some
+#print axioms LeanDrop.VerifyCore.createCollection_zero
+#print axioms LeanDrop.VerifyCore.coreCreateCollectionSigned_call
+#print axioms LeanDrop.VerifyCore.collection_commit
+#print axioms LeanDrop.VerifyCore.coreCreateCollectionSigned_made
+#print axioms LeanDrop.VerifyCore.collectionData_handler
+#print axioms LeanDrop.VerifyCore.openDrop_around_its_call
+#print axioms LeanDrop.VerifyCore.collData_plain
+#print axioms LeanDrop.VerifyCore.collData_royalties
+#print axioms LeanDrop.VerifyCore.openDrop_makes
+#print axioms LeanDrop.VerifyCore.openDrop_makes_the_collection
+#print axioms LeanDrop.VerifyCore.openDrop_makes_the_collection_with_royalties
+-- that a collection has room for its counts, which a claim's theorem takes of the state it begins in:
+-- an opening leaves it so, with royalties or without, and a handing back keeps it so and keeps the counts
+#print axioms LeanDrop.VerifyCore.CollectionFits.counts_within
+#print axioms LeanDrop.VerifyCore.CollectionFits.of_lengths
+#print axioms LeanDrop.VerifyCore.collectionFits_of_data
+#print axioms LeanDrop.VerifyCore.Opened.fits
+#print axioms LeanDrop.VerifyCore.Opened.fits_with_royalties
+#print axioms LeanDrop.VerifyCore.openDrop_leaves_room_for_the_counts
+#print axioms LeanDrop.VerifyCore.openDrop_with_royalties_leaves_room_for_the_counts
+#print axioms LeanDrop.VerifyCore.handBack_keeps_room_for_the_counts

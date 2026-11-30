@@ -240,9 +240,11 @@ collection (`coreUpdateCollectionSigned`, signed for the seeds "auth", the drop'
 in the drop's account, from some state `t0` to the state it ends in); and in that state it found the
 32 bytes of the collection's data after the first to be the creator account's address.
 
-The last part is what it leaves alone: given 576 bytes of stack to take, every byte above the stack
-that is clear of the five accounts Core is given (`LeanDrop.VerifyFrame.Clear`) is after it as it was
-before, whatever Core does. -/
+The part before the last is what it leaves alone: given 576 bytes of stack to take, every byte above
+the stack that is clear of the five accounts Core is given (`LeanDrop.VerifyFrame.Clear`) is after it
+as it was before, whatever Core does. The last is the state `t0` the call to Core begins in: the
+model of the other programs is as it was, 80 bytes of stack are taken, everything above the stack is
+as it was, and the five accounts' addresses are at `accs`, which is where the stack pointer is. -/
 theorem handBack_run (a0 : AccountView) (progId : Ptr) (s s' : SvmState)
     (h : handBack a0 progId s = .ok () s') :
     ∃ (b : HandBackAccounts) (s1 t0 : SvmState) (accs : UInt64),
@@ -253,7 +255,14 @@ theorem handBack_run (a0 : AccountView) (progId : Ptr) (s s' : SvmState)
       SameKey s' (AccountView.dataPtr b.collection + 1) (AccountView.keyPtr b.creator) ∧
       (576 ≤ s.stackSp.toNat → ∀ x : UInt64, s.stackSp.toNat ≤ x.toNat →
         (∀ A ∈ [b.coreProg, b.collection, b.creator, b.auth, b.sysProg],
-          Clear s 0 s.stackSp.toNat A x) → s'.mem x = s.mem x) := by
+          Clear s 0 s.stackSp.toNat A x) → s'.mem x = s.mem x) ∧
+      (576 ≤ s.stackSp.toNat →
+        t0.cpiHandler = s.cpiHandler ∧ t0.stackSp.toNat + 80 = s.stackSp.toNat ∧
+        accs.toNat = t0.stackSp.toNat ∧
+        (∀ y : UInt64, s.stackSp.toNat ≤ y.toNat → t0.mem y = s.mem y) ∧
+        t0.readU64 (accs + 0) = b.coreProg ∧ t0.readU64 (accs + 8) = b.collection ∧
+        t0.readU64 (accs + 16) = b.creator ∧ t0.readU64 (accs + 24) = b.auth ∧
+        t0.readU64 (accs + 32) = b.sysProg) := by
   unfold handBack at h
   obtain ⟨b, s1, h1, h⟩ := bind_ok h
   obtain ⟨rfl, hc⟩ := handBackAccounts_ok _ _ _ _ _ h1
@@ -276,7 +285,48 @@ theorem handBack_run (a0 : AccountView) (progId : Ptr) (s s' : SvmState)
   obtain ⟨rfl, hsame⟩ := pubkeyEq_ok h1
   obtain ⟨hyes, rfl⟩ := require_ok' h
   clear h1 h
-  refine ⟨b, s1, u5, accs, hc, hrule, hcall, hsame hyes, fun hroom x hx hclear => ?_⟩
+  refine ⟨b, s1, u5, accs, hc, hrule, hcall, hsame hyes, ?_⟩
+  -- up to the call: the check that the drop is over writes only the clock, to the stack, and the
+  -- five accounts' addresses are written below it
+  have key : 576 ≤ s.stackSp.toNat →
+      u5.cpiHandler = s.cpiHandler ∧ u5.stackSp.toNat + 80 = s.stackSp.toNat ∧
+      accs.toNat = u5.stackSp.toNat ∧
+      (∀ y : UInt64, s.stackSp.toNat ≤ y.toNat → u5.mem y = s.mem y) ∧
+      u5.readU64 (accs + 0) = b.coreProg ∧ u5.readU64 (accs + 8) = b.collection ∧
+      u5.readU64 (accs + 16) = b.creator ∧ u5.readU64 (accs + 24) = b.auth ∧
+      u5.readU64 (accs + 32) = b.sysProg := by
+    intro hroom
+    have hlt := s.stackSp.toNat_lt
+    obtain ⟨-, -, hsp1, W⟩ := handBackRule_ok hrule (by omega)
+    obtain ⟨haccs, hsp2, hmem2, hh2⟩ := stackAlloc_ok (k := 40) ha (by decide) rfl (by omega)
+    have hA2 : accs.toNat + 40 ≤ 2 ^ 64 := by omega
+    have T4 : Touch u4 u5 (accs.toNat + 32) (accs.toNat + 40) := storeU64_touch w4 (by aw) (by aw) hA2
+    have T3 : Touch u3 u5 (accs.toNat + 24) (accs.toNat + 40) :=
+      (storeU64_touch w3 (by aw) (by aw) hA2).trans (T4.mono (by omega) (by omega))
+    have T2 : Touch u2 u5 (accs.toNat + 16) (accs.toNat + 40) :=
+      (storeU64_touch w2 (by aw) (by aw) hA2).trans (T3.mono (by omega) (by omega))
+    have T1 : Touch u1 u5 (accs.toNat + 8) (accs.toNat + 40) :=
+      (storeU64_touch w1 (by aw) (by aw) hA2).trans (T2.mono (by omega) (by omega))
+    have T0 : Touch s2 u5 accs.toNat (accs.toNat + 40) :=
+      (storeU64_touch w0 (by aw) (by aw) hA2).trans (T1.mono (by omega) (by omega))
+    have r0 : u5.readU64 (accs + 0) = b.coreProg :=
+      (T1.readU64 (a := accs + 0) (by aw) (by aw)).trans (storeU64_read w0 (by aw))
+    have r1 : u5.readU64 (accs + 8) = b.collection :=
+      (T2.readU64 (a := accs + 8) (by aw) (by aw)).trans (storeU64_read w1 (by aw))
+    have r2 : u5.readU64 (accs + 16) = b.creator :=
+      (T3.readU64 (a := accs + 16) (by aw) (by aw)).trans (storeU64_read w2 (by aw))
+    have r3 : u5.readU64 (accs + 24) = b.auth :=
+      (T4.readU64 (a := accs + 24) (by aw) (by aw)).trans (storeU64_read w3 (by aw))
+    have r4 : u5.readU64 (accs + 32) = b.sysProg := storeU64_read w4 (by aw)
+    have hup : ∀ y : UInt64, s.stackSp.toNat ≤ y.toNat → u5.mem y = s.mem y := by
+      intro y hy
+      rw [T0.frame y (by omega), hmem2]
+      exact W.frame y (Or.inr hy)
+    have hsp5 : u5.stackSp.toNat = accs.toNat := by rw [T0.sp, hsp2]
+    exact ⟨T0.handler.trans (hh2.trans W.handler), by omega, hsp5.symm, hup, r0, r1, r2, r3, r4⟩
+  refine ⟨fun hroom x hx hclear => ?_, key⟩
+  obtain ⟨-, hsp80, hsp5, hup, r0, r1, r2, r3, r4⟩ := key hroom
+  replace hsp5 := hsp5.symm
   have k0 := hclear b.coreProg (by simp)
   have k1 := hclear b.collection (by simp)
   have k2 := hclear b.creator (by simp)
@@ -284,40 +334,10 @@ theorem handBack_run (a0 : AccountView) (progId : Ptr) (s s' : SvmState)
   have k4 := hclear b.sysProg (by simp)
   clear hclear
   have hlt := s.stackSp.toNat_lt
-  -- the check that the drop is over writes only the clock, to the stack
-  obtain ⟨-, -, hsp1, W⟩ := handBackRule_ok hrule (by omega)
-  obtain ⟨haccs, hsp2, hmem2, -⟩ := stackAlloc_ok (k := 40) ha (by decide) rfl (by omega)
-  clear ha
-  have hA2 : accs.toNat + 40 ≤ 2 ^ 64 := by omega
-  have T4 : Touch u4 u5 (accs.toNat + 32) (accs.toNat + 40) := storeU64_touch w4 (by aw) (by aw) hA2
-  have T3 : Touch u3 u5 (accs.toNat + 24) (accs.toNat + 40) :=
-    (storeU64_touch w3 (by aw) (by aw) hA2).trans (T4.mono (by omega) (by omega))
-  have T2 : Touch u2 u5 (accs.toNat + 16) (accs.toNat + 40) :=
-    (storeU64_touch w2 (by aw) (by aw) hA2).trans (T3.mono (by omega) (by omega))
-  have T1 : Touch u1 u5 (accs.toNat + 8) (accs.toNat + 40) :=
-    (storeU64_touch w1 (by aw) (by aw) hA2).trans (T2.mono (by omega) (by omega))
-  have T0 : Touch s2 u5 accs.toNat (accs.toNat + 40) :=
-    (storeU64_touch w0 (by aw) (by aw) hA2).trans (T1.mono (by omega) (by omega))
-  have r0 : u5.readU64 (accs + 0) = b.coreProg :=
-    (T1.readU64 (a := accs + 0) (by aw) (by aw)).trans (storeU64_read w0 (by aw))
-  have r1 : u5.readU64 (accs + 8) = b.collection :=
-    (T2.readU64 (a := accs + 8) (by aw) (by aw)).trans (storeU64_read w1 (by aw))
-  have r2 : u5.readU64 (accs + 16) = b.creator :=
-    (T3.readU64 (a := accs + 16) (by aw) (by aw)).trans (storeU64_read w2 (by aw))
-  have r3 : u5.readU64 (accs + 24) = b.auth :=
-    (T4.readU64 (a := accs + 24) (by aw) (by aw)).trans (storeU64_read w3 (by aw))
-  have r4 : u5.readU64 (accs + 32) = b.sysProg := storeU64_read w4 (by aw)
-  clear w0 w1 w2 w3 w4 T1 T2 T3 T4
-  -- everything above the stack is as it was
-  have hup : ∀ y : UInt64, s.stackSp.toNat ≤ y.toNat → u5.mem y = s.mem y := by
-    intro y hy
-    rw [T0.frame y (by omega), hmem2]
-    exact W.frame y (Or.inr hy)
   have hlen : ∀ A : UInt64, s.stackSp.toNat ≤ A.toNat + 80 → A.toNat + 88 ≤ 2 ^ 64 →
       u5.readU64 (A + ABI.accDataLenOffset) = s.readU64 (A + ABI.accDataLenOffset) := by
     intro A g1 g2
     exact readU64_congr (by aw) fun y hy1 _ => hup y (by revert hy1; aw)
-  have hsp5 : u5.stackSp.toNat = accs.toNat := by rw [T0.sp, hsp2]
   -- the call
   refine (coreUpdateCollectionSigned_keeps hcall (by rw [hsp5]; omega) x (by rw [hsp5]; omega)
     ?_).trans (hup x hx)
@@ -445,7 +465,7 @@ theorem handBack_keeps_the_drop (a0 : AccountView) (progId : Ptr) (s s' : SvmSta
       (HandBackSetting s b →
         ∀ x : UInt64, (AccountView.dataPtr b.drop).toNat ≤ x.toNat →
           x.toNat < (AccountView.dataPtr b.drop).toNat + 352 → s'.mem x = s.mem x) := by
-  obtain ⟨b, s1, t0, accs, hc, -, -, -, hkeep⟩ := handBack_run a0 progId s s' h
+  obtain ⟨b, s1, t0, accs, hc, -, -, -, hkeep, -⟩ := handBack_run a0 progId s s' h
   refine ⟨b, hc, fun hs x hx1 hx2 => ?_⟩
   have L := handBack_layout hc hs
   have l1 := L.drop
@@ -502,7 +522,7 @@ theorem handBack_gives_the_collection_to_the_recorded_creator (a0 : AccountView)
           = s.readBytes (AccountView.dataPtr b.drop + offCreator) 32 ∧
         s'.readBytes (AccountView.dataPtr b.collection + 1) 32
           = s.readBytes (AccountView.keyPtr b.creator) 32) := by
-  obtain ⟨b, s1, t0, accs, hc, -, -, hsame, hkeep⟩ := handBack_run a0 progId s s' h
+  obtain ⟨b, s1, t0, accs, hc, -, -, hsame, hkeep, -⟩ := handBack_run a0 progId s s' h
   refine ⟨b, hc, fun hs => ?_⟩
   have L := handBack_layout hc hs
   have l1 := L.drop

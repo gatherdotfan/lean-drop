@@ -1168,6 +1168,12 @@ fn hand_back(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
     );
     let res = c.send(&[hand_back_ix(&c, &d, &who)], &[&creator]);
     r.refused("a second handing back, the program's authority being no longer the collection's", res);
+    // Core reads its own address as "no authority given" and would take the payer, who now holds the
+    // collection. But that is Core's program account named twice, and the program refuses that.
+    let mut ix = hand_back_ix(&c, &d, &who);
+    ix.accounts[2] = AccountMeta::new_readonly(CORE, false);
+    let res = c.send(&[ix], &[&creator]);
+    r.refused("nor with Core's own account in the authority's place", res);
     let res = claim(&mut c, &d, &buyer);
     r.refused_with("a claim after that", res, "Custom(6001)");
 
