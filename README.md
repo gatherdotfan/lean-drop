@@ -202,10 +202,11 @@ wrapper) are passed as Core's own address, which is how Core reads an absent acc
 
 ## What is proven
 
-Thirteen layers, all checked by Lean, with no `sorry` and no axiom of our own. `make proofs` prints what each
+Fourteen layers, all checked by Lean, with no `sorry` and no axiom of our own. `make proofs` prints what each
 theorem rests on: Lean's `propext`, `Quot.sound` and `Classical.choice` at most, except for the two theorems
-about what a claim writes, `claim_ok` and `claim_is_the_model's`, and the nine that use them: what the
-treasury got (`claim_collects_what_the_treasury_got`) and the counts and numbers of a drop's whole life.
+about what a claim writes, `claim_ok` and `claim_is_the_model's`, and the ten that use them: what the
+treasury got (`claim_collects_what_the_treasury_got`), the counts and numbers of a drop's whole life, and
+that the drop's count and the collection's go up together (`claim_counts_with_the_collection`).
 Those also rest on lean-svm's lemmas for
 reading back an 8-byte write, which lean-svm proved with `bv_decide`: a SAT solver whose certificates Lean
 checks by running compiled code rather than in the kernel alone (17 bit-level facts, listed as
@@ -505,30 +506,77 @@ and an instruction that names a drop's account as anything but its drop cannot c
 Solana's rule that only the program owning an account writes its data. Nothing orders the steps in
 time, so "no claim after a handing back" is proven only for a drop that is sold out.
 
+<a name="if-core-is-as-modelled"></a>
+**If Core is as modelled** ([`LeanDrop/VerifyCore.lean`](LeanDrop/VerifyCore.lean)). Every layer above
+takes Metaplex Core to do anything at all. This one takes it to do what
+[`LeanDrop/CoreModel.lean`](LeanDrop/CoreModel.lean) says (`CoreModelled`; see
+[A model of Metaplex Core](#a-model-of-metaplex-core)), and proves what an instruction that goes through
+then leaves in its accounts, from the program's first step to its last:
+
+- `claim_makes_the_nft`: a claim leaves, at the NFT's address, an account of Core's holding exactly
+  `[1, buyer, 2, collection, name, uri, 0]`, the name and the URI being the drop's prefixes and the next
+  number. In it are the rent for those bytes and Core's fee. The buyer has less by the price and by what
+  the NFT's account holds, to the lamport; the treasury has the price more; the collection's two counts
+  are one more each. Every other byte of the accounts the claim names is as it was, apart from the drop's
+  own two counts. And for it to have gone through, the NFT's address held nothing and the drop's
+  authority was the collection's update authority.
+- `claim_counts_with_the_collection`: the drop's count and the collection's go up together, so if they
+  agreed before a claim they agree after it.
+- `handBack_changes_only_the_authority`: a handing back writes the creator's address over the
+  collection's update authority and changes nothing else from the stack up: not the rest of the
+  collection, and nobody's lamports.
+- `openDrop_makes_the_collection`, `openDrop_makes_the_collection_with_royalties`: an opening leaves, at
+  the collection's address, an account of Core's holding exactly `[5, authority, name, uri, 0, 0]` and,
+  if it was given royalty creators, Core's plugin header, the `Royalties` plugin and its registry after
+  that. In it is the rent for those bytes, which the payer paid. Nothing else changed from the stack up
+  but the drop's own 352 bytes.
+- `modelled_with_handler`: there is such a machine. lean-svm's System program and this model of Core
+  answer different calls, so assuming both assumes nothing contradictory.
+
+These assume of memory what the layers above do, and for an opening a little more (`OpenCallSetting`:
+1,264 bytes of stack free, the System program's account no larger than 10 MiB, the instruction's data
+after the accounts). They also assume two things that are always so on Solana and that lean-svm's
+memory does not rule out:
+
+- **The authority and the one paying are different addresses.** On Solana they are: the authority is an
+  address the program derives, which nobody has a key for, and the payer signed. But lean-svm's memory
+  can hold two accounts with one address, and the model, which finds an account by its address, would
+  then take the payment from the wrong one.
+- **The collection's data is long enough to hold its two counts** (`CollectionFits`), which the model
+  writes without looking. This is not left as an assumption: an opening leaves it so
+  (`openDrop_leaves_room_for_the_counts`, and the same with royalties), a claim keeps it
+  (`claim_counts_with_the_collection`) and so does a handing back
+  (`handBack_keeps_room_for_the_counts`, which also says both counts are untouched). These are not yet
+  joined into one theorem over a drop's whole life.
+
+A handing back has a second way through under the model: with an account bearing Core's own address
+where the authority should be, which Core reads as "no authority given", once the creator already holds
+the collection. On Solana that would be Core's program account named twice, which the program refuses
+(tested); lean-svm's memory allows it. It changes nothing, and the theorem says which of the two cases
+held.
+
 **Not proven, and tested instead:**
 
-- That Core, asked to, makes the creator the collection's update authority and changes nothing else in
-  it. The program checks the first after the call; the tests read the whole collection back from the real
-  Core and compare.
 - That only the buyer can make their receipt, and that there is one for a wallet and a drop. That rests on
   SHA-256 and on the System program's rules for `create_with_seed` addresses.
 
 - That the account checks are enough. Each is proven to do what it says; that no misuse gets past them is
   a claim about every possible misuse, which these theorems do not make. The tests try the ones we know.
-- That NFTs really are made, and what Core takes from the buyer for one. Metaplex Core is trusted, and
-  lean-svm's proof model has no description of it. That SOL moves as the program asks is proven only
-  against lean-svm's model of the System program (above), and the tests check balances on the real one.
-- That Metaplex Core reads those bytes as this repository does. `createV1` is our reading of Core's
-  source; the tests read every NFT back from Core's account and compare its name and URI.
+- That the real Metaplex Core is the model of it. What a claim, an opening and a handing back leave in
+  Core's accounts is proven of the model ([above](#if-core-is-as-modelled)), which is our reading of
+  Core. That the real Core does the same is tested: `make diff` compares every account after every
+  instruction that goes through, and the tests read each NFT and each collection back from the real Core.
+  Where the real Core refuses a call, nothing is proven of it.
 - That lean-svm's model of the runtime is the validator's: what a called program may write, and what the
-  System program's transfer does. The theorems about a claim's calls are about that model.
+  System program's transfer does. The theorems about an instruction's calls are about that model; the
+  tests check balances on the real System program.
 - The compilation to sBPF. lean-svm validates its own translation, and `make diff` (below) tests it. See
   [What the compiler is trusted for](#what-the-compiler-is-trusted-for).
 
 ## Tests
 
 `make test` runs `build/lean_drop.so` in [LiteSVM](https://github.com/LiteSVM/litesvm) (Agave's runtime)
-beside the real Metaplex Core program, as it is on mainnet: 188 checks.
+beside the real Metaplex Core program, as it is on mainnet: 189 checks.
 
 The runtime is given the features active on mainnet: LiteSVM's own list of them, made on 2026-10-26, and
 the two activated since, which change how a program's memory is mapped and checked
@@ -565,10 +613,10 @@ version of Agave's crates knows: one newer than those is not seen until the crat
   creator renaming the collection before it is theirs. Once it is sold out the creator takes the
   collection: Core has them as its update authority, the drop's account and the rest of the collection,
   royalties included, are as they were, and the creator can then rename the collection and an NFT in it.
-  A second handing back is refused by Core. A drop with a stop is handed back at its stop, with one of
-  ten minted, and not a second before; one with no stop is not, thirty years on. A sold out drop that
-  names no creator is handed to nobody. One wallet that pays for an opening and is its creator takes the
-  collection back.
+  A second handing back is refused by Core, and with Core's own account as the authority by the
+  program. A drop with a stop is handed back at its stop, with one of ten minted, and not a second
+  before; one with no stop is not, thirty years on. A sold out drop that names no creator is handed to
+  nobody. One wallet that pays for an opening and is its creator takes the collection back.
 - **An allowlist**: a drop with a list of five wallets records the root of their tree. Wallets on the
   list claim with their proofs, more than once. Refused: a wallet not on the list with no proof, with
   another wallet's, or with the proof of a place in the tree no wallet has; and a wallet on the list with
@@ -608,34 +656,73 @@ compiled it to, and no theorem says the two agree. `make diff` tests exactly tha
 
 lean-svm's `SolanaM` has a meaning in Lean itself, the one the proofs are about, and Lean can run it.
 [`Model.lean`](Model.lean) does: it takes the input a validator would hand the program and runs
-`LeanDrop.entrypoint` on it as Lean. [`tests/src/diff.rs`](tests/src/diff.rs) makes random instructions,
+`LeanDrop.entrypoint` on it as Lean, with lean-svm's model of the System program and this repository's
+model of Metaplex Core ([`LeanDrop/CoreModel.lean`](LeanDrop/CoreModel.lean)) answering its calls.
+[`tests/src/diff.rs`](tests/src/diff.rs) makes random instructions,
 a third as they should be and the rest with one or two things done to them (an account replaced, a flag
 flipped, an account named twice, one left out or added, the data changed), gives each to
-`build/lean_drop.so` in LiteSVM and to the Lean definition, and compares:
+`build/lean_drop.so` in LiteSVM, beside the real System program and the real Core, and to the Lean
+definition, and compares:
 
 - the return code, on every instruction the program accepts or refuses;
-- after one that goes through, every byte of the drop's account and every account's lamports;
-- for a claim, the bytes the Lean side sent to Metaplex Core against the name and URI of the NFT the real
-  Core made;
-- for an opening, the collection: the Lean side has no model of Core, and takes the least a collection
-  with no plugins is (its discriminator, update authority, name, URI and two counts of zero). That is
-  compared, byte for byte, with the collection the real Core made;
-- for a handing back, the collection's update authority: the Lean side takes Core to write the address
-  the program named as the new one, and that is compared with what the real Core wrote.
+- after one that goes through, **every account the instruction names**: its owner, its lamports, its
+  length and every byte of its data. That is the drop, and it is also everything the two other programs
+  did: the NFT Core made, the collection and its counts, the collection an opening made with its
+  royalties, the update authority a handing back wrote, Core's fee, the rent, the price paid.
 
-On 20,000 instructions, tried at ten different times around the drops' starts and stops, the two agreed
-on every one: 1,426 went through with the same result (438 openings, 722 claims, 266 handings back) and
-17,134 were refused with the same error, some 680 of them claims the allowlist turned away. One claim in
-eight is made on an address someone has sent lamports to. (The counts move by one or two from run to
-run: the keys are new each time.) The
-other 1,440 failed inside the System program or Core or at the
-runtime's checks on a call, which the Lean side does not have, and there it is only checked that the Lean
-side got as far as the call. Breaking the Lean side on purpose in three ways (another error code, a count
-off by one, a letter of the URI) was caught each time. `make diff N=20000` runs as many as asked for;
-3,000 take about 15 seconds.
+So the one test checks two things: that the compiled program does what the Lean definition says, and
+that the two models say what the real System program and the real Core do, on the calls this program
+makes.
+
+On 20,000 instructions, tried at ten different times around the drops' starts and stops, the two sides
+agreed on every one: 1,303 went through and left every account the same (413 openings, 648 claims, 242
+handings back) and 17,184 were refused with the same error, some 650 of them claims the allowlist turned
+away. One claim in eight is made on an address someone has sent lamports to. (The counts move a little
+from run to run: the keys are new each time.) The other 1,513 failed inside the System program or Core
+or at the runtime's checks on a call. There the Lean side must have got as far as the call, and may
+have gone on: the models refuse less than the real programs do (see
+[A model of Metaplex Core](#a-model-of-metaplex-core)). Breaking the Lean side on purpose was caught
+each time it could be: another error code, a count off by one, a letter of the URI, Core's fee off by a
+lamport, the rent off by a byte, a byte of the royalties' registry, the collection's count of NFTs held.
+`make diff N=20000` runs as many as asked for; 3,000 take about half a minute.
 
 This is a test, not a proof: it says the compiled program did what the Lean says on the instructions
 tried.
+
+### A model of Metaplex Core
+
+lean-svm models the System program and not Core, and until this model every theorem here took Core to do
+anything at all. [`LeanDrop/CoreModel.lean`](LeanDrop/CoreModel.lean) says what Core does with the three
+instructions this program sends it, and with nothing else:
+
+- **`CreateCollectionV1`**, with no plugins or one `Royalties` plugin with no rule set and no authority.
+  The collection's address must hold nothing. What is made is `[5, update authority, name, uri, 0, 0]`
+  and, with royalties, Core's plugin header, the plugin as given and its registry; the payer pays its
+  rent. Royalties over 100%, shares that do not add up to 100 and a creator named twice are refused.
+- **`CreateV1`**, of an NFT into a collection, with no plugins. The NFT's address must hold nothing, and
+  the authority must be the collection's update authority. What is made is
+  `[1, owner, 2, collection, name, uri, 0]`; the payer pays its rent and Core's fee of 0.0015 SOL, both
+  of which stay in the NFT's account; and the collection counts one more minted and one more held.
+- **`UpdateCollectionV1`**, with no new name or URI: the new update authority's address is written over
+  the old, and nothing else changes.
+
+It is our reading of Core, tested and not proven: nothing in this repository is a theorem about the
+program at `CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d`. What it is good for is this:
+
+- **Where the real Core goes through, the model does exactly the same**, as far as `make diff` has
+  tried: every byte, every lamport.
+- **Where the real Core refuses, the model may go through.** Core and the runtime check more than is
+  modelled (the runtime checks, before Core runs, that the caller may sign for what it marks as
+  signing, which lean-svm does not model). So what rests on the model is about calls that go through.
+- **It is only tested on what this program sends.** A handing back always names its creator both as
+  the one paying and as the new authority, so the test cannot tell whether the model takes the new
+  authority from the right one of the two; and it says nothing true of plugins, or of instructions,
+  that a drop never uses.
+- The rent an account needs is the cluster's to set, and is a parameter of the model (the tests take
+  it from LiteSVM).
+
+What the program's three instructions leave behind when Core is as this model says is proven:
+see [If Core is as modelled](#if-core-is-as-modelled).
 
 ### What the compiler is trusted for
 

@@ -7,15 +7,16 @@
 //! `drop-model`), and what each returns and leaves behind is compared.
 //!
 //! The Lean side is handed the input a validator would hand the program, serialized here as Agave
-//! does it. It has lean-svm's model of the system program, and no model of Metaplex Core: a call to
-//! Core is answered with success and the bytes it was sent are kept, to be compared with the NFT the
-//! real Core made of them. So the two sides are compared
+//! does it. Its calls to other programs are answered by models: lean-svm's of the system program, and
+//! this repository's of Metaplex Core (`LeanDrop/CoreModel.lean`). So the two sides are compared
 //!
-//! * exactly, on every instruction the program itself accepts or refuses: the same return code, and
-//!   after one that goes through the same bytes in the drop's account and the same lamports;
+//! * exactly, on every instruction that goes through or that the program itself refuses: the same
+//!   return code, and after one that goes through the same owner, lamports, length and data in every
+//!   account the instruction names, which is what the program did and what the system program and
+//!   Core did when it called them;
 //! * up to the call, where the real instruction fails inside the system program or Core or at the
-//!   runtime's own checks on a call, which the Lean side does not have: there the Lean side must have
-//!   got as far as the call.
+//!   runtime's own checks on a call: the models refuse less than the real programs do, so there the
+//!   Lean side must have got as far as the call, and may have gone on.
 
 use {
     super::*,
@@ -59,11 +60,12 @@ impl Model {
         Model { child, stdin, stdout }
     }
 
-    /// Runs the program as Lean on `input` at time `now`: its return code, and the bytes at each
-    /// (offset, length).
-    fn run(&mut self, input: &[u8], now: u64, regions: &[(usize, usize)]) -> (u64, Vec<Vec<u8>>) {
+    /// Runs the program as Lean on `input` at time `now`, on a cluster asking `rent` lamports for a byte
+    /// of an account: its return code, and of the account at each offset its owner, lamports, length
+    /// and data (up to a cap), in that order.
+    fn run(&mut self, input: &[u8], now: u64, rent: u64, regions: &[(usize, usize)]) -> (u64, Vec<Vec<u8>>) {
         let mut line = hex(input);
-        line.push_str(&format!(" {now}"));
+        line.push_str(&format!(" {now} {rent}"));
         for (o, l) in regions {
             line.push_str(&format!(" {o} {l}"));
         }
@@ -75,11 +77,17 @@ impl Model {
         let mut it = out.split_whitespace();
         let rc: u64 = it.next().expect("the Lean side answered nothing").parse().unwrap();
         let all = unhex(it.next().unwrap_or(""));
+        // of each account: owner, lamports, length, and min(length, cap) bytes of data
         let mut parts = vec![];
         let mut at = 0;
-        for (_, l) in regions {
-            parts.push(all[at..at + l].to_vec());
-            at += l;
+        for (_, cap) in regions {
+            parts.push(all[at..at + 32].to_vec());
+            parts.push(all[at + 32..at + 40].to_vec());
+            parts.push(all[at + 40..at + 48].to_vec());
+            let len = u64::from_le_bytes(all[at + 40..at + 48].try_into().unwrap()) as usize;
+            let n = len.min(*cap);
+            parts.push(all[at + 48..at + 48 + n].to_vec());
+            at += 48 + n;
         }
         (rc, parts)
     }
@@ -103,7 +111,7 @@ struct Entry {
 const NOON: u64 = 1_800_000_000;
 
 /// How much of each account's data is compared. A drop is 352 bytes; what is sent to Core at most 216.
-const DATA: usize = 360;
+const DATA: usize = 512;
 
 /// Keys a transaction cannot have writable, whatever an instruction asks: the runtime's reserved keys,
 /// of which the system program is the one used here, and the program the transaction calls. Another
@@ -369,6 +377,10 @@ impl World {
         if n > 0 && !odd(rng) {
             creators[0].1 += (100 % n) as u8;
         }
+        // sometimes the same creator twice
+        if n > 1 && rng.below(4) == 0 {
+            creators[1].0 = creators[0].0;
+        }
         let d = super::Drop {
             key: key.pubkey(),
             auth: if odd(rng) { self.pick(rng) } else { auth },
@@ -465,9 +477,6 @@ struct Tally {
     codes: std::collections::BTreeMap<String, u32>,
 }
 
-fn le32(n: usize) -> [u8; 4] {
-    (n as u32).to_le_bytes()
-}
 
 /// Tries `ix` on both sides and compares them.
 fn compare(w: &mut World, model: &mut Model, ix: Instruction, what: &str, t: &mut Tally) {
@@ -486,16 +495,12 @@ fn compare(w: &mut World, model: &mut Model, ix: Instruction, what: &str, t: &mu
     let mut regions = vec![];
     for e in &entries {
         if let Some(at) = e.at {
-            // an account with nothing in it may be the new asset, which is sent up to 216 bytes
-            let len = w.c.svm.get_account(&e.key).map(|a| a.data.len()).unwrap_or(0);
-            regions.push((at + 72, 8)); // lamports
-            regions.push((at + 80, 8)); // data length
-            regions.push((at + 88, if len == 0 { 224 } else { len.min(DATA) })); // data
+            // the account's owner, lamports, length and data, up to as much as any account here has
+            regions.push((at, DATA));
         }
     }
-    // which of the accounts hold nothing yet: one of those is what Core makes, if it makes anything
-    let new: Vec<bool> = entries.iter().map(|e| w.c.svm.get_account(&e.key).map(|a| a.data.is_empty() && a.owner == SYSTEM).unwrap_or(true)).collect();
-    let (rc, parts) = model.run(&input, w.c.now(), &regions);
+    let rent = w.c.svm.minimum_balance_for_rent_exemption(0) / 128;
+    let (rc, parts) = model.run(&input, w.c.now(), rent, &regions);
 
     // the real side
     let mut signer_keys: Vec<Address> = vec![];
@@ -564,75 +569,34 @@ fn compare(w: &mut World, model: &mut Model, ix: Instruction, what: &str, t: &mu
                 }
             }
         }
-        Ok(logs) => {
+        Ok(_) => {
             if rc != 0 {
                 differ(t, format!("went through, but as Lean returned {rc}"));
                 return;
             }
-            let core_called = logs.iter().any(|l| l.contains(&format!("Program {CORE} invoke [2]")));
-            let opening = ix.data.first() == Some(&0);
-            let handing = ix.data.first() == Some(&2);
             let mut part = 0;
-            for (e, was_new) in entries.iter().zip(&new) {
+            for e in entries.iter() {
                 if e.at.is_none() {
                     continue;
                 }
-                let lamports = u64::from_le_bytes(parts[part][..].try_into().unwrap());
-                let len = u64::from_le_bytes(parts[part + 1][..].try_into().unwrap()) as usize;
-                let data = &parts[part + 2];
-                part += 3;
+                let owner = &parts[part];
+                let lamports = u64::from_le_bytes(parts[part + 1][..].try_into().unwrap());
+                let len = u64::from_le_bytes(parts[part + 2][..].try_into().unwrap()) as usize;
+                let data = &parts[part + 3];
+                part += 4;
+                // every account, whoever's it is: the Lean side has a model of the System program and
+                // one of Core, and they must have left exactly what the real ones did
                 let a = w.c.svm.get_account(&e.key).unwrap_or_default();
-                if a.owner == CORE && core_called && !was_new {
-                    // an account that was Core's before: a claim's collection, whose counts Core
-                    // changes, or one put where it does not belong; or the collection handed back,
-                    // whose update authority is now the one the program asked Core for
-                    if handing && a.data.first() == Some(&5) && a.data.len() >= 33 && data.len() >= 33 && a.data[..33] != data[..33] {
-                        differ(t, format!("Core gave the collection to {}, but as Lean the program asked for another", Address::new_from_array(a.data[1..33].try_into().unwrap())));
-                        return;
-                    }
-                    continue;
-                }
-                if a.owner == CORE && core_called {
-                    if a.data.first() == Some(&5) && opening {
-                        // the new collection: what the Lean side takes Core to make of what the program
-                        // sent is what Core made, as far as a collection with no plugins goes (its
-                        // discriminator, update authority, name, URI and two counts)
-                        let base = read_str(&a.data, 33).and_then(|(_, at)| read_str(&a.data, at)).map(|(_, at)| at + 8).unwrap_or(0);
-                        if len != base || data[..base.min(data.len())] != a.data[..base] {
-                            differ(t, format!("Core made a collection of {} bytes, but as Lean the program asked for another", a.data.len()));
-                            return;
-                        }
-                        continue;
-                    }
-                    // the new asset: what the program sent Core is the NFT Core made
-                    if let Some(asset) = read_asset(&w.c, &e.key) {
-                        if asset.name.is_empty() && asset.uri.is_empty() && len == 0 {
-                            continue;
-                        }
-                        let mut want = vec![0u8, 0];
-                        want.extend(le32(asset.name.len()));
-                        want.extend(asset.name.as_bytes());
-                        want.extend(le32(asset.uri.len()));
-                        want.extend(asset.uri.as_bytes());
-                        want.push(0);
-                        if (len != want.len() || data[..len.min(data.len())] != want[..]) && len != 0 {
-                            differ(t, format!("Core made \"{}\" at \"{}\", but as Lean the program sent it {:?}", asset.name, asset.uri, &data[..len.min(data.len())]));
-                            return;
-                        }
-                    }
-                    continue;
-                }
-                // whoever signed also paid Core's rent and fee, which the Lean side has not
-                let paid = core_called && a.owner == SYSTEM && ix.accounts.iter().any(|m| m.pubkey == e.key && m.is_signer);
-                if paid {
-                    continue;
+                if a.owner.as_ref() != &owner[..] {
+                    differ(t, format!("{} is {}'s, but as Lean another program's", e.key, a.owner));
+                    return;
                 }
                 if a.lamports != lamports {
                     differ(t, format!("{} has {} lamports, but as Lean {}", e.key, a.lamports, lamports));
                     return;
                 }
                 if a.data.len() != len || a.data[..len.min(data.len())] != data[..len.min(data.len())] {
-                    differ(t, format!("{} has other data than as Lean", e.key));
+                    differ(t, format!("{} has {} bytes of data {:02x?}, but as Lean {} bytes {:02x?}", e.key, a.data.len(), &a.data[..a.data.len().min(DATA)], len, &data[..len.min(data.len())]));
                     return;
                 }
             }
@@ -672,7 +636,7 @@ pub fn run(r: &mut Report, drop_so: &[u8], core_so: &[u8], model_path: &Path, ca
             &format!("{name}: the compiled program and the Lean definition agree on every one"),
             t.differ == 0,
             if t.differ == 0 {
-                format!("{} went through with the same result, {} refused with the same error, {} failed at a call the Lean side has no model of, {} not accepted as transactions", t.went, t.refused, t.at_call, t.skipped)
+                format!("{} went through with the same result, {} refused with the same error, {} failed at or inside a call, which the Lean side had reached, {} not accepted as transactions", t.went, t.refused, t.at_call, t.skipped)
             } else {
                 format!("{} differ; the first: {}", t.differ, t.first)
             },

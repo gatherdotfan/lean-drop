@@ -500,6 +500,93 @@ theorem Clear.of_len {t t' : SvmState} {lo hi lo' hi' : Nat} {A x : UInt64} (h :
     (he : hi' ≤ A.toNat + 80 ∨ A.toNat + 88 ≤ lo') : Clear t' lo' hi' A x :=
   ⟨by rw [hlen]; exact h.nowrap, he, by rw [hlen]; exact h.out⟩
 
+/-! `createData` leaves the model of the other programs as it was: it only writes to memory. -/
+
+theorem writeDigits_handler (buf : UInt64) :
+    ∀ (k : Nat) (pos n fuel : UInt64) (s s' : SvmState) (first : UInt64), fuel.toNat = k →
+      writeDigits buf pos n fuel s = .ok first s' → s'.cpiHandler = s.cpiHandler := by
+  intro k
+  induction k with
+  | zero =>
+    intro pos n fuel s s' first hk h
+    have hf : fuel = 0 := UInt64.toNat_inj.mp hk
+    rw [writeDigits] at h
+    simp only [hf, ↓reduceDIte] at h
+    obtain ⟨-, rfl⟩ := pure_ok h
+    rfl
+  | succ k ih =>
+    intro pos n fuel s s' first hk h
+    have hf : fuel ≠ 0 := by
+      intro h0; rw [h0] at hk; cases hk
+    have h1nat : (1 : UInt64).toNat = 1 := rfl
+    rw [writeDigits] at h
+    simp only [hf, ↓reduceDIte] at h
+    obtain ⟨u, s1, h1, h2⟩ := bind_ok h
+    have hs1 := VerifyNames.storeU8_ok h1
+    subst hs1
+    by_cases hr : (n / 10 == 0) = true
+    · simp only [hr, ite_true] at h2
+      obtain ⟨-, rfl⟩ := pure_ok h2
+      rfl
+    · simp only [hr, Bool.false_eq_true, ite_false] at h2
+      have hfuel1 : (fuel - 1).toNat = k := by
+        rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by rw [h1nat]; omega)), h1nat]
+        omega
+      have e := ih _ _ _ _ _ _ hfuel1 h2
+      exact e
+
+theorem memcpyLoop_handler (dst src len : UInt64) :
+    ∀ (i : Nat) (st : SvmState), (sysMemcpy.loop dst src len i st).cpiHandler = st.cpiHandler := by
+  intro i
+  induction i with
+  | zero => intro st; rfl
+  | succ n ih => intro st; simp only [sysMemcpy.loop]; rw [ih]; rfl
+
+theorem memcpy_handler {dst src len : UInt64} {s s' : SvmState} {u : Unit}
+    (h : memcpy dst src len s = .ok u s') : s'.cpiHandler = s.cpiHandler := by
+  simp only [memcpy, sysMemcpy] at h
+  cases h
+  exact memcpyLoop_handler ..
+
+theorem storeU8_handler {p o : UInt64} {v : UInt8} {s s' : SvmState} {u : Unit}
+    (h : storeU8 p o v s = .ok u s') : s'.cpiHandler = s.cpiHandler := by
+  rw [VerifyNames.storeU8_ok h]; rfl
+
+theorem storeU32_handler {p o : UInt64} {v : UInt32} {s s' : SvmState} {u : Unit}
+    (h : storeU32 p o v s = .ok u s') : s'.cpiHandler = s.cpiHandler := by
+  rw [VerifyNames.storeU32_ok h]; rfl
+
+/-- `createData` leaves the model of the other programs as it was. -/
+theorem createData_handler {data d number len : UInt64} {s s' : SvmState}
+    (h : createData data d number s = .ok len s') : s'.cpiHandler = s.cpiHandler := by
+  unfold createData at h
+  obtain ⟨_, _, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := VerifyNames.loadU8_ok h1
+  obtain ⟨_, _, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := VerifyNames.loadU8_ok h1
+  obtain ⟨scratch, s1, h1, h⟩ := bind_ok h
+  have e1 : s1.cpiHandler = s.cpiHandler := by
+    simp only [stackAlloc, rawStackAlloc] at h1
+    cases h1
+    rfl
+  obtain ⟨first, s2, hwd, h⟩ := bind_ok h
+  have e2 := writeDigits_handler _ _ _ _ _ _ _ _ rfl hwd
+  obtain ⟨_, s3, h3, h⟩ := bind_ok h
+  obtain ⟨_, s4, h4, h⟩ := bind_ok h
+  obtain ⟨_, s5, h5, h⟩ := bind_ok h
+  obtain ⟨_, s6, h6, h⟩ := bind_ok h
+  obtain ⟨_, s7, h7, h⟩ := bind_ok h
+  obtain ⟨_, s8, h8, h⟩ := bind_ok h
+  obtain ⟨_, s9, h9, h⟩ := bind_ok h
+  obtain ⟨_, s10, h10, h⟩ := bind_ok h
+  obtain ⟨_, s11, h11, h⟩ := bind_ok h
+  obtain ⟨_, s12, h12, h⟩ := bind_ok h
+  obtain ⟨_, s13, h13, h⟩ := bind_ok h
+  obtain ⟨-, rfl⟩ := pure_ok h
+  rw [storeU8_handler h13, storeU8_handler h12, storeU32_handler h11, memcpy_handler h10,
+    memcpy_handler h9, storeU32_handler h8, memcpy_handler h7, memcpy_handler h6,
+    storeU32_handler h5, storeU8_handler h4, storeU8_handler h3, e2, e1]
+
 /-- The last of `payAndMint`, once the price is paid and the asset's address swept: the instruction's
 data (`createData`), the six accounts, and the call to Metaplex Core. `payAndMint_eq` is that
 `payAndMint` ends so. -/
@@ -576,8 +663,10 @@ theorem payAndMint_free_eq_mint {c : ClaimAccounts} {number : UInt64} {s : SvmSt
 instruction's data and the addresses of the six accounts, of which the second is the asset's. The
 call is made in `u`, where everything above the stack is as it was, and where the instruction's data
 is Core's `CreateV1` for the name and the URI of NFT `number` of the drop as it is in `t`
-(`LeanDrop.VerifyNames.createData_spec`). The stack is the 872 bytes below the stack pointer; the
-drop's data is above it and its two prefixes are no longer than a drop opens with (`Lengths`). -/
+(`LeanDrop.VerifyNames.createData_spec`). The model of the other programs is as it was; the data is
+the 72 bytes above the six addresses, and no more than 216 bytes of it. The stack is the 872 bytes
+below the stack pointer; the drop's data is above it and its two prefixes are no longer than a drop
+opens with (`Lengths`). -/
 theorem mint_run {c : ClaimAccounts} {number : UInt64} {t s' : SvmState}
     (h : mint c number t = .ok () s')
     (hl : Lengths t (AccountView.dataPtr c.drop))
@@ -597,7 +686,8 @@ theorem mint_run {c : ClaimAccounts} {number : UInt64} {t s' : SvmState}
           (t.readU8 (AccountView.dataPtr c.drop + offNameLen)).toNat ++ decimal number.toNat)
         (t.readBytes (AccountView.dataPtr c.drop + offUri)
           (t.readU8 (AccountView.dataPtr c.drop + offUriLen)).toNat ++ decimal number.toNat
-          ++ dotJson) := by
+          ++ dotJson) ∧
+      u.cpiHandler = t.cpiHandler ∧ accs.toNat + 72 = data.toNat ∧ dataLen.toNat ≤ 216 := by
   unfold mint at h
   obtain ⟨bump, t0, h0, h⟩ := bind_ok h
   obtain ⟨rfl, rfl⟩ := loadU8_ok h0
@@ -606,12 +696,13 @@ theorem mint_run {c : ClaimAccounts} {number : UInt64} {t s' : SvmState}
   have e24 : (24 : UInt64).toNat = 24 := rfl
   -- the 224 bytes of the instruction's data
   obtain ⟨data, t1, ha, h⟩ := bind_ok h
-  obtain ⟨hdata, hsp1, hmem1, -⟩ := stackAlloc_ok (k := 224) ha (by decide) rfl (by omega)
+  obtain ⟨hdata, hsp1, hmem1, hh1⟩ := stackAlloc_ok (k := 224) ha (by decide) rfl (by omega)
   clear ha
   obtain ⟨dataLen, t2, hcd, h⟩ := bind_ok h
   obtain ⟨hbytes, -, hlen, hsp2, hmem2⟩ := VerifyNames.createData_run data (AccountView.dataPtr c.drop)
     number dataLen t1 t2 (hl.of_frame (by rw [hmem1]) (by rw [hmem1]))
     (by omega) hd.2 (by rw [hsp1]; omega) (by omega) (by rw [hsp1]; omega) (by rw [hsp1]; omega) hcd
+  have hh2 := createData_handler hcd
   clear hcd
   rw [hsp1] at hsp2 hmem2
   have hsp2' : t2.stackSp.toNat + 24 = data.toNat := by
@@ -619,7 +710,7 @@ theorem mint_run {c : ClaimAccounts} {number : UInt64} {t s' : SvmState}
     omega
   -- the six accounts
   obtain ⟨accs, t3, ha3, h⟩ := bind_ok h
-  obtain ⟨haccs, hsp3, hmem3, -⟩ := stackAlloc_ok (k := 48) ha3 (by decide) rfl (by omega)
+  obtain ⟨haccs, hsp3, hmem3, hh3⟩ := stackAlloc_ok (k := 48) ha3 (by decide) rfl (by omega)
   clear ha3
   obtain ⟨_, u1, w0, h⟩ := bind_ok h
   obtain ⟨_, u2, w1, h⟩ := bind_ok h
@@ -672,7 +763,8 @@ theorem mint_run {c : ClaimAccounts} {number : UInt64} {t s' : SvmState}
     rw [← hbytes]
     exact VerifyNames.readBytes_eq_of_mem_eq (by omega) fun x h1 h2 =>
       (T0.frame x (by omega)).trans (by rw [hmem3])
-  exact ⟨u6, accs, data, dataLen, h, by omega, hsp6.symm, hup, r0, r1, r2, r3, r4, r5, hbytes'⟩
+  exact ⟨u6, accs, data, dataLen, h, by omega, hsp6.symm, hup, r0, r1, r2, r3, r4, r5, hbytes',
+    T0.handler.trans (hh3.trans (hh2.trans hh1)), by omega, hlen⟩
 
 /-- **Minting keeps every byte above the stack that is clear of the six accounts Core is given.**
 This is all of `payAndMint` but the payment and the sweep: the instruction's data (`createData`), the
@@ -1533,7 +1625,7 @@ theorem payAndMint_names_the_nft_of_layout {c : ClaimAccounts} {number price : U
       = s.readU8 (AccountView.dataPtr c.drop + offUriLen) := hdrop _ (by omega) (by omega)
   have r8 : t0.readU8 (AccountView.dataPtr c.drop + offBump)
       = s.readU8 (AccountView.dataPtr c.drop + offBump) := hdrop _ (by omega) (by omega)
-  obtain ⟨u, accs, data, dataLen, hcall, -, -, -, -, -, -, -, -, -, hbytes⟩ := mint_run hmint
+  obtain ⟨u, accs, data, dataLen, hcall, -, -, -, -, -, -, -, -, -, hbytes, -⟩ := mint_run hmint
     (hl.of_frame r9 r10) (by omega) (by omega)
   rw [r8] at hcall
   rw [r9, r10] at hbytes

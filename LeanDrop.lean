@@ -1,5 +1,6 @@
 import LeanDrop.Math
 import LeanDrop.Program
+import LeanDrop.CoreModel
 import LeanDrop.Verify
 import LeanDrop.VerifyChecks
 import LeanDrop.VerifyNames
@@ -12,3 +13,4 @@ import LeanDrop.VerifyFrame
 import LeanDrop.VerifyPayment
 import LeanDrop.VerifyHandBack
 import LeanDrop.VerifyHistory
+import LeanDrop.VerifyCore

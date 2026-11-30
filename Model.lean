@@ -1,4 +1,5 @@
 import LeanDrop.Program
+import LeanDrop.CoreModel
 
 /-!
 # The program, run as Lean
@@ -13,12 +14,11 @@ which is a test of what no theorem here covers: that the compiled program does w
 
 One line in, one line out:
 
-    <the input, in hex> <the time, in seconds since 1970> <offset> <length> <offset> <length> …
-    <the return code> <the bytes at those offsets after the run, in hex>
+    <the input, in hex> <the time, in seconds since 1970> <lamports of rent for a byte> <offset> <cap> …
+    <the return code> <of the account at each offset: its owner, lamports, length and data up to cap, in hex>
 
-Calls to other programs go to lean-svm's model of the system program. Of Metaplex Core there is no
-model: a call to it is answered with success and a stand-in for what Core would have done (`handler`),
-to be compared with what the real Core did.
+Calls to the system program go to lean-svm's model of it, and calls to Metaplex Core to the model of it
+in `LeanDrop.CoreModel`, to be compared with what the real Core did.
 -/
 
 open LeanSVM
@@ -27,10 +27,6 @@ namespace Model
 
 /-- Where a validator maps a program's input. -/
 def inputBase : UInt64 := 0x400000000
-
-def isCore (mem : UInt64 → UInt8) (p : UInt64) : Bool :=
-  memReadU64 mem p == LeanDrop.CORE_W0 && memReadU64 mem (p + 8) == LeanDrop.CORE_W1 &&
-  memReadU64 mem (p + 16) == LeanDrop.CORE_W2 && memReadU64 mem (p + 24) == LeanDrop.CORE_W3
 
 /-- `n` bytes of `mem` from `base`, read once. lean-svm's memory is a function, each write a layer over
 the last, so a byte that will be asked for again and again is better read once and kept. -/
@@ -42,76 +38,55 @@ def over (bytes : ByteArray) (base : UInt64) (mem : UInt64 → UInt8) : UInt64 �
   let off := a - base
   if off < bytes.size.toUInt64 then bytes.get! off.toNat else mem a
 
-/-- lean-svm's model of the system program, and for Metaplex Core, of which there is no model, three
-stand-ins.
+/-- `mem`, with each of `pieces` over it from its base: the first that holds an address answers for it. -/
+def overAll (pieces : Array (UInt64 × ByteArray)) (mem : UInt64 → UInt8) : UInt64 → UInt8 := fun a =>
+  match pieces.find? fun (base, bytes) => a - base < bytes.size.toUInt64 with
+  | some (base, bytes) => bytes.get! (a - base).toNat
+  | none => mem a
 
-For CreateV1, a recorder: the instruction's data is written to the first account's data (the new
-asset's), and that account's length set to match, to be compared with the NFT the real Core makes.
+/-- The models' answer to a call, read once and kept: a model's answer is a function over the memory it
+was given, and a byte of it asked for again and again is better read once.
 
-For CreateCollectionV1, which the program looks at the result of, the least that a collection with no
-plugins is: the first account becomes Core's, and its data the discriminator 5, the second account's
-address as update authority, the name and the URI as the instruction gives them, and two counts of
-zero. It answers 1, as lean-svm's own models do, if it was not given the collection writable.
-
-For UpdateCollectionV1, which the program also looks at the result of: the address the instruction
-names fourth, as the new update authority, is written over the collection's update authority. Whether
-the one who signed was the collection's authority, which Core checks, it does not ask. -/
-def handler (mem : UInt64 → UInt8) (inv : CpiInvocation) : UInt64 × (UInt64 → UInt8) :=
-  if isCore mem inv.progKeyPtr then
-    if mem inv.dataPtr == 1 then
-      match inv.infos with
-      | collection :: authority :: _ =>
-        if !collection.isWritable then (1, mem)
-        else
-          let n := (memReadU32 mem (inv.dataPtr + 1)).toUInt64
-          let u := (memReadU32 mem (inv.dataPtr + 5 + n)).toUInt64
-          let made := (ByteArray.empty.push 5) ++ snapshot mem authority.keyPtr 32
-            ++ snapshot mem (inv.dataPtr + 1) (8 + n + u).toNat
-            ++ (List.range 8).foldl (init := ByteArray.empty) fun z _ => z.push 0
-          let len := 49 + n + u
-          let m1 := over made collection.dataPtr mem
-          let m2 := over (snapshot mem inv.progKeyPtr 32) collection.ownerPtr m1
-          let m3 := memWriteU64 m2 (collection.lamportsPtr + 8) len
-          (0, memWriteU64 m3 (collection.infoPtr + 16) len)
-      | _ => (1, mem)
-    else if mem inv.dataPtr == 16 then
-      match inv.infos with
-      | collection :: _ =>
-        if !collection.isWritable then (1, mem)
-        else (0, over (snapshot mem (memReadU64 mem (inv.metasPtr + 48)) 32) (collection.dataPtr + 1) mem)
-      | [] => (1, mem)
-    else
-      match inv.infos with
-      | asset :: _ =>
-        let sent := snapshot mem inv.dataPtr inv.dataLen.toNat
-        let m1 := over sent asset.dataPtr mem
-        let m2 := memWriteU64 m1 (asset.lamportsPtr + 8) inv.dataLen
-        (0, memWriteU64 m2 (asset.infoPtr + 16) inv.dataLen)
-      | [] => (1, mem)
+Core's model says what it writes as a list of writes, which are kept as they are. Of the System
+program's, what is kept is, of each account the call was handed, its owner, its lamports, its length and
+its data (an account lies in the program's input in that order, in one piece), and before them the
+call's own descriptions of the accounts, which every later read of memory asks for first. The memory is
+the same, byte for byte, wherever a call can leave anything: the runtime keeps no other write of a
+called program's. -/
+def quickHandler (rentPerByte : UInt64) (mem : UInt64 → UInt8) (inv : CpiInvocation) :
+    UInt64 × (UInt64 → UInt8) :=
+  if LeanDrop.CoreModel.isCore mem inv.progKeyPtr then
+    let (rc, patches) := LeanDrop.CoreModel.core rentPerByte mem inv
+    -- later writes are over earlier ones
+    (rc, overAll (patches.reverse.map fun (base, bs) => (base, ByteArray.mk bs.toArray)).toArray mem)
   else
-    defaultCpiHandler mem inv
+    let (rc, proposed) := defaultCpiHandler mem inv
+    let accounts : List (UInt64 × ByteArray) := inv.infos.map fun a =>
+      let len := memReadU64 proposed (a.lamportsPtr + 8)
+      let n := if len < 4096 then len.toNat else 4096
+      (a.ownerPtr, snapshot proposed a.ownerPtr (48 + n))
+    let pieces : Array (UInt64 × ByteArray) := match inv.infos with
+      | first :: _ => ((first.infoPtr, snapshot proposed first.infoPtr (56 * inv.infos.length)) :: accounts).toArray
+      | [] => #[]
+    (rc, overAll pieces mem)
 
-/-- `handler`, with the call's account infos read once and kept: after a call, every read asks again
-which bytes the call could write, which reads those infos. The memory is the same, byte for byte. -/
-def quickHandler (mem : UInt64 → UInt8) (inv : CpiInvocation) : UInt64 × (UInt64 → UInt8) :=
-  let (rc, proposed) := handler mem inv
-  match inv.infos with
-  | first :: _ =>
-    let infos := snapshot proposed first.infoPtr (56 * inv.infos.length)
-    (rc, over infos first.infoPtr proposed)
-  | [] => (rc, proposed)
-
-/-- Runs the program on `input` at time `now`, which is what Solana's clock would tell it; returns its
-return code and the bytes of each `(offset, length)`. -/
-def run (input : ByteArray) (now : Nat) (regions : Array (Nat × Nat)) : UInt64 × ByteArray :=
+/-- Runs the program on `input` at time `now`, which is what Solana's clock would tell it, on a cluster
+that asks `rentPerByte` lamports for a byte of an account; returns its return code and, of the account
+whose entry is at each `offset` of the input, its owner (32 bytes), lamports (8), data length (8) and
+data, as much of it as there is up to `cap` bytes. -/
+def run (input : ByteArray) (now rentPerByte : Nat) (regions : Array (Nat × Nat)) : UInt64 × ByteArray :=
   let size := input.size.toUInt64
   let mem : UInt64 → UInt8 := fun a =>
     let off := a - inputBase
     if off < size then input.get! off.toNat else 0
-  let s : SvmState := { mem := mem, cpiHandler := quickHandler, unixTimestamp := now.toUInt64 }
+  let s : SvmState := { mem := mem, cpiHandler := quickHandler rentPerByte.toUInt64, unixTimestamp := now.toUInt64 }
   let (rc, s') := SolanaM.runEntry (LeanDrop.entrypoint inputBase) s
-  let out := regions.foldl (init := ByteArray.empty) fun out (off, len) =>
-    (List.range len).foldl (init := out) fun out i => out.push (s'.mem (inputBase + (off + i).toUInt64))
+  -- of each account: its owner, its lamports, its length, and that many bytes of data, up to `cap`
+  let out := regions.foldl (init := ByteArray.empty) fun out (off, cap) =>
+    let acc := inputBase + off.toUInt64
+    let len := (memReadU64 s'.mem (acc + 80)).toNat
+    let head := (List.range 48).foldl (init := out) fun out i => out.push (s'.mem (acc + 40 + i.toUInt64))
+    (List.range (min len cap)).foldl (init := head) fun out i => out.push (s'.mem (acc + 88 + i.toUInt64))
   (rc, out)
 
 def hexDigit (b : UInt8) : UInt8 :=
@@ -156,12 +131,13 @@ partial def loop (stdin stdout : IO.FS.Stream) : IO Unit := do
   if ts.size > 0 then
     let input := Model.unhex ts[0]!
     let now := if ts.size > 1 then Model.number ts[1]! else 0
+    let rentPerByte := if ts.size > 2 then Model.number ts[2]! else 0
     let mut regions := #[]
-    let mut i := 2
+    let mut i := 3
     while i + 1 < ts.size do
       regions := regions.push (Model.number ts[i]!, Model.number ts[i + 1]!)
       i := i + 2
-    let (rc, out) := Model.run input now regions
+    let (rc, out) := Model.run input now rentPerByte regions
     stdout.putStr (toString rc.toNat)
     stdout.putStr " "
     stdout.write (Model.hex out)
