@@ -1266,7 +1266,22 @@ fn random_run(r: &mut Report, drop_so: &[u8], core_so: &[u8], steps: u32) {
     r.check("every drop sold exactly its cap", sold_out == 6 && went as u64 == total, format!("{sold_out} of 6 sold out, {total} NFTs in all"));
 }
 
+/// `-- features`: every runtime feature this version of Agave's crates knows, and whether the tests
+/// have it on, one to a line: its address, 1 or 0, its name. `scripts/features.py` compares that with
+/// what mainnet has on.
+fn list_features() {
+    let ours = mainnet_features();
+    let mut all: Vec<_> = agave_feature_set::FEATURE_NAMES.iter().collect();
+    all.sort_by_key(|(id, _)| id.to_string());
+    for (id, name) in all {
+        println!("{id} {} {name}", ours.is_active(id) as u8);
+    }
+}
+
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("features") {
+        return list_features();
+    }
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let path = dir.join("../build/lean_drop.so");
     let drop_so = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e} (build it first: make)", path.display()));
