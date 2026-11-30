@@ -44,7 +44,8 @@ of the instruction's data as it is when they are copied, which is after the call
 bytes and the first 112 of the instruction's data do not wrap around `2^64` and do not overlap. What
 it does not say is that the instruction's data is then what it was when the opening began: that the
 calls an opening makes leave it alone is true of Solana, which gives no callee the instruction's data
-to write, and is not proven here.
+to write. It is proven of lean-svm's machine, where the data lies after the accounts, in
+`LeanDrop.VerifyText.openDrop_keeps_its_data`.
 
 `openDrop_records_root`: the same of the root of the allowlist, which an opening is given after those
 two: the drop's 32 bytes at `offRoot` are left holding the 32 bytes at `ixRoot` of the instruction's

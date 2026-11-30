@@ -410,7 +410,18 @@ impl World {
         // sometimes an account that is a drop already
         let d = if rng.below(15) == 0 { super::Drop { key: self.drops[0].key, ..d } } else { d };
         self.keys.insert(key.pubkey(), key);
-        open_ix(&self.c, &d)
+        let mut ix = open_ix(&self.c, &d);
+        // one opening in three has prefixes of more than letters: characters of several bytes, and
+        // in a third of those some bytes that are no character at all
+        let at = super::OPEN_HEADER;
+        if rng.below(3) == 0 && ix.data.len() >= at + name_len + uri_len {
+            let wrong = rng.below(3) == 0;
+            let name = super::nearly_text(rng, name_len, wrong);
+            let uri = super::nearly_text(rng, uri_len, wrong);
+            ix.data[at..at + name_len].copy_from_slice(&name);
+            ix.data[at + name_len..at + name_len + uri_len].copy_from_slice(&uri);
+        }
+        ix
     }
 
     /// One thing done to an instruction that it was not written with. Returns what, for the report.

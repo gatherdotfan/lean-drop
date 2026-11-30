@@ -12,6 +12,8 @@ import LeanDrop.VerifyPayment
 import LeanDrop.VerifyHandBack
 import LeanDrop.VerifyHistory
 import LeanDrop.VerifyCore
+import LeanDrop.VerifyUtf8
+import LeanDrop.VerifyText
 -- What each theorem rests on: Lean's own axioms at most, and no `sorryAx` anywhere.
 -- The model (LeanDrop.Math): any sequence of claims on a drop
 #print axioms LeanDrop.Math.claim_sound
@@ -305,3 +307,37 @@ import LeanDrop.VerifyCore
 #print axioms LeanDrop.VerifyCore.openDrop_leaves_room_for_the_counts
 #print axioms LeanDrop.VerifyCore.openDrop_with_royalties_leaves_room_for_the_counts
 #print axioms LeanDrop.VerifyCore.handBack_keeps_room_for_the_counts
+-- Text (LeanDrop.VerifyUtf8): the specification is Lean core's own (`ByteArray.IsValidUTF8`, and with
+-- it the UTF-8 encoding of a list of `Char`s, the bytes of a `String`, `String.fromUTF8?` and core's
+-- validator); what `utf8Width` computes; and that the check of an opening's prefixes, `utf8Loop`,
+-- accepts exactly text. These use no lemma of lean-svm's proved with bv_decide
+#print axioms LeanDrop.VerifyUtf8.text_iff_chars
+#print axioms LeanDrop.VerifyUtf8.text_iff_string
+#print axioms LeanDrop.VerifyUtf8.text_iff_fromUTF8
+#print axioms LeanDrop.VerifyUtf8.text_iff_validateUTF8
+#print axioms LeanDrop.VerifyUtf8.text_append
+#print axioms LeanDrop.VerifyUtf8.text_ascii
+#print axioms LeanDrop.VerifyUtf8.utf8Width_char
+#print axioms LeanDrop.VerifyUtf8.utf8Width_ne_zero
+#print axioms LeanDrop.VerifyUtf8.utf8Width_eq_succ_iff
+#print axioms LeanDrop.VerifyUtf8.utf8Width_eq_zero_iff
+#print axioms LeanDrop.VerifyUtf8.utf8Loop_sound
+#print axioms LeanDrop.VerifyUtf8.utf8Loop_complete
+#print axioms LeanDrop.VerifyUtf8.utf8Loop_iff
+-- A drop's prefixes and its NFTs' names (LeanDrop.VerifyText): a prefix that is text with a number
+-- after it, and ".json" after that, is text; an opening records the prefixes that are in its data,
+-- its call to Metaplex Core and the rest of it leave that data alone, and so the prefixes a drop
+-- records are text; and over a drop's whole life they stay so, and every NFT's name and URI with them
+#print axioms LeanDrop.VerifyText.text_name
+#print axioms LeanDrop.VerifyText.text_uri
+#print axioms LeanDrop.VerifyText.nftName_text
+#print axioms LeanDrop.VerifyText.nftUri_text
+#print axioms LeanDrop.VerifyText.openChecked_unique
+#print axioms LeanDrop.VerifyText.openDrop_records_prefixes
+#print axioms LeanDrop.VerifyText.coreCreateCollectionSigned_keeps
+#print axioms LeanDrop.VerifyText.openDrop_keeps_its_data
+#print axioms LeanDrop.VerifyText.openDrop_prefixes_are_text
+#print axioms LeanDrop.VerifyText.textPrefixes_readBytes
+#print axioms LeanDrop.VerifyText.openDrop_leaves_text_prefixes
+#print axioms LeanDrop.VerifyHistory.History.text
+#print axioms LeanDrop.VerifyHistory.History.nfts_are_text

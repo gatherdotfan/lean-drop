@@ -2,8 +2,9 @@ import LeanDrop.Math
 import LeanDrop.Program
 import LeanDrop.CoreModel
 import LeanDrop.Verify
-import LeanDrop.VerifyChecks
 import LeanDrop.VerifyNames
+import LeanDrop.VerifyUtf8
+import LeanDrop.VerifyChecks
 import LeanDrop.VerifyReceipts
 import LeanDrop.VerifyWindow
 import LeanDrop.VerifyAllowlist
@@ -14,3 +15,4 @@ import LeanDrop.VerifyPayment
 import LeanDrop.VerifyHandBack
 import LeanDrop.VerifyHistory
 import LeanDrop.VerifyCore
+import LeanDrop.VerifyText
