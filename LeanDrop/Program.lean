@@ -859,13 +859,17 @@ prefix and the number in decimal; the URI its URI prefix, the number and ".json"
 
 /-- The price to the treasury, and NFT `number` from Metaplex Core to the buyer.
 
-Not done here, and a known limit (see the README): Core will not make an asset at an address that holds
-lamports, and this does not first send what is at the new asset's address to the buyer, as an opening
-does for its collection's. Someone who sees a claim before it lands can make it fail that way. -/
+Core will not make an asset at an address that holds lamports, and anyone can send lamports to an
+address. So whatever is at the new asset's address is first sent to the buyer, as an opening does for
+its collection's: the asset's keypair signs the claim, which is all the system program asks. Sending
+lamports there does not stop a claim; it gives them to the buyer. -/
 @[inline] def payAndMint (c : ClaimAccounts) (number price : UInt64) : SolanaM Unit := do
   let d := AccountView.dataPtr c.drop
   if price != 0 then
     systemTransfer c.sysProg c.buyer c.treasury price
+  let stray ← AccountView.lamports c.asset
+  if stray != 0 then
+    systemTransfer c.sysProg c.asset c.buyer stray
   let bump ← loadU8 d offBump
   let data ← stackAlloc 224
   let dataLen ← createData data d number

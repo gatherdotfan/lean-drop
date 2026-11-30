@@ -146,6 +146,8 @@ import LeanDrop.VerifyHandBack
 -- That a claim's calls to other programs leave the drop's account alone (LeanDrop.VerifyFrame)
 #print axioms LeanDrop.VerifyFrame.coreCreateSigned_keeps
 #print axioms LeanDrop.VerifyFrame.systemTransfer_run
+#print axioms LeanDrop.VerifyFrame.payAndMint_steps
+#print axioms LeanDrop.VerifyFrame.payAndMint_free_eq_mint
 #print axioms LeanDrop.VerifyFrame.payAndMint_free_keeps_drop
 #print axioms LeanDrop.VerifyFrame.payAndMint_keeps_drop
 #print axioms LeanDrop.VerifyFrame.claim_keeps_the_rest
@@ -154,6 +156,12 @@ import LeanDrop.VerifyHandBack
 #print axioms LeanDrop.VerifyFrame.claim_adds_one_to_the_receipt
 #print axioms LeanDrop.VerifyFrame.claim_carried_a_proof
 #print axioms LeanDrop.VerifyFrame.systemModelled_with
+-- and that whatever lamports are at the new asset's address are sent to the buyer before Metaplex Core
+-- is called: with none there a claim makes the calls it made before it swept
+#print axioms LeanDrop.VerifyFrame.systemTransfer_all
+#print axioms LeanDrop.VerifyFrame.payAndMint_sweeps_the_asset
+#print axioms LeanDrop.VerifyFrame.claim_sweeps_the_asset
+#print axioms LeanDrop.VerifyFrame.payAndMint_nothing_to_sweep
 -- Handing the collection back (LeanDrop.VerifyHandBack): what a handing back checked and found, that
 -- its call to Metaplex Core and the rest of it leave the drop's account alone, and whose the collection
 -- is after

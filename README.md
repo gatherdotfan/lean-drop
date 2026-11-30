@@ -65,6 +65,11 @@ A claim mints NFT number `minted + 1`. Its name is the drop's name prefix follow
 (`https://example.com/apes/7.json`). The buyer signs with a new keypair for the asset, and pays the price
 to the treasury plus the asset's rent and Core's fee (about 0.0027 SOL in the tests).
 
+Anyone can send lamports to an address, and Core will not make an NFT at one that holds any. So a claim
+first has the System program send whatever is at the new NFT's address to the buyer, which the asset's
+keypair, signing the claim, allows. Sending lamports there does not stop a claim: it gives them to the
+buyer. (An earlier version did not do this, and a claim seen before it landed could be made to fail.)
+
 ### The collection
 
 An opening makes the drop's collection itself. Metaplex Core creates it, called by the program, at the
@@ -304,15 +309,22 @@ drop's account and the stack's scratch space do not overlap.
 
 **A claim changes nothing in a drop but its two counts** ([`LeanDrop/VerifyFrame.lean`](LeanDrop/VerifyFrame.lean)).
 Between reading a drop's counts and writing them back, a claim calls two other programs: the System
-program, to pay the treasury, and Metaplex Core, to create the NFT.
+program, to pay the treasury and to send the buyer whatever is at the new NFT's address, and Metaplex
+Core, to create the NFT.
 
-- `payAndMint_keeps_drop`: neither call, nor the stack writes around them, changes a single byte of the
-  drop's 352 bytes of data.
+- `payAndMint_keeps_drop`: none of those calls, nor the stack writes around them, changes a single byte
+  of the drop's 352 bytes of data.
 - `claim_keeps_the_rest`, `claim_keeps_cap_and_price`: so a claim that goes through leaves everything
   but `minted` and `collected` exactly as it was: the cap, the price, the treasury, the collection, the
   name and URI prefixes and the bump.
 - `coreCreateSigned_keeps`: the part about Metaplex Core holds whatever Core does. Nothing is assumed of
   it.
+- `claim_sweeps_the_asset`: when a claim comes to call Core, the new NFT's account holds no lamports, as
+  the program's memory has it: whatever was there, the System program's transfer took all of it. This is
+  about lean-svm's model of that transfer, and says what left the address, not that the buyer received
+  it; the tests check the buyer's balance.
+- `payAndMint_nothing_to_sweep`: with nothing at that address, a claim makes exactly the calls it made
+  before it looked.
 
 The reason is the runtime's own rule, as lean-svm models it: a called program can write only to the
 accounts it is handed, and of each only its balance, owner, length and data, with at most 10,240 bytes of
@@ -321,10 +333,10 @@ much room between them.
 
 These assume:
 
-- that the System program's transfer behaves as lean-svm models it (`SystemModelled`). A free drop makes
-  no such call and needs no such assumption, and `systemModelled_with` shows the assumption leaves Core
+- that the System program's transfer behaves as lean-svm models it (`SystemModelled`). A claim on a free drop
+  with nothing at the new NFT's address makes no such call and needs no such assumption, and `systemModelled_with` shows the assumption leaves Core
   free to do anything;
-- that no account's data is over Solana's limit of 10 MiB, that the stack lies below the input with 1,344
+- that no account's data is over Solana's limit of 10 MiB, that the stack lies below the input with 1,544
   bytes free, and that the input is below 2^48, as on Solana (`Setting`);
 - that the prefix lengths recorded in the drop are within the 32 and 128 bytes an opening allows.
 
@@ -451,7 +463,7 @@ call it.
 ## Tests
 
 `make test` runs `build/lean_drop.so` in [LiteSVM](https://github.com/LiteSVM/litesvm) (Agave's runtime)
-beside the real Metaplex Core program, as it is on mainnet: 182 checks.
+beside the real Metaplex Core program, as it is on mainnet: 188 checks.
 
 The runtime is given the features active on mainnet: LiteSVM's own list of them, made on 2026-10-26, and
 the two activated since, which change how a program's memory is mapped and checked
@@ -499,6 +511,9 @@ version of Agave's crates knows: one newer than those is not seen until the crat
   byte missing, or more hashes than a claim may carry. A list of one wallet, whose proof is empty. A list
   and a limit together. A list of a thousand, where the 777th claims with ten hashes. On a drop with no
   list, anyone claims, with a proof in the data or none.
+- **Lamports sent to a new NFT's address beforehand**: on a drop with a price and on a free one, a claim
+  whose new address someone sent a lamport to, or 5 SOL, goes through, and its buyer ends with exactly
+  what was sent more than after a claim nobody interfered with.
 - **A limit per wallet**: a drop of ten with two to a wallet. A wallet's first claim makes its receipt, its
   second goes through, its third is refused and costs nothing, and another wallet is not held to its
   count. Refused: a claim before the receipt exists, without it, with another wallet's, with the wallet's
@@ -544,9 +559,11 @@ flipped, an account named twice, one left out or added, the data changed), gives
   the program named as the new one, and that is compared with what the real Core wrote.
 
 On 20,000 instructions, tried at ten different times around the drops' starts and stops, the two agreed
-on every one: 1,304 went through with the same result (471 openings, 587 claims, 246 handings back) and
-17,084 were refused with the same error, 689 of them claims the allowlist turned away. The
-other 1,612 failed inside the System program or Core or at the
+on every one: 1,426 went through with the same result (438 openings, 722 claims, 266 handings back) and
+17,134 were refused with the same error, some 680 of them claims the allowlist turned away. One claim in
+eight is made on an address someone has sent lamports to. (The counts move by one or two from run to
+run: the keys are new each time.) The
+other 1,440 failed inside the System program or Core or at the
 runtime's checks on a call, which the Lean side does not have, and there it is only checked that the Lean
 side got as far as the call. Breaking the Lean side on purpose in three ways (another error code, a count
 off by one, a letter of the URI) was caught each time. `make diff N=20000` runs as many as asked for;
@@ -631,17 +648,6 @@ listed above as not proven and which `make diff` tests.
 - The opening does not check the treasury's address or the creator's: a wrong treasury is a drop that
   pays the wrong address, or one no claim can go through on (if it is one of the claim's other accounts).
 - Royalties are the only plugin a drop's collection can have.
-- **A claim can be blocked by sending a lamport to the new NFT's address before the claim lands.** Core
-  will not make an NFT at an address that holds lamports, so that claim fails. Nothing is lost: no price
-  is taken, and the buyer claims again with a new address. It takes seeing the claim before it lands,
-  since the address is new with each claim, and it has to be done again for every claim.
-
-  *Not fixed yet.* An opening is not open to this, because it sends whatever is at its collection's
-  address to the payer first. A claim can do the same: the new NFT's keypair signs the claim, so the
-  program can have the System program move what is at that address to the buyer before it calls Core.
-  What that costs is in the proofs: it puts one more call to another program inside a claim, and the
-  theorems that a claim's calls leave the drop's account alone (`LeanDrop/VerifyFrame.lean`) have to be
-  redone around it.
 - One NFT per claim.
 - An allowlist cannot be changed after the opening, and it is only as good as the tree it is the root
   of: the program checks a proof against the root and knows nothing of the list. That only listed
