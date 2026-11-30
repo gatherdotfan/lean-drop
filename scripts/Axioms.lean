@@ -4,6 +4,7 @@ import LeanDrop.VerifyChecks
 import LeanDrop.VerifyWrites
 import LeanDrop.VerifyNames
 import LeanDrop.VerifyReceipts
+import LeanDrop.VerifyWindow
 import LeanDrop.VerifyFrame
 -- What each theorem rests on: Lean's own axioms at most, and no `sorryAx` anywhere.
 -- The model (LeanDrop.Math): any sequence of claims on a drop
@@ -20,6 +21,11 @@ import LeanDrop.VerifyFrame
 #print axioms LeanDrop.Math.attempts_within_limit
 #print axioms LeanDrop.Math.never_over_limit
 #print axioms LeanDrop.Math.attempts_from_zero
+-- The model of a drop's time to start and time to stop
+#print axioms LeanDrop.Math.open_at_some_time
+#print axioms LeanDrop.Math.open_only_if
+#print axioms LeanDrop.Math.not_open_before_start
+#print axioms LeanDrop.Math.never_open_after_stop
 -- The program's own functions (LeanDrop.Verify), as lean-svm runs them
 #print axioms LeanDrop.Verify.openStep_ok
 #print axioms LeanDrop.Verify.claimStep_ok
@@ -28,6 +34,12 @@ import LeanDrop.VerifyFrame
 #print axioms LeanDrop.Verify.receiptStep_ok
 #print axioms LeanDrop.Verify.receiptStep_at_limit
 #print axioms LeanDrop.Verify.receiptStep_succeeds
+#print axioms LeanDrop.Verify.openWindow_ok
+#print axioms LeanDrop.Verify.openWindow_opens
+#print axioms LeanDrop.Verify.windowStep_ok
+#print axioms LeanDrop.Verify.windowStep_not_started
+#print axioms LeanDrop.Verify.windowStep_stopped
+#print axioms LeanDrop.Verify.windowStep_succeeds
 -- The account checks (LeanDrop.VerifyChecks), as lean-svm runs them
 #print axioms LeanDrop.VerifyChecks.claimAccounts_ok
 #print axioms LeanDrop.VerifyChecks.openChecks_ok
@@ -41,6 +53,12 @@ import LeanDrop.VerifyFrame
 #print axioms LeanDrop.VerifyReceipts.receiptCount_ok
 #print axioms LeanDrop.VerifyReceipts.walletRule_ok
 #print axioms LeanDrop.VerifyReceipts.walletRule_frame
+-- The time (LeanDrop.VerifyWindow): asking Solana's clock, and the rule as a claim applies it
+#print axioms LeanDrop.VerifyWindow.getClock_run
+#print axioms LeanDrop.VerifyWindow.windowRule_ok
+#print axioms LeanDrop.VerifyWindow.windowRule_not_started
+#print axioms LeanDrop.VerifyWindow.windowRule_stopped
+#print axioms LeanDrop.VerifyWindow.windowRule_succeeds
 -- What the instructions write (LeanDrop.VerifyWrites). These also rest on lean-svm's lemmas about reading
 -- back an 8-byte write, which lean-svm proved with bv_decide: a SAT solver whose certificates Lean checks
 -- by running compiled code (the `_native.bv_decide.ax_*` entries).
@@ -48,8 +66,10 @@ import LeanDrop.VerifyFrame
 #print axioms LeanDrop.VerifyWrites.claim_is_the_model's
 #print axioms LeanDrop.VerifyWrites.openDrop_ok
 #print axioms LeanDrop.VerifyWrites.openDrop_opens
--- What a claim leaves in the buyer's receipt: this one uses none of those lemmas
+-- What a claim leaves in the buyer's receipt, and that it was made while the drop was open: these
+-- use none of those lemmas
 #print axioms LeanDrop.VerifyWrites.claim_counts_the_wallet
+#print axioms LeanDrop.VerifyWrites.claim_was_in_the_window
 -- The NFT's name and URI (LeanDrop.VerifyNames): the decimal numeral, and the bytes handed to Metaplex Core
 #print axioms LeanDrop.VerifyNames.decimal_injective
 #print axioms LeanDrop.VerifyNames.decimal_length

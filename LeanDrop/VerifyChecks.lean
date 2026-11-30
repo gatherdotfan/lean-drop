@@ -303,13 +303,19 @@ structure OpenChecked (s : SvmState) (a0 : AccountView) (progId ixPtr : Ptr) (ix
   price : o.price = s.readU64 (ixPtr + 12)
   /-- how many one wallet may claim, 0 for as many as it likes: a 32-bit number -/
   limit : o.limit = (s.readU32 (ixPtr + 20)).toUInt64
+  /-- when claims start and when they stop, in seconds since 1970, 0 for no such time -/
+  start : o.start = s.readU64 (ixPtr + 24)
+  stop : o.stop = s.readU64 (ixPtr + 32)
   /-- the prefixes fit, and the data is exactly as long as they say -/
   name_fits : o.nameLen.toNat ≤ 32
   uri_fits : o.uriLen.toNat ≤ 128
-  length : ixLen = 24 + o.nameLen + o.uriLen
+  length : ixLen = 40 + o.nameLen + o.uriLen
   /-- at least one NFT, and a whole sale that fits in 64 bits (`openStep`) -/
   some : 0 < o.cap.toNat
   sale_fits : o.price.toNat * o.cap.toNat < 18446744073709551616
+  /-- if the drop stops at all, it starts before it stops (`openWindow`), so there is some time at
+  which it can be claimed from -/
+  window : o.stop = 0 ∨ o.start.toNat < o.stop.toNat
   /-- the collection is an account of Metaplex Core's, and a collection -/
   core_owned : IsCore s (AccountView.ownerPtr o.collection)
   is_collection : s.readU8 (o.collection + (ABI.accDataOffset + 0)) = coreKeyCollection
@@ -358,12 +364,19 @@ theorem openChecks_ok (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (
   obtain ⟨rfl, rfl⟩ := loadU64_ok h1
   obtain ⟨limit, s1, h1, h⟩ := bind_ok h
   obtain ⟨rfl, rfl⟩ := loadU32_ok h1
+  obtain ⟨start, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU64_ok h1
+  obtain ⟨stop, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU64_ok h1
   obtain ⟨_, s1, h1, h⟩ := bind_ok h
   obtain ⟨hfits, rfl⟩ := require_ok' h1
   obtain ⟨_, s1, h1, h⟩ := bind_ok h
   obtain ⟨hixlen, rfl⟩ := require_ok' h1
   obtain ⟨_, s1, h1, h⟩ := bind_ok h
   obtain ⟨hsome, hsale, hst⟩ := openStep_ok _ _ _ _ h1
+  obtain rfl := hst.symm
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h
+  obtain ⟨hwindow, hst⟩ := openWindow_ok _ _ _ _ h1
   obtain rfl := hst.symm
   obtain ⟨b, s1, h1, h⟩ := bind_ok h
   obtain ⟨rfl, hck⟩ := isCoreKey_ok h1
@@ -389,6 +402,7 @@ theorem openChecks_ok (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (
   rw [hmaxUri] at hu
   exact ⟨rfl, ⟨⟨rfl, hdrop⟩, htreasury, hcollection, by simpa [Signed] using hsig,
     by simpa [Writable] using hw, hown ho, by simpa using hlen, by simpa using hm,
-    rfl, rfl, rfl, rfl, rfl, hn, hu, by simpa using hixlen, hsome, hsale, hck hcb, by simpa using hkey, hplain⟩⟩
+    rfl, rfl, rfl, rfl, rfl, rfl, rfl, hn, hu, by simpa using hixlen, hsome, hsale, hwindow, hck hcb,
+    by simpa using hkey, hplain⟩⟩
 
 end LeanDrop.VerifyChecks

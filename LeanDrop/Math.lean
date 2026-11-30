@@ -17,6 +17,13 @@ by that wallet (`LeanDrop.Program.receiptStep` is the program's, and `LeanDrop.V
 agree):
 
 * the count never passes the limit, and after `k` attempts it is `k` or the limit, whichever is less.
+
+And of a drop's time to start and time to stop (`LeanDrop.Program.openWindow` and `windowStep` are the
+program's, and `LeanDrop.Verify` proves they agree with `Open`):
+
+* a drop that may open, because it has no stop or starts before it, is open at some time: it is not
+  dead on arrival;
+* once the time is at or past a drop's stop, the drop is never open again.
 -/
 
 namespace LeanDrop.Math
@@ -229,5 +236,47 @@ theorem never_over_limit (limit k : Nat) : attempts limit 0 k ≤ limit :=
 /-- A wallet that has tried `k` times has claimed `k`, or the limit if that is less. -/
 theorem attempts_from_zero (limit k : Nat) : attempts limit 0 k = min k limit := by
   rw [attempts_eq limit k 0 (Nat.zero_le _), Nat.zero_add]
+
+/-! ## A time to start and a time to stop -/
+
+/-- A drop that starts at `start` and stops at `stop`, each in seconds and 0 for no such time, is open
+at time `now`: it has started, if it has a start, and has not stopped, if it has a stop. The stop
+itself is not part of it: a drop is open from its start up to, and not including, its stop. -/
+def Open (start stop now : Nat) : Prop := (start = 0 ∨ start ≤ now) ∧ (stop = 0 ∨ now < stop)
+
+instance (start stop now : Nat) : Decidable (Open start stop now) :=
+  inferInstanceAs (Decidable (_ ∧ _))
+
+/-- A drop with no start and no stop is always open. -/
+theorem open_always (now : Nat) : Open 0 0 now := ⟨Or.inl rfl, Or.inl rfl⟩
+
+/-- A drop that has no stop, or starts before it stops, is open at some time: at its start, for one.
+That is the condition a drop opens under, so no drop is dead on arrival. -/
+theorem open_at_some_time {start stop : Nat} (h : stop = 0 ∨ start < stop) :
+    ∃ now, Open start stop now :=
+  ⟨start, Or.inr (Nat.le_refl _), h⟩
+
+/-- And that condition is needed: a drop that is open at some time has no stop, or starts before it. -/
+theorem open_only_if {start stop now : Nat} (h : Open start stop now) : stop = 0 ∨ start < stop := by
+  obtain ⟨h1, h2⟩ := h
+  omega
+
+/-- Before its start a drop is not open. -/
+theorem not_open_before_start {start stop now : Nat} (h : now < start) :
+    ¬ Open start stop now := by
+  rintro ⟨h1, _⟩
+  omega
+
+/-- Once the time is at or past a drop's stop, the drop is never open again: not then, and at no
+later time. -/
+theorem never_open_after_stop {start stop now later : Nat} (h0 : stop ≠ 0) (h : stop ≤ now)
+    (hl : now ≤ later) : ¬ Open start stop later := by
+  rintro ⟨_, h2⟩
+  omega
+
+/-- Between the two a drop is open: from its start up to, and not including, its stop. -/
+theorem open_between {start stop now : Nat} (h1 : start ≤ now) (h2 : now < stop) :
+    Open start stop now :=
+  ⟨Or.inr h1, Or.inr h2⟩
 
 end LeanDrop.Math

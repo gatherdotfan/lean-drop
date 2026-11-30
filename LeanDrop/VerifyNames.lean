@@ -526,11 +526,11 @@ theorem createData_run (data d number len : UInt64) (s s' : SvmState)
     (hname : (s.readU8 (d + offNameLen)).toNat ≤ 32)
     (huri : (s.readU8 (d + offUriLen)).toNat ≤ 128)
     (hdata : data.toNat + 224 ≤ 2 ^ 64)
-    (hd : d.toNat + 272 ≤ 2 ^ 64)
+    (hd : d.toNat + 352 ≤ 2 ^ 64)
     (hsp : 24 ≤ s.stackSp.toNat)
-    (hdd : data.toNat + 224 ≤ d.toNat ∨ d.toNat + 272 ≤ data.toNat)
+    (hdd : data.toNat + 224 ≤ d.toNat ∨ d.toNat + 352 ≤ data.toNat)
     (hsd : s.stackSp.toNat ≤ data.toNat ∨ data.toNat + 224 ≤ s.stackSp.toNat - 24)
-    (hsdr : s.stackSp.toNat ≤ d.toNat ∨ d.toNat + 272 ≤ s.stackSp.toNat - 24)
+    (hsdr : s.stackSp.toNat ≤ d.toNat ∨ d.toNat + 352 ≤ s.stackSp.toNat - 24)
     (h : createData data d number s = .ok len s') :
     s'.readBytes data len.toNat =
       createV1
@@ -574,10 +574,10 @@ theorem createData_run (data d number len : UInt64) (s s' : SvmState)
   replace hsd : Hide (scratch.toNat + 24 ≤ data.toNat ∨ data.toNat + 224 ≤ scratch.toNat) := by
     show _ ∨ _
     omega
-  replace hsdr : Hide (scratch.toNat + 24 ≤ d.toNat ∨ d.toNat + 272 ≤ scratch.toNat) := by
+  replace hsdr : Hide (scratch.toNat + 24 ≤ d.toNat ∨ d.toNat + 352 ≤ scratch.toNat) := by
     show _ ∨ _
     omega
-  replace hdd : Hide (data.toNat + 224 ≤ d.toNat ∨ d.toNat + 272 ≤ data.toNat) := hdd
+  replace hdd : Hide (data.toNat + 224 ≤ d.toNat ∨ d.toNat + 352 ≤ data.toNat) := hdd
   have hscb : Hide (scratch.toNat + 24 = s.stackSp.toNat ∧ s.stackSp.toNat < 2 ^ 64) := ⟨hsc, hsplt⟩
   clear hscdef hsp hsc hsplt
   obtain ⟨first, s2, hwd, k4⟩ := bind_ok k3
@@ -657,7 +657,7 @@ theorem createData_run (data d number len : UInt64) (s s' : SvmState)
   -- what is read along the way is what was there at the start
   have hdrop : ∀ t : SvmState,
       (∀ x : UInt64, (x.toNat < data.toNat ∨ data.toNat + 224 ≤ x.toNat) → t.mem x = s2.mem x) →
-      ∀ x : UInt64, d.toNat ≤ x.toNat → x.toNat < d.toNat + 272 → t.mem x = s.mem x := by
+      ∀ x : UInt64, d.toNat ≤ x.toNat → x.toNat < d.toNat + 352 → t.mem x = s.mem x := by
     intro t ht x hx1 hx2
     rw [ht x (by ow hdd), e3 x (by ow hsdr), hm1]
   have hdigs : ∀ t : SvmState,
@@ -723,18 +723,18 @@ bytes and a URI prefix of `uriLen ≤ 128` bytes (what `open` checks before it r
 account data is untouched.
 
 The hypotheses: no address wraps around `2^64`, and the three regions do not overlap: the 224 bytes at
-`data`, the drop's 272 bytes at `d`, and the 24 bytes of scratch that `stackAlloc 24` takes just below
+`data`, the drop's 352 bytes at `d`, and the 24 bytes of scratch that `stackAlloc 24` takes just below
 `s.stackSp`. In the program `data` is what `stackAlloc 224` has just returned, so `s.stackSp = data`
 and the scratch is the 24 bytes just below `data`, which `hsd` allows. -/
 theorem createData_spec (data d number len : UInt64) (s s' : SvmState)
     (hname : (s.readU8 (d + offNameLen)).toNat ≤ 32)
     (huri : (s.readU8 (d + offUriLen)).toNat ≤ 128)
     (hdata : data.toNat + 224 ≤ 2 ^ 64)
-    (hd : d.toNat + 272 ≤ 2 ^ 64)
+    (hd : d.toNat + 352 ≤ 2 ^ 64)
     (hsp : 24 ≤ s.stackSp.toNat)
-    (hdd : data.toNat + 224 ≤ d.toNat ∨ d.toNat + 272 ≤ data.toNat)
+    (hdd : data.toNat + 224 ≤ d.toNat ∨ d.toNat + 352 ≤ data.toNat)
     (hsd : s.stackSp.toNat ≤ data.toNat ∨ data.toNat + 224 ≤ s.stackSp.toNat - 24)
-    (hsdr : s.stackSp.toNat ≤ d.toNat ∨ d.toNat + 272 ≤ s.stackSp.toNat - 24)
+    (hsdr : s.stackSp.toNat ≤ d.toNat ∨ d.toNat + 352 ≤ s.stackSp.toNat - 24)
     (h : createData data d number s = .ok len s') :
     let name := s.readBytes (d + offName) (s.readU8 (d + offNameLen)).toNat ++ decimal number.toNat
     let uri := s.readBytes (d + offUri) (s.readU8 (d + offUriLen)).toNat ++ decimal number.toNat
@@ -742,7 +742,7 @@ theorem createData_spec (data d number len : UInt64) (s s' : SvmState)
     s'.readBytes data len.toNat = createV1 name uri ∧
     len.toNat = (createV1 name uri).length ∧
     len.toNat ≤ 216 ∧
-    (∀ x : UInt64, d.toNat ≤ x.toNat → x.toNat < d.toNat + 272 → s'.mem x = s.mem x) := by
+    (∀ x : UInt64, d.toNat ≤ x.toNat → x.toNat < d.toNat + 352 → s'.mem x = s.mem x) := by
   obtain ⟨r1, r2, r3, _, r5⟩ := createData_run data d number len s s' hname huri hdata hd hsp hdd hsd
     hsdr h
   exact ⟨r1, r2, r3, fun x h1 h2 => r5 x (by omega) (by omega)⟩
