@@ -55,6 +55,10 @@ The NFT a claim creates is number `minted + 1`: its name is the name prefix foll
 its URI the URI prefix, the number and ".json". The asset is a new keypair the buyer signs with; the
 buyer pays its rent and Core's fee.
 
+Both prefixes must be text, which is to say well-formed UTF-8: an opening with any other bytes is
+refused with error 6007 (`utf8Loop`). Core reads a name and a URI as text and takes nothing else, so a
+drop with such a prefix could never mint.
+
 ## The collection
 
 An opening makes the drop's collection itself. Metaplex Core creates it, called by this program, at
@@ -198,6 +202,28 @@ abbrev maxProof : UInt64 := 32
 abbrev errNotOver : UInt64 := 6005
 /-- A claim by a wallet that has claimed as many as the drop allows one wallet: custom error 6002. -/
 abbrev errWalletLimit : UInt64 := 6002
+/-- An opening whose name prefix or URI prefix is not text (well-formed UTF-8): custom error 6007. -/
+abbrev errNotText : UInt64 := 6007
+
+/-- How many bytes the UTF-8 character beginning with the byte `b0` takes, `b1`, `b2` and `b3` being
+the three bytes after it; `0` if those bytes begin no character.
+
+This is the table of well-formed byte sequences of the Unicode Standard (table 3-7), which is also what
+Rust's `str::from_utf8` accepts: one byte below 0x80; a lead byte 0xC2 to 0xF4 followed by one, two or
+three bytes 0x80 to 0xBF, the first of them in a narrower range after four of the lead bytes, which is
+what leaves out overlong forms (0xE0, 0xF0), surrogates (0xED) and everything above U+10FFFF (0xF4). -/
+def utf8Width (b0 b1 b2 b3 : UInt64) : UInt64 :=
+  if b0 < 0x80 then 1
+  else if b0 < 0xC2 || b0 > 0xF4 then 0
+  else
+    let lo : UInt64 := if b0 == 0xE0 then 0xA0 else if b0 == 0xF0 then 0x90 else 0x80
+    let hi : UInt64 := if b0 == 0xED then 0x9F else if b0 == 0xF4 then 0x8F else 0xBF
+    if b1 < lo || b1 > hi then 0
+    else if b0 < 0xE0 then 2
+    else if b2 < 0x80 || b2 > 0xBF then 0
+    else if b0 < 0xF0 then 3
+    else if b3 < 0x80 || b3 > 0xBF then 0
+    else 4
 
 /-- Metaplex Core (`CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d`) as 4 little-endian words. -/
 abbrev CORE_W0 : UInt64 := 0x42a597bd10ab54af
@@ -224,6 +250,36 @@ abbrev pdaMarker3 : UInt8 := 0x73
   let w2 ← loadU64 k 16
   let w3 ← loadU64 k 24
   return w0 == CORE_W0 && w1 == CORE_W1 && w2 == CORE_W2 && w3 == CORE_W3
+
+/-- That the `len` bytes at `p` are text: well-formed UTF-8, one character after another to the very
+end (`utf8Width`). `fuel` is at least `len`: each character takes at least a byte.
+
+It reads the three bytes after each character's first whether or not the text has that many left, and
+then asks that the character fits in what is left, so a character cut short at the end is refused
+whatever comes after it. Where it is used, on an opening's prefixes, those bytes are still inside the
+instruction's data or the program's address that follows it. -/
+def utf8Loop (p : Ptr) (len fuel : UInt64) : SolanaM Unit := do
+  if h : fuel = 0 then
+    SolanaM.require (len == 0) errNotText
+  else
+    if len != 0 then
+      let b0 := (← loadU8 p 0).toUInt64
+      let b1 := (← loadU8 p 1).toUInt64
+      let b2 := (← loadU8 p 2).toUInt64
+      let b3 := (← loadU8 p 3).toUInt64
+      let w := utf8Width b0 b1 b2 b3
+      SolanaM.require (w != 0 && w <= len) errNotText
+      utf8Loop (p + w) (len - w) (fuel - 1)
+termination_by fuel.toNat
+decreasing_by
+  have h1 : (1 : UInt64).toNat = 1 := rfl
+  have hpos : 0 < fuel.toNat := by
+    have hne : fuel.toNat ≠ 0 := fun hz => h (UInt64.toNat_inj.mp (by rw [hz]; rfl))
+    omega
+  change (fuel - 1).toNat < fuel.toNat
+  rw [UInt64.toNat_sub_of_le, h1]
+  · omega
+  · exact UInt64.le_iff_toNat_le.mpr (by rw [h1]; omega)
 
 /-- The next account, which must be a full, distinct one. -/
 @[noinline] def nextDistinct (acc : AccountView) : SolanaM AccountView := do
@@ -633,6 +689,10 @@ structure OpenArgs where
     Err.invalidArgument
   SolanaM.require (ixLen == ixHeader + nameLen + uriLen + collNameLen + collUriLen + creators * 33)
     Err.invalidInstructionData
+  -- the two prefixes are text: an NFT's name and URI are a prefix, digits and ".json", and Core takes
+  -- nothing else, so a drop with any other prefix could never mint
+  utf8Loop (ixPtr + ixHeader) nameLen nameLen
+  utf8Loop (ixPtr + ixHeader + nameLen) uriLen uriLen
   openStep cap price
   openWindow start stop
   return ⟨drop, collection, authority, payer, sysProg, coreProg,

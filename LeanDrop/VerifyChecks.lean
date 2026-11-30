@@ -1,4 +1,5 @@
 import LeanDrop.Verify
+import LeanDrop.VerifyUtf8
 
 /-!
 # The account checks, verified
@@ -403,6 +404,11 @@ structure OpenChecked (s : SvmState) (a0 : AccountView) (progId ixPtr : Ptr) (ix
   /-- and the data is exactly as long as they say: the 144 bytes before the strings, the two prefixes,
   the collection's name and URI, and 33 bytes for each creator -/
   length : ixLen = ixHeader + o.nameLen + o.uriLen + o.collNameLen + o.collUriLen + o.creators * 33
+  /-- the two prefixes are text, which is well-formed UTF-8 (`utf8Loop`): the bytes of the instruction's
+  data after the 144 it begins with, as many as each length says. `LeanDrop.VerifyUtf8.Text` is Lean's
+  own `ByteArray.IsValidUTF8` of those bytes -/
+  name_text : VerifyUtf8.Text (s.readBytes (ixPtr + ixHeader) o.nameLen.toNat)
+  uri_text : VerifyUtf8.Text (s.readBytes (ixPtr + ixHeader + o.nameLen) o.uriLen.toNat)
   /-- at least one NFT, and a whole sale that fits in 64 bits (`openStep`) -/
   some : 0 < o.cap.toNat
   sale_fits : o.price.toNat * o.cap.toNat < 18446744073709551616
@@ -487,6 +493,12 @@ theorem openChecks_ok (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (
   obtain ⟨_, s1, h1, h⟩ := bind_ok h
   obtain ⟨hixlen, rfl⟩ := require_ok' h1
   obtain ⟨_, s1, h1, h⟩ := bind_ok h
+  obtain ⟨hs1, hname⟩ := VerifyUtf8.utf8Loop_sound h1
+  subst s1
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h
+  obtain ⟨hs1, huri⟩ := VerifyUtf8.utf8Loop_sound h1
+  subst s1
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h
   have hcapfits := openStep_fits_core _ _ _ _ h1
   obtain ⟨hsome, hsale, hst⟩ := openStep_ok _ _ _ _ h1
   obtain rfl := hst.symm
@@ -507,6 +519,6 @@ theorem openChecks_ok (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (
     by simpa [Signed] using hsig, by simpa [Writable] using hw, hown ho, by simpa using hlen,
     by simpa using hm, by simpa [Signed] using hpsig, hsysk, hck hcb,
     rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, hn, hu, hcn, hcu, hcc, by simpa using hixlen,
-    hsome, hsale, hcapfits, hwindow⟩⟩
+    hname, huri, hsome, hsale, hcapfits, hwindow⟩⟩
 
 end LeanDrop.VerifyChecks

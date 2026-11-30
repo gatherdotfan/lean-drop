@@ -1,6 +1,7 @@
 import LeanDrop.VerifyReceipts
 import LeanDrop.VerifyWindow
 import LeanDrop.VerifyAllowlist
+import LeanDrop.Bytes
 
 /-!
 # What the instructions write, verified
@@ -44,7 +45,8 @@ of the instruction's data as it is when they are copied, which is after the call
 bytes and the first 112 of the instruction's data do not wrap around `2^64` and do not overlap. What
 it does not say is that the instruction's data is then what it was when the opening began: that the
 calls an opening makes leave it alone is true of Solana, which gives no callee the instruction's data
-to write, and is not proven here.
+to write. It is proven of lean-svm's machine, where the data lies after the accounts, in
+`LeanDrop.VerifyText.openDrop_keeps_its_data`.
 
 `openDrop_records_root`: the same of the root of the allowlist, which an opening is given after those
 two: the drop's 32 bytes at `offRoot` are left holding the 32 bytes at `ixRoot` of the instruction's
@@ -101,7 +103,7 @@ theorem read_other_field (s : SvmState) (d i j v : UInt64)
     rw [UInt64.toNat_add]; exact Nat.mod_eq_of_lt (by omega)
   have hdj : (d + j).toNat = d.toNat + j.toNat := by
     rw [UInt64.toNat_add]; exact Nat.mod_eq_of_lt (by omega)
-  apply SvmState.readU64_writeU64_disjoint
+  apply Bytes.readU64_writeU64_disjoint
   · rcases hij with h | h
     · left
       apply UInt64.le_iff_toNat_le.mpr
@@ -166,8 +168,8 @@ theorem claim_ok (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : U
   subst e6; subst e7
   refine ⟨c, number, newCollected, hc, h1, fun hd => ⟨?_, ?_⟩⟩
   · rw [read_other_field _ _ _ _ _ hd (by decide) (by decide) (by decide)]
-    exact SvmState.readU64_writeU64_same _ _ _
-  · exact SvmState.readU64_writeU64_same _ _ _
+    exact Bytes.readU64_writeU64_same _ _ _
+  · exact Bytes.readU64_writeU64_same _ _ _
 
 /-- So a claim that goes through is one step of the model: the counts in the drop's account before and
 after it are `LeanDrop.Math.claim`'s. The NFT it mints is number `minted + 1`, at most the cap, and
