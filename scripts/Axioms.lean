@@ -29,6 +29,8 @@ import LeanDrop.VerifyFrame
 #print axioms LeanDrop.Math.never_open_after_stop
 -- The program's own functions (LeanDrop.Verify), as lean-svm runs them
 #print axioms LeanDrop.Verify.openStep_ok
+#print axioms LeanDrop.Verify.openStep_fits_core
+#print axioms LeanDrop.Verify.openStep_too_many
 #print axioms LeanDrop.Verify.claimStep_ok
 #print axioms LeanDrop.Verify.claimStep_succeeds
 #print axioms LeanDrop.Verify.claimStep_sold_out

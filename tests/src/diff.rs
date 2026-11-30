@@ -229,7 +229,7 @@ impl World {
             (1000, 5, 0, 0, 0, "B", "b"),
             (2, 3 * SOL, 0, 0, 0, "Dear #", "ar://dear/"),
             (25, 0, 0, 0, 0, "Free #", "ipfs://free/"),
-            (u64::MAX, 1, 0, 0, 0, "Max #", "m/"),
+            (u32::MAX as u64, 1, 0, 0, 0, "Max #", "m/"),
             (500, 0, 3, 0, 0, "Three #", "t/"),
             (500, 1_000, 1, 0, 0, "One #", "o/"),
             (500, 0, 0, NOON, NOON + 100, "Hour #", "h/"),
@@ -317,7 +317,7 @@ impl World {
         // go through, and otherwise chosen among values at and past its limits
         let odd = |rng: &mut Rng| rng.below(10) == 0;
         let text = |rng: &mut Rng, n: usize| (0..n).map(|_| (b'a' + rng.below(26) as u8) as char).collect::<String>();
-        let cap = if odd(rng) { [0, 1 << 33, u64::MAX][rng.below(3) as usize] } else { [1, 2, 1000, 1 << 32][rng.below(4) as usize] };
+        let cap = if odd(rng) { [0, 1 << 32, 1 << 33, u64::MAX][rng.below(4) as usize] } else { [1, 2, 1000, u32::MAX as u64][rng.below(4) as usize] };
         let price = if odd(rng) { [1 << 32, u64::MAX][rng.below(2) as usize] } else { [0, 1, 5, 1_000_000][rng.below(4) as usize] };
         let name_len = if odd(rng) { [33, 40][rng.below(2) as usize] } else { [0, 1, 7, 31, 32][rng.below(5) as usize] };
         let uri_len = if odd(rng) { [129, 200][rng.below(2) as usize] } else { [0, 1, 20, 127, 128][rng.below(5) as usize] };

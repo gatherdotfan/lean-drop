@@ -346,6 +346,8 @@ structure OpenChecked (s : SvmState) (a0 : AccountView) (progId ixPtr : Ptr) (ix
   /-- at least one NFT, and a whole sale that fits in 64 bits (`openStep`) -/
   some : 0 < o.cap.toNat
   sale_fits : o.price.toNat * o.cap.toNat < 18446744073709551616
+  /-- and no more NFTs than Metaplex Core can count in a collection -/
+  cap_fits : o.cap.toNat ≤ 4294967295
   /-- if the drop stops at all, it starts before it stops (`openWindow`), so there is some time at
   which it can be claimed from -/
   window : o.stop = 0 ∨ o.start.toNat < o.stop.toNat
@@ -427,6 +429,7 @@ theorem openChecks_ok (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (
   obtain ⟨_, s1, h1, h⟩ := bind_ok h
   obtain ⟨hixlen, rfl⟩ := require_ok' h1
   obtain ⟨_, s1, h1, h⟩ := bind_ok h
+  have hcapfits := openStep_fits_core _ _ _ _ h1
   obtain ⟨hsome, hsale, hst⟩ := openStep_ok _ _ _ _ h1
   obtain rfl := hst.symm
   obtain ⟨_, s1, h1, h⟩ := bind_ok h
@@ -446,6 +449,6 @@ theorem openChecks_ok (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (
     by simpa [Signed] using hsig, by simpa [Writable] using hw, hown ho, by simpa using hlen,
     by simpa using hm, by simpa [Signed] using hpsig, hsysk, hck hcb,
     rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, hn, hu, hcn, hcu, hcc, by simpa using hixlen,
-    hsome, hsale, hwindow⟩⟩
+    hsome, hsale, hcapfits, hwindow⟩⟩
 
 end LeanDrop.VerifyChecks

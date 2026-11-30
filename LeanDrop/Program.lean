@@ -127,6 +127,9 @@ abbrev maxUri  : UInt64 := 128
 /-- "coll": the first seed of a drop's collection. -/
 abbrev tagColl : UInt32 := 0x6c6c6f63
 
+/-- The most NFTs a drop can be opened for: Metaplex Core counts a collection's in 32 bits. -/
+abbrev maxCap : UInt64 := 0xFFFFFFFF
+
 abbrev maxCollName : UInt64 := 32
 abbrev maxCollUri  : UInt64 := 128
 abbrev maxCreators : UInt64 := 5
@@ -242,11 +245,13 @@ its curve. Nothing here depends on that: for one that is, the runtime lets no pr
 `LeanDrop.Verify` proves, of these very functions as lean-svm runs them, that whenever one succeeds
 its results are those of the model in `LeanDrop.Math`. -/
 
-/-- The conditions a drop opens under: it mints at least one NFT, and selling every one of them at
-`price` is an amount of lamports that fits in 64 bits, so that no claim can ever be refused for the
-count of SOL collected overflowing. -/
+/-- The conditions a drop opens under: it mints at least one NFT; it mints no more than Metaplex Core
+can count in a collection, which is what 32 bits hold, so that no claim can ever be refused by Core
+for its collection being full; and selling every one of them at `price` is an amount of lamports that
+fits in 64 bits, so that none can be refused for the count of SOL collected overflowing. -/
 def openStep (cap price : UInt64) : SolanaM Unit := do
   SolanaM.require (cap > 0) Err.invalidArgument
+  SolanaM.require (cap <= maxCap) Err.invalidArgument
   SolanaM.require (price == 0 || cap <= 0xFFFFFFFFFFFFFFFF / price) Err.invalidArgument
 
 /-- A claim on a drop that has minted `minted` of `cap` and collected `collected`: the number of the
