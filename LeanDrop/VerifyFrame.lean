@@ -106,9 +106,10 @@ asset's address on a real validator. (How many lamports the two transfers move, 
 The theorems about the drop's lengths are each about one instruction that goes through, in lean-svm's
 machine: `Lengths` at its end, given, for a claim or a handing back, `Lengths` at its beginning. They
 are not about an instruction that fails, which on Solana changes nothing. And they are not put
-together as one theorem about a drop's whole life, because what joins them is not in the machine: that
-an instruction begins with the drop's account holding the bytes the last one that went through left
-in it is the runtime's, as is that no other program can change them in between.
+together here as one theorem about a drop's whole life, because what joins them is not in the machine:
+that an instruction begins with the drop's account holding the bytes the last one that went through
+left in it is the runtime's, as is that no other program can change them in between.
+(`LeanDrop.VerifyHistory` puts them together, with exactly that as what it takes a history to be.)
 
 No proof here uses `bv_decide`, nor any lemma of lean-svm's that does.
 -/

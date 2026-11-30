@@ -9,7 +9,7 @@ Metaplex Core create the next numbered NFT in the collection, owned by them.
 
 - **Mints real Core NFTs from Lean.** The program calls Metaplex Core's `CreateV1` itself, signing as
   the collection's authority.
-- **Proven counts.** Lean's kernel checks that, over any sequence of claims, a drop never mints more than
+- **Proven counts.** Lean's kernel checks that, over any sequence of instructions, a drop never mints more than
   its cap, counts exactly price × minted as collected, and numbers its NFTs 1, 2, 3, … with no number
   issued twice.
 - **No admin.** Nothing about a drop can be changed after it opens.
@@ -202,10 +202,11 @@ wrapper) are passed as Core's own address, which is how Core reads an absent acc
 
 ## What is proven
 
-Twelve layers, all checked by Lean, with no `sorry` and no axiom of our own. `make proofs` prints what each
-theorem rests on: Lean's `propext`, `Quot.sound` and `Classical.choice` at most, except for three theorems
-about what a claim writes, `claim_ok`, `claim_is_the_model's` and `claim_collects_what_the_treasury_got`,
-which uses them. Those also rest on lean-svm's lemmas for
+Thirteen layers, all checked by Lean, with no `sorry` and no axiom of our own. `make proofs` prints what each
+theorem rests on: Lean's `propext`, `Quot.sound` and `Classical.choice` at most, except for the two theorems
+about what a claim writes, `claim_ok` and `claim_is_the_model's`, and the nine that use them: what the
+treasury got (`claim_collects_what_the_treasury_got`) and the counts and numbers of a drop's whole life.
+Those also rest on lean-svm's lemmas for
 reading back an 8-byte write, which lean-svm proved with `bv_decide`: a SAT solver whose certificates Lean
 checks by running compiled code rather than in the kernel alone (17 bit-level facts, listed as
 `_native.bv_decide.ax_*`).
@@ -316,8 +317,8 @@ not assumed of a drop but proven of every drop the program opened:
   `createV1` of the drop's name prefix and the number of the NFT, and of its URI prefix, that number and
   `.json`, the number being one more than the drop had minted.
 
-Each of these is about one instruction that goes through. That the next instruction finds the account
-as the last one left it is Solana's own rule for accounts, not a theorem here.
+Each of these is about one instruction that goes through. They are put together, over any number of
+instructions, in [A drop's whole life](#a-drops-whole-life) below.
 
 **A claim changes nothing in a drop but its two counts** ([`LeanDrop/VerifyFrame.lean`](LeanDrop/VerifyFrame.lean)).
 Between reading a drop's counts and writing them back, a claim calls two other programs: the System
@@ -474,14 +475,41 @@ input with 576 bytes free, the input below 2^48: `HandBackSetting`), and are abo
 what a called program may write. None of this needs the System program modelled: a handing back does not
 call it.
 
+<a name="a-drops-whole-life"></a>
+**A drop's whole life** ([`LeanDrop/VerifyHistory.lean`](LeanDrop/VerifyHistory.lean)). Everything above
+is about one instruction. This is about all of them: a drop taken as the 352 bytes of its account, and
+its **history** as an opening followed by any number of claims and handings back that went through, in
+any order, each one starting from the bytes the last one left.
+
+- `entrypoint_ok`: an instruction that goes through is exactly one of the three, chosen by its first
+  byte and with that instruction's number of accounts: an opening, a claim or a handing back, run on
+  what the validator handed the program. There is no fourth thing the program does.
+- `History.terms`: nothing a drop was opened with ever changes. Every byte but the two counts is as the
+  opening left it: the cap, the price, the treasury, the collection, the prefixes, the limit per wallet,
+  the start and stop, the creator, the allowlist's root.
+- `History.counts`: at every point of every history, the drop has minted no more than its cap, and what
+  it counts as collected is exactly its price times what it has minted.
+- `History.is_the_model's`, `History.numbered`: the drop is where the model says a drop with that cap and
+  price is after as many claims, and the NFTs its claims minted are numbered 1, 2, 3, … in order, no
+  number twice and none above the cap.
+- `History.fits`: the prefix lengths stay in range, derived from the history and not assumed.
+- `Steps.sold_out`: once a drop has minted its cap, no later instruction changes a byte of it.
+- `History.opened_once`: a drop with a history cannot be opened again.
+
+What is taken from Solana and not proven is in the definition of a history itself: that an account's
+data stays as it is between instructions, so each one starts from what the last one left. Also taken as
+given: an instruction that fails changes nothing; each step runs in memory laid out as a validator lays
+it out, with the System program as lean-svm models it unless the claim makes no call to it (the
+assumptions of the layers above, and `claims_setting_can_hold` shows they do not contradict each other);
+and an instruction that names a drop's account as anything but its drop cannot change it, which is
+Solana's rule that only the program owning an account writes its data. Nothing orders the steps in
+time, so "no claim after a handing back" is proven only for a drop that is sold out.
+
 **Not proven, and tested instead:**
 
 - That Core, asked to, makes the creator the collection's update authority and changes nothing else in
   it. The program checks the first after the call; the tests read the whole collection back from the real
   Core and compare.
-- That an opening or a handing back is told apart from a claim by the instruction's first byte: no
-  theorem here is about the entrypoint itself, only about what each instruction does once chosen.
-
 - That only the buyer can make their receipt, and that there is one for a wallet and a drop. That rests on
   SHA-256 and on the System program's rules for `create_with_seed` addresses.
 
