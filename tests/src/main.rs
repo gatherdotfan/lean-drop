@@ -253,7 +253,16 @@ struct Drop {
     auth: Address,
     bump: u8,
     treasury: Address,
+    /// the collection the opening makes: the program's address for the seeds "coll" and the drop
     collection: Address,
+    coll_bump: u8,
+    coll_name: String,
+    coll_uri: String,
+    /// royalties, in hundredths of a percent, and who they go to with what share (none: no royalties)
+    royalty: u16,
+    creators: Vec<(Address, u8)>,
+    /// who pays for the collection
+    payer: Address,
     cap: u64,
     price: u64,
     /// how many one wallet may claim (0: as many as it likes)
@@ -274,16 +283,24 @@ fn create_account_ix(payer: &Address, new: &Address, lamports: u64, space: u64, 
     Instruction { program_id: SYSTEM, accounts: vec![AccountMeta::new(*payer, true), AccountMeta::new(*new, true)], data }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn open_data(bump: u8, cap: u64, price: u64, limit: u32, start: u64, stop: u64, name: &[u8], uri: &[u8]) -> Vec<u8> {
-    let mut data = vec![0u8, bump, name.len() as u8, uri.len() as u8];
-    data.extend_from_slice(&cap.to_le_bytes());
-    data.extend_from_slice(&price.to_le_bytes());
-    data.extend_from_slice(&limit.to_le_bytes());
-    data.extend_from_slice(&start.to_le_bytes());
-    data.extend_from_slice(&stop.to_le_bytes());
-    data.extend_from_slice(name);
-    data.extend_from_slice(uri);
+fn open_data(d: &Drop) -> Vec<u8> {
+    let mut data = vec![0u8, d.bump, d.name.len() as u8, d.uri.len() as u8];
+    data.extend_from_slice(&d.cap.to_le_bytes());
+    data.extend_from_slice(&d.price.to_le_bytes());
+    data.extend_from_slice(&d.limit.to_le_bytes());
+    data.extend_from_slice(&d.start.to_le_bytes());
+    data.extend_from_slice(&d.stop.to_le_bytes());
+    data.extend_from_slice(&[d.coll_bump, d.coll_name.len() as u8, d.coll_uri.len() as u8, d.creators.len() as u8]);
+    data.extend_from_slice(&d.royalty.to_le_bytes());
+    data.extend_from_slice(&[0, 0]);
+    data.extend_from_slice(d.name.as_bytes());
+    data.extend_from_slice(d.uri.as_bytes());
+    data.extend_from_slice(d.coll_name.as_bytes());
+    data.extend_from_slice(d.coll_uri.as_bytes());
+    for (who, share) in &d.creators {
+        data.extend_from_slice(who.as_ref());
+        data.push(*share);
+    }
     data
 }
 
@@ -293,9 +310,13 @@ fn open_ix(c: &Chain, d: &Drop) -> Instruction {
         accounts: vec![
             AccountMeta::new(d.key, true),
             AccountMeta::new_readonly(d.treasury, false),
-            AccountMeta::new_readonly(d.collection, false),
+            AccountMeta::new(d.collection, false),
+            AccountMeta::new_readonly(d.auth, false),
+            AccountMeta::new(d.payer, true),
+            AccountMeta::new_readonly(SYSTEM, false),
+            AccountMeta::new_readonly(CORE, false),
         ],
-        data: open_data(d.bump, d.cap, d.price, d.limit, d.start, d.stop, d.name.as_bytes(), d.uri.as_bytes()),
+        data: open_data(d),
     }
 }
 
@@ -316,16 +337,35 @@ fn claim_ix(c: &Chain, d: &Drop, buyer: &Address, asset: &Address) -> Instructio
     }
 }
 
-/// A drop ready to open: a new address for it, its authority, and a Core collection which that
-/// authority alone can mint into. The treasury is a wallet that already exists.
+/// A drop ready to open: a new address for it, and the two addresses of the program's that go with
+/// it, its authority and its collection, which the opening will make. The treasury is a wallet that
+/// already exists, and the chain's payer pays for the collection.
 fn prepare(c: &mut Chain, cap: u64, price: u64, name: &str, uri: &str) -> (Drop, Keypair) {
     let key = Keypair::new();
     let (auth, bump) = Address::find_program_address(&[b"auth", key.pubkey().as_ref()], &c.program);
+    let (collection, coll_bump) = Address::find_program_address(&[b"coll", key.pubkey().as_ref()], &c.program);
     let treasury = c.funded(SOL).pubkey();
-    let collection = Keypair::new();
-    let payer = c.payer.pubkey();
-    c.send(&[create_collection_ix(&collection.pubkey(), &auth, &payer, "Lean Apes")], &[&collection]).expect("the collection");
-    (Drop { key: key.pubkey(), auth, bump, treasury, collection: collection.pubkey(), cap, price, limit: 0, start: 0, stop: 0, name: name.into(), uri: uri.into() }, key)
+    let d = Drop {
+        key: key.pubkey(),
+        auth,
+        bump,
+        treasury,
+        collection,
+        coll_bump,
+        coll_name: "Lean Apes".into(),
+        coll_uri: "https://example.com/collection.json".into(),
+        royalty: 0,
+        creators: vec![],
+        payer: c.payer.pubkey(),
+        cap,
+        price,
+        limit: 0,
+        start: 0,
+        stop: 0,
+        name: name.into(),
+        uri: uri.into(),
+    };
+    (d, key)
 }
 
 /// Opens it the way a client would: the drop's account made and the drop opened in one transaction.
@@ -631,7 +671,7 @@ fn refusals(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
     let mut ix = open_ix(&c, &d);
     ix.accounts[2] = AccountMeta::new_readonly(wallet, false);
     let res = c.send(&[ix], &[&key]);
-    r.refused_with("a collection that is not Metaplex Core's (a wallet)", res, "IllegalOwner");
+    r.refused("an opening whose collection is some other address (a wallet)", res);
     let mut ix = open_ix(&c, &d);
     ix.accounts[1] = AccountMeta::new_readonly(d.collection, false);
     let res = c.send(&[ix], &[&key]);
@@ -655,7 +695,7 @@ fn refusals(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
     let (mut d, key) = prepare(&mut c, 5, 1, "A #", "u/");
     d.collection = asset;
     let res = open(&mut c, &d, &key);
-    r.refused_with("a Core asset passed off as the collection", res, "InvalidAccountData");
+    r.refused("an opening whose collection is an NFT of another drop", res);
 
     let (d, key) = prepare(&mut c, 5, 1, "A #", "u/");
     made(&mut c, &d, &key, DROP_SIZE + 8, program);
@@ -756,71 +796,121 @@ fn refusals(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
     let res = claim(&mut c, &never, &buyer);
     r.refused_with("a claim on a drop that was never opened", res, "UninitializedAccount");
 
-    // a drop on a collection it has no authority over
-    let (mut stolen, key) = prepare(&mut c, 5, 0, "A #", "u/");
-    stolen.collection = d.collection;
-    let res = open(&mut c, &stolen, &key);
-    r.refused_with("a drop on a collection whose update authority is another drop's", res, "InvalidSeeds");
-    let mine = Keypair::new();
-    let payer = c.payer.pubkey();
-    c.send(&[create_collection_ix(&mine.pubkey(), &payer, &payer, "Mine")], &[&mine]).expect("the collection");
-    let (mut kept, key) = prepare(&mut c, 5, 0, "A #", "u/");
-    kept.collection = mine.pubkey();
-    let res = open(&mut c, &kept, &key);
-    r.refused_with("a drop on a collection whose update authority is still its creator", res, "InvalidSeeds");
-
-    // a wrong bump: the authority it gives is not the collection's
+    // a wrong bump for the authority: what it names is not the drop's authority
     let (mut wrong, key) = prepare(&mut c, 5, 0, "A #", "u/");
     wrong.bump = wrong.bump.wrapping_sub(1);
     let res = open(&mut c, &wrong, &key);
-    r.refused_with("a drop opened with the wrong bump", res, "InvalidSeeds");
+    r.refused_with("a drop opened with the wrong bump for its authority", res, "InvalidSeeds");
 }
 
-/// Is the collection the drop's alone to mint into? Core lets a collection's update authority mint into
-/// it, and also the authority and delegates of an UpdateDelegate plugin. A drop that opened on such a
-/// collection would have its cap, its price and its numbering gone around, so none does.
+/// The collection is the drop's alone: the opening makes it, at an address of the program's, and takes
+/// no other. What Core would allow on a collection made by someone else is shown at the end.
 fn around_the_drop(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
-    println!("--- collections someone else could mint into");
+    println!("--- the collection: made by the opening, and no other taken");
     let mut c = Chain::new(drop_so, core_so);
     let creator = c.funded(10 * SOL);
     let who = creator.pubkey();
-    // Core's Royalties plugin (kind 0): 5%, all to the creator, no rule set
-    let royalties = |creator: &Address| {
-        let mut body = 500u16.to_le_bytes().to_vec();
-        body.extend_from_slice(&1u32.to_le_bytes());
-        body.extend_from_slice(creator.as_ref());
-        body.extend_from_slice(&[100, 0]);
-        plugin(0, &body, None)
-    };
-    // what the collection has; whether its update authority is the drop's (or the creator's); its
-    // plugins, given the creator and the drop's authority; the error a drop is refused with
-    type Plugins<'a> = &'a dyn Fn(&Address, &Address) -> Vec<Vec<u8>>;
-    let setups: [(&str, bool, Plugins, &str); 4] = [
-        ("an UpdateDelegate plugin naming the creator as a delegate", true, &|creator, _| vec![update_delegate(&[*creator], None)], "InvalidAccountData"),
-        ("an UpdateDelegate plugin whose authority is the creator", true, &|creator, _| vec![update_delegate(&[], Some(creator))], "InvalidAccountData"),
-        ("the creator as update authority and the drop's authority as UpdateDelegate", false, &|_, auth| vec![update_delegate(&[], Some(auth))], "InvalidAccountData"),
-        ("a Royalties plugin, which lets no one mint", true, &|creator, _| vec![royalties(creator)], "InvalidAccountData"),
-    ];
-    for (what, drop_is_authority, plugins, error) in setups {
-        let key = Keypair::new();
-        let (auth, bump) = Address::find_program_address(&[b"auth", key.pubkey().as_ref()], &c.program);
-        let collection = Keypair::new();
-        let authority = if drop_is_authority { auth } else { who };
-        let ix = create_collection_with_ix(&collection.pubkey(), &authority, &who, "Open Door", &plugins(&who, &auth));
-        c.send(&[ix], &[&creator, &collection]).expect("Core does not make the collection");
-        let d = Drop { key: key.pubkey(), auth, bump, treasury: who, collection: collection.pubkey(), cap: 2, price: 0, limit: 0, start: 0, stop: 0, name: "Door #".into(), uri: "u/".into() };
-        let res = open(&mut c, &d, &key);
-        r.refused_with(&format!("a drop on a collection with {what}"), res, error);
+    let d = opened(&mut c, 3, 0, "Own #", "u/");
+    let data = c.data(&d.collection);
+    let (name, at) = read_str(&data, 33).unwrap_or_default();
+    let (uri, at) = read_str(&data, at).unwrap_or_default();
+    r.check(
+        "the opening made the collection: Core's, at the program's address, with the name and URI given",
+        c.owner(&d.collection) == CORE && data[0] == 5 && name == d.coll_name && uri == d.coll_uri,
+        format!("\"{name}\", {} bytes", data.len()),
+    );
+    r.check("its update authority is the drop's authority", data[1..33] == *d.auth.as_ref(), String::new());
+    r.check("it is empty, and has no plugins", collection_counts(&c, &d.collection) == (0, 0) && data.len() == at + 8, String::new());
+
+    // an authority that is not the drop's
+    let (mut other, key) = prepare(&mut c, 3, 0, "Own #", "u/");
+    other.auth = who;
+    let res = open(&mut c, &other, &key);
+    r.refused_with("an opening that names the creator as the collection's update authority", res, "InvalidSeeds");
+    let (mut other, key) = prepare(&mut c, 3, 0, "Own #", "u/");
+    other.auth = d.auth;
+    let res = open(&mut c, &other, &key);
+    r.refused_with("an opening that names another drop's authority", res, "InvalidSeeds");
+
+    // a collection that is not the one the program can sign for
+    let made = Keypair::new();
+    let (mut other, key) = prepare(&mut c, 3, 0, "Own #", "u/");
+    let ix = create_collection_with_ix(&made.pubkey(), &other.auth, &who, "Open Door", &[update_delegate(&[who], None)]);
+    c.send(&[ix], &[&creator, &made]).expect("Core does not make the collection");
+    other.collection = made.pubkey();
+    let res = open(&mut c, &other, &key);
+    r.refused("an opening on a collection made beforehand, with an UpdateDelegate naming its creator", res);
+    let (mut other, key) = prepare(&mut c, 3, 0, "Own #", "u/");
+    other.collection = d.collection;
+    let res = open(&mut c, &other, &key);
+    r.refused("an opening on another drop's collection", res);
+    let (mut other, key) = prepare(&mut c, 3, 0, "Own #", "u/");
+    other.coll_bump = other.coll_bump.wrapping_sub(1);
+    let res = open(&mut c, &other, &key);
+    r.refused("an opening with the wrong bump for its collection", res);
+
+    // the collection's address, sent lamports before the drop opens: Core alone would refuse to make
+    // a collection there, so the opening sends them to the payer first
+    for (sent, what) in [(1u64, "a lamport"), (5 * SOL, "5 SOL")] {
+        let (d, key) = prepare(&mut c, 3, 0, "Own #", "u/");
+        c.svm.set_account(d.collection, Account { lamports: sent, ..Default::default() }).unwrap();
+        // the drop's account is made first, apart, so that the payer's balance changes by the opening alone
+        let rent = c.svm.minimum_balance_for_rent_exemption(DROP_SIZE);
+        let make = create_account_ix(&c.payer.pubkey(), &d.key, rent, DROP_SIZE as u64, &c.program);
+        c.send(&[make], &[&key]).expect("the drop's account");
+        let before = c.balance(&d.payer);
+        let res = c.send(&[open_ix(&c, &d)], &[&key]);
+        let paid = c.balance(&d.collection);
+        // the payer paid the collection's rent and the transaction's fee, and was sent what was there
+        let fee = 2 * 5000;
+        r.check(
+            &format!("an opening whose collection's address someone has sent {what} to goes through, and the payer has them"),
+            res.is_ok() && c.owner(&d.collection) == CORE && c.balance(&d.payer) + paid + fee == before + sent,
+            res.map(|cu| format!("{cu} CU")).unwrap_or_else(|e| e),
+        );
+        let buyer = c.funded(SOL);
+        let res = claim(&mut c, &d, &buyer);
+        r.check("and a claim on it", res.is_ok(), res.err().unwrap_or_default());
     }
-    // and why: on the first of those, Core lets the creator mint with no drop at all
-    let collection = Keypair::new();
-    let auth = Keypair::new().pubkey();
-    let ix = create_collection_with_ix(&collection.pubkey(), &auth, &who, "Open Door", &[update_delegate(&[who], None)]);
-    c.send(&[ix], &[&creator, &collection]).expect("Core does not make the collection");
+
+    // royalties
+    let (mut paid, key) = prepare(&mut c, 3, 0, "Paid #", "u/");
+    let partner = c.funded(SOL).pubkey();
+    paid.royalty = 500;
+    paid.creators = vec![(who, 70), (partner, 30)];
+    let res = open(&mut c, &paid, &key);
+    let data = c.data(&paid.collection);
+    // Core keeps a collection's plugins after its two counts: a header (3, where the registry is), the
+    // plugins, and the registry (4, how many, and for each its kind, its authority and where it is)
+    let registry = data.len().checked_sub(4 + 1 + 4 + 1 + 1 + 8).filter(|_| res.is_ok());
+    let record = registry.map(|at| (data[at], u32::from_le_bytes(data[at + 1..at + 5].try_into().unwrap()), data[at + 5], data[at + 6]));
+    r.check(
+        "a drop with royalties of 5%, 70 and 30 to two creators: its collection has one plugin, Royalties, with no authority",
+        record == Some((4, 1, 0, 0)),
+        res.map(|cu| format!("{cu} CU, with the drop account's creation; {} bytes", data.len())).unwrap_or_else(|e| e),
+    );
+    let buyer = c.funded(SOL);
+    let res = claim(&mut c, &paid, &buyer);
+    r.check("and a claim on it goes through", res.is_ok(), res.err().unwrap_or_default());
+    let (mut bad, key) = prepare(&mut c, 3, 0, "Paid #", "u/");
+    bad.royalty = 500;
+    bad.creators = vec![(who, 70), (partner, 20)];
+    let res = open(&mut c, &bad, &key);
+    r.refused("royalties whose shares do not add up to 100", res);
+    let (mut bad, key) = prepare(&mut c, 3, 0, "Paid #", "u/");
+    bad.royalty = 500;
+    bad.creators = (0..6).map(|_| (Keypair::new().pubkey(), 16)).collect();
+    let res = open(&mut c, &bad, &key);
+    r.refused_with("royalties to six creators", res, "InvalidArgument");
+
+    // why the program makes the collection: on one made by someone else, Core lets a delegate mint
+    let made = Keypair::new();
+    let ix = create_collection_with_ix(&made.pubkey(), &Keypair::new().pubkey(), &who, "Open Door", &[update_delegate(&[who], None)]);
+    c.send(&[ix], &[&creator, &made]).expect("Core does not make the collection");
     let asset = Keypair::new();
-    let ix = core_create_ix(&asset.pubkey(), &collection.pubkey(), &who, "Not from any drop");
+    let ix = core_create_ix(&asset.pubkey(), &made.pubkey(), &who, "Not from any drop");
     let res = c.send(&[ix], &[&creator, &asset]);
-    r.check("which is what Core would allow there: a delegate mints into the collection directly", res.is_ok() && collection_counts(&c, &collection.pubkey()) == (1, 1), res.err().unwrap_or_default());
+    r.check("what Core allows on a collection made by someone else: its delegate mints into it directly", res.is_ok() && collection_counts(&c, &made.pubkey()) == (1, 1), res.err().unwrap_or_default());
 }
 
 /// A time to start and a time to stop.
@@ -1020,34 +1110,38 @@ fn core_rename_ix(asset: &Address, collection: &Address, payer: &Address, author
 }
 
 /// Who can change an NFT after it is claimed? Core takes an asset's update authority to be its
-/// collection's address, and the collection signed its own creation, so its creator holds that key.
+/// collection's own address. A collection made with a keypair leaves that key with its maker, who can
+/// then rename the asset. The drop's collection is at an address only the program can sign for.
 fn after_the_claim(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
     println!("--- who can change a claimed NFT");
     let mut c = Chain::new(drop_so, core_so);
-    let creator = c.funded(10 * SOL);
-    let key = Keypair::new();
-    let (auth, bump) = Address::find_program_address(&[b"auth", key.pubkey().as_ref()], &c.program);
-    let collection = Keypair::new();
-    let ix = create_collection_ix(&collection.pubkey(), &auth, &creator.pubkey(), "Kept Key");
-    c.send(&[ix], &[&creator, &collection]).expect("the collection");
-    let d = Drop { key: key.pubkey(), auth, bump, treasury: creator.pubkey(), collection: collection.pubkey(), cap: 2, price: 0, limit: 0, start: 0, stop: 0, name: "Mine #".into(), uri: "u/".into() };
-    open(&mut c, &d, &key).expect("the drop does not open");
+    let d = opened(&mut c, 2, 0, "Mine #", "u/");
     let buyer = c.funded(SOL);
     let (asset, _) = claim(&mut c, &d, &buyer).expect("a claim");
-    let before = read_asset(&c, &asset).map(|a| a.name).unwrap_or_default();
-    // the creator, signing with the collection's own keypair
-    let ix = core_rename_ix(&asset, &collection.pubkey(), &creator.pubkey(), &collection.pubkey(), "Renamed by the creator");
-    let res = c.send(&[ix], &[&creator, &collection]);
-    let after = read_asset(&c, &asset).map(|a| a.name).unwrap_or_default();
-    println!("      the NFT was \"{before}\"; UpdateV1 signed by the collection's keypair: {}; it is now \"{after}\"", if res.is_ok() { "went through".to_string() } else { format!("refused ({})", res.clone().unwrap_err().chars().take(60).collect::<String>()) });
-    // A known limit, stated in the README: this goes through. The check is that it still does, so that
-    // a change in Core, or a fix here, is noticed.
-    r.check("known limit: the collection's keypair renames a buyer's NFT", res.is_ok() && after == "Renamed by the creator", String::new());
-    // and a stranger, for comparison
-    let stranger = c.funded(SOL);
-    let ix = core_rename_ix(&asset, &collection.pubkey(), &stranger.pubkey(), &stranger.pubkey(), "Renamed by a stranger");
-    let res = c.send(&[ix], &[&stranger]);
-    r.refused("a stranger renaming it", res);
+    let payer = c.payer.insecure_clone();
+    for (who, what) in [(&payer, "whoever opened the drop and paid for its collection"), (&buyer, "its owner"), (&c.funded(SOL), "a stranger")] {
+        let ix = core_rename_ix(&asset, &d.collection, &who.pubkey(), &who.pubkey(), "Renamed");
+        let res = c.send(&[ix], &[who]);
+        r.refused(&format!("renaming a claimed NFT: {what}"), res);
+    }
+    r.check("it is still \"Mine #1\"", read_asset(&c, &asset).map(|a| a.name) == Some("Mine #1".into()), String::new());
+
+    // why: with a collection made by keypair, that key renames what is in it
+    let creator = c.funded(SOL);
+    let made = Keypair::new();
+    let ix = create_collection_ix(&made.pubkey(), &creator.pubkey(), &creator.pubkey(), "Kept Key");
+    c.send(&[ix], &[&creator, &made]).expect("the collection");
+    let asset = Keypair::new();
+    let ix = core_create_ix(&asset.pubkey(), &made.pubkey(), &creator.pubkey(), "Before");
+    c.send(&[ix], &[&creator, &asset]).expect("the asset");
+    let other = c.funded(SOL);
+    let ix = core_rename_ix(&asset.pubkey(), &made.pubkey(), &other.pubkey(), &made.pubkey(), "After");
+    let res = c.send(&[ix], &[&other, &made]);
+    r.check(
+        "what Core allows on a collection made with a keypair: that key alone renames an NFT in it",
+        res.is_ok() && read_asset(&c, &asset.pubkey()).map(|a| a.name) == Some("After".into()),
+        res.err().unwrap_or_default(),
+    );
 }
 
 struct Rng(u64);

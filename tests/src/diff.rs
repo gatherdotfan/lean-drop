@@ -209,7 +209,6 @@ struct World {
     keys: HashMap<Address, Keypair>,
     drops: Vec<super::Drop>,
     wallets: Vec<Address>,
-    collections: Vec<Address>,
     /// accounts to put where they do not belong
     pool: Vec<Address>,
 }
@@ -273,7 +272,7 @@ impl World {
         pool.extend(drops.iter().map(|d| d.key));
         pool.extend(drops.iter().map(|d| d.auth));
         pool.extend(drops.iter().map(|d| d.treasury));
-        World { c, keys, drops, wallets, collections, pool }
+        World { c, keys, drops, wallets, pool }
     }
 
     fn pick(&self, rng: &mut Rng) -> Address {
@@ -314,46 +313,57 @@ impl World {
         };
         let rent = self.c.svm.minimum_balance_for_rent_exemption(size);
         self.c.svm.set_account(key.pubkey(), Account { lamports: rent, data: vec![0; size], owner, ..Default::default() }).unwrap();
-        let caps = [0, 1, 2, 1000, 1 << 32, 1 << 33, (1 << 33) - 1, u64::MAX];
-        let prices = [0, 1, 5, 1_000_000, 1 << 31, 1 << 32, u64::MAX];
-        let name_len = [0, 1, 7, 31, 32, 33, 40][rng.below(7) as usize];
-        let uri_len = [0, 1, 20, 127, 128, 129, 200][rng.below(7) as usize];
+        // each thing an opening is given is as it should be nine times in ten, so that enough openings
+        // go through, and otherwise chosen among values at and past its limits
+        let odd = |rng: &mut Rng| rng.below(10) == 0;
         let text = |rng: &mut Rng, n: usize| (0..n).map(|_| (b'a' + rng.below(26) as u8) as char).collect::<String>();
+        let cap = if odd(rng) { [0, 1 << 33, u64::MAX][rng.below(3) as usize] } else { [1, 2, 1000, 1 << 32][rng.below(4) as usize] };
+        let price = if odd(rng) { [1 << 32, u64::MAX][rng.below(2) as usize] } else { [0, 1, 5, 1_000_000][rng.below(4) as usize] };
+        let name_len = if odd(rng) { [33, 40][rng.below(2) as usize] } else { [0, 1, 7, 31, 32][rng.below(5) as usize] };
+        let uri_len = if odd(rng) { [129, 200][rng.below(2) as usize] } else { [0, 1, 20, 127, 128][rng.below(5) as usize] };
+        let coll_name_len = if odd(rng) { 33 } else { [0, 1, 9, 32][rng.below(4) as usize] };
+        let coll_uri_len = if odd(rng) { 129 } else { [0, 1, 40, 128][rng.below(4) as usize] };
+        let (start, stop) = if odd(rng) {
+            [(NOON, NOON), (NOON + 60, 1), (u64::MAX, NOON)][rng.below(3) as usize]
+        } else {
+            [(0, 0), (0, NOON + 60), (NOON, 0), (NOON, NOON + 61), (1, u64::MAX)][rng.below(5) as usize]
+        };
         let (auth, bump) = Address::find_program_address(&[b"auth", key.pubkey().as_ref()], &self.c.program);
+        let (collection, coll_bump) = Address::find_program_address(&[b"coll", key.pubkey().as_ref()], &self.c.program);
+        // royalties: most often none; shares that add up to 100, or sometimes do not
+        let n = if odd(rng) { 6 } else { [0, 0, 0, 1, 2, 5][rng.below(6) as usize] };
+        let mut creators: Vec<(Address, u8)> = (0..n).map(|_| (Keypair::new().pubkey(), (100 / n.max(1)) as u8)).collect();
+        if n > 0 && !odd(rng) {
+            creators[0].1 += (100 % n) as u8;
+        }
         let d = super::Drop {
             key: key.pubkey(),
-            auth,
-            bump: if rng.below(10) == 0 { rng.below(256) as u8 } else { bump },
+            auth: if odd(rng) { self.pick(rng) } else { auth },
+            bump: if odd(rng) { rng.below(256) as u8 } else { bump },
             treasury: self.wallets[rng.below(self.wallets.len() as u64) as usize],
-            collection: self.collection_for(rng, &auth),
-            cap: caps[rng.below(caps.len() as u64) as usize],
-            price: prices[rng.below(prices.len() as u64) as usize],
+            collection: if odd(rng) { self.pick(rng) } else { collection },
+            coll_bump: if odd(rng) { rng.below(256) as u8 } else { coll_bump },
+            coll_name: text(rng, coll_name_len),
+            coll_uri: text(rng, coll_uri_len),
+            royalty: if odd(rng) { 10001 } else { [0, 500, 10000][rng.below(3) as usize] },
+            creators,
+            payer: self.wallets[rng.below(3) as usize],
+            cap,
+            price,
             limit: [0, 0, 0, 1, 2, 5, u32::MAX][rng.below(7) as usize],
-            start: [0, 0, 1, NOON, NOON + 60, u64::MAX][rng.below(6) as usize],
-            stop: [0, 0, 1, NOON, NOON + 60, NOON + 61, u64::MAX][rng.below(7) as usize],
+            start,
+            stop,
             name: text(rng, name_len),
             uri: text(rng, uri_len),
         };
+        // sometimes someone has sent lamports to the collection's address
+        if odd(rng) {
+            self.c.svm.set_account(collection, Account { lamports: 1 + rng.below(SOL), ..Default::default() }).unwrap();
+        }
         // sometimes an account that is a drop already
         let d = if rng.below(15) == 0 { super::Drop { key: self.drops[0].key, ..d } } else { d };
         self.keys.insert(key.pubkey(), key);
         open_ix(&self.c, &d)
-    }
-
-    /// A collection for a drop about to open whose authority is `auth`: most often a new one that is
-    /// that authority's, as an opening requires; sometimes another drop's, or any account at all.
-    fn collection_for(&mut self, rng: &mut Rng, auth: &Address) -> Address {
-        match rng.below(8) {
-            0 => self.pick(rng),
-            1 => self.collections[rng.below(self.collections.len() as u64) as usize],
-            _ => {
-                let collection = Keypair::new();
-                let payer = self.c.payer.pubkey();
-                let ix = create_collection_ix(&collection.pubkey(), auth, &payer, "Tried");
-                self.c.send(&[ix], &[&collection]).expect("Core does not make the collection");
-                collection.pubkey()
-            }
-        }
     }
 
     /// One thing done to an instruction that it was not written with. Returns what, for the report.
@@ -448,6 +458,8 @@ fn compare(w: &mut World, model: &mut Model, ix: Instruction, what: &str, t: &mu
             regions.push((at + 88, if len == 0 { 224 } else { len.min(DATA) })); // data
         }
     }
+    // which of the accounts hold nothing yet: one of those is what Core makes, if it makes anything
+    let new: Vec<bool> = entries.iter().map(|e| w.c.svm.get_account(&e.key).map(|a| a.data.is_empty() && a.owner == SYSTEM).unwrap_or(true)).collect();
     let (rc, parts) = model.run(&input, w.c.now(), &regions);
 
     // the real side
@@ -488,10 +500,14 @@ fn compare(w: &mut World, model: &mut Model, ix: Instruction, what: &str, t: &mu
     match real {
         Err((err, logs)) => {
             let called = logs.iter().any(|l| l.contains("invoke [2]"));
-            if !err.starts_with("InstructionError(0, ") && !at_a_call(&err) {
+            // the runtime refusing the seeds a program signs a call with (they must give an address
+            // that is not a point of the curve) is also at the call, though it is reported as the
+            // program failing to complete
+            let at_call = at_a_call(&err) || logs.iter().any(|l| l.contains("Could not create program address with signer seeds"));
+            if !err.starts_with("InstructionError(0, ") && !at_call {
                 // the transaction itself was not accepted: nothing ran
                 t.skipped += 1;
-            } else if called || at_a_call(&err) {
+            } else if called || at_call {
                 // it failed inside or at a call: the Lean side must have reached the call, where it
                 // either went on, or its model of the system program refused too (which it does with
                 // 1, the system program's own code for a transfer that cannot be paid, and its only
@@ -509,7 +525,7 @@ fn compare(w: &mut World, model: &mut Model, ix: Instruction, what: &str, t: &mu
                         *t.codes.entry(name.to_string()).or_default() += 1;
                     }
                     Some(_) => differ(t, format!("refused with {err}, but as Lean returned {rc}")),
-                    None => differ(t, format!("failed with {err}, which the program has no way to return (as Lean: {rc})")),
+                    None => differ(t, format!("failed with {err}, which the program has no way to return (as Lean: {rc}); its last logs: {:?}", logs.iter().rev().take(4).collect::<Vec<_>>())),
                 }
             }
         }
@@ -519,9 +535,9 @@ fn compare(w: &mut World, model: &mut Model, ix: Instruction, what: &str, t: &mu
                 return;
             }
             let core_called = logs.iter().any(|l| l.contains(&format!("Program {CORE} invoke [2]")));
-            let buyer = ix.accounts.first().map(|m| m.pubkey);
+            let opening = ix.data.first() == Some(&0);
             let mut part = 0;
-            for e in &entries {
+            for (e, was_new) in entries.iter().zip(&new) {
                 if e.at.is_none() {
                     continue;
                 }
@@ -530,7 +546,23 @@ fn compare(w: &mut World, model: &mut Model, ix: Instruction, what: &str, t: &mu
                 let data = &parts[part + 2];
                 part += 3;
                 let a = w.c.svm.get_account(&e.key).unwrap_or_default();
+                if a.owner == CORE && core_called && !was_new {
+                    // an account that was Core's before: a claim's collection, whose counts Core
+                    // changes, or one put where it does not belong
+                    continue;
+                }
                 if a.owner == CORE && core_called {
+                    if a.data.first() == Some(&5) && opening {
+                        // the new collection: what the Lean side takes Core to make of what the program
+                        // sent is what Core made, as far as a collection with no plugins goes (its
+                        // discriminator, update authority, name, URI and two counts)
+                        let base = read_str(&a.data, 33).and_then(|(_, at)| read_str(&a.data, at)).map(|(_, at)| at + 8).unwrap_or(0);
+                        if len != base || data[..base.min(data.len())] != a.data[..base] {
+                            differ(t, format!("Core made a collection of {} bytes, but as Lean the program asked for another", a.data.len()));
+                            return;
+                        }
+                        continue;
+                    }
                     // the new asset: what the program sent Core is the NFT Core made
                     if let Some(asset) = read_asset(&w.c, &e.key) {
                         if asset.name.is_empty() && asset.uri.is_empty() && len == 0 {
@@ -542,18 +574,16 @@ fn compare(w: &mut World, model: &mut Model, ix: Instruction, what: &str, t: &mu
                         want.extend(le32(asset.uri.len()));
                         want.extend(asset.uri.as_bytes());
                         want.push(0);
-                        // the collection is Core's too, and was sent nothing
-                        if len != want.len() || data[..len.min(data.len())] != want[..] {
-                            if len != 0 {
-                                differ(t, format!("Core made \"{}\" at \"{}\", but as Lean the program sent it {:?}", asset.name, asset.uri, &data[..len.min(data.len())]));
-                                return;
-                            }
+                        if (len != want.len() || data[..len.min(data.len())] != want[..]) && len != 0 {
+                            differ(t, format!("Core made \"{}\" at \"{}\", but as Lean the program sent it {:?}", asset.name, asset.uri, &data[..len.min(data.len())]));
+                            return;
                         }
                     }
                     continue;
                 }
-                if core_called && Some(e.key) == buyer {
-                    // the buyer also paid Core's rent and fee, which the Lean side has not
+                // whoever signed also paid Core's rent and fee, which the Lean side has not
+                let paid = core_called && a.owner == SYSTEM && ix.accounts.iter().any(|m| m.pubkey == e.key && m.is_signer);
+                if paid {
                     continue;
                 }
                 if a.lamports != lamports {

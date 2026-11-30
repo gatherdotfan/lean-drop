@@ -12,12 +12,14 @@ Metaplex Core create the next numbered NFT in the collection, owned by them.
 - **Proven counts.** Lean's kernel checks that, over any sequence of claims, a drop never mints more than
   its cap, counts exactly price × minted as collected, and numbers its NFTs 1, 2, 3, … with no number
   issued twice.
-- **No admin.** Nothing about a drop can be changed after it opens. A drop opens only on a collection
-  that it alone can mint into (see [The collection](#the-collection)).
+- **No admin.** Nothing about a drop can be changed after it opens.
+- **The drop makes its own collection,** at an address nobody holds a key for. Nobody but the drop can
+  mint into it, and nobody can change an NFT after it is claimed (see [The collection](#the-collection)).
+- **Royalties,** if the opening asks for them, fixed for good.
 - **A start and a stop,** if the drop wants them: claims are taken only between the two.
 - **A limit per wallet,** if the drop wants one, counted on chain in an account only this program can
   write to.
-- **Small.** 9 KB of sBPF, no heap allocation. A claim costs about 14,700 compute units, nearly all of it
+- **Small.** 12 KB of sBPF, no heap allocation. A claim costs about 14,700 compute units, nearly all of it
   Metaplex Core's, and about 600 more on a drop with a limit per wallet.
 
 > **Experimental and unaudited.** This is a learning project. lean-svm describes itself as for
@@ -30,17 +32,20 @@ Metaplex Core create the next numbered NFT in the collection, owned by them.
 
 | | | accounts |
 |---|---|---|
-| 0 | **OpenDrop** `bump, nameLen, uriLen, cap, price, perWallet, start, stop, name, uri` | drop (signer), treasury, collection |
+| 0 | **OpenDrop** `bump, nameLen, uriLen, cap, price, perWallet, start, stop`, the collection's `bump`, name and URI lengths, the number of royalty creators and the royalty; then `name, uri`, the collection's name and URI, and the creators | drop (signer), treasury, collection, authority, payer (signer), system program, Metaplex Core |
 | 1 | **Claim** | buyer (signer), drop, authority, treasury, collection, asset (signer), system program, Metaplex Core, and on a drop with a limit per wallet the buyer's receipt |
 
 A drop is a 352-byte account of the program (its layout is in the file's header), created by whoever
 opens it as a new keypair. Its authority is the address `["auth", drop, bump]` of the program.
 
-To set a drop up:
+To set a drop up, in one transaction:
 
-1. Work out the drop's authority from the address the drop will have.
-2. Create a Metaplex Core collection whose **update authority is that authority**, with **no plugins**.
-3. Create the drop's account and send OpenDrop, in one transaction.
+1. Choose a new keypair for the drop. From its address, work out the drop's authority,
+   `["auth", drop, bump]`, and its collection, `["coll", drop, bump]`, both addresses of the program.
+2. Create the drop's account (352 bytes, owned by the program).
+3. Send OpenDrop with the collection's name and URI and, if wanted, royalties: a rate and up to five
+   creators with their shares. The opening has Metaplex Core create the collection, and the payer pays
+   its rent. An opening costs about 7,600 compute units, or 16,000 with royalties.
 
 A claim mints NFT number `minted + 1`. Its name is the drop's name prefix followed by the number
 (`"Lean Ape #"` gives `Lean Ape #7`), and its URI is the URI prefix, the number and `.json`
@@ -49,27 +54,44 @@ to the treasury plus the asset's rent and Core's fee (about 0.0027 SOL in the te
 
 ### The collection
 
-Core lets a collection's update authority mint into it. It also lets whoever one of the collection's
-plugins says: the authority and the delegates of an `UpdateDelegate` plugin can mint into a collection
-just as its update authority can. A drop on such a collection would have its cap, its price and its
-numbering gone around by whoever set the collection up. So OpenDrop refuses a collection unless:
+An opening makes the drop's collection itself. Metaplex Core creates it, called by the program, at the
+program's address `["coll", drop, bump]`, with the name and URI the opening gives and the drop's
+authority as its update authority. Nobody holds a key for either address: only the program can sign
+for them, and it signs for the collection once, to create it, and for the authority only to mint a
+claim's NFT.
 
-- **its update authority is the drop's own authority.** The opening works that address out as Solana
-  does, by hashing `"auth"`, the drop's address, the bump, the program's address and
-  `"ProgramDerivedAddress"`, and compares it with the one the collection records. Only this program can
-  sign for that address, and it signs for nothing but a claim's mint;
-- **it has no plugins at all.** Its account must end where a collection with none ends. Only the update
-  authority or an `UpdateDelegate` can add a plugin later, and there is neither a delegate nor anyone who
-  can sign as the authority to add one.
+The program makes the collection, and does not take one made by whoever opens the drop, because Core
+lets more than a collection's update authority act on it and on what is in it:
 
-So while the collection is as the drop found it, only claims mint into it. A drop with the wrong bump, or
-on a collection it has no authority over, is refused at opening. This is about minting only: see
-[Limits](#limits) for what the collection's creator can still do to an NFT after it is claimed.
+- **Minting.** The authority and delegates of an `UpdateDelegate` plugin can mint into a collection just
+  as its update authority can. A drop on a collection with one would have its cap, its price and its
+  numbering gone around. The drop's collection has no such plugin, and only its update authority could
+  add one.
+- **Changing an NFT.** Core takes the update authority of an NFT in a collection to be the collection's
+  own address. Whoever can sign as that address can rename the NFT, change its URI or take it out of
+  the collection. A collection made with a keypair leaves that key with its maker.
+- **What is already in it.** A collection made beforehand can have NFTs in it already. This one is made
+  empty.
 
-An earlier version of this program checked neither, and this README said that only claims could mint
-into a drop's collection. That was wrong for a collection with an `UpdateDelegate` plugin. A review of
-Core's source found it, and [`tests/src/main.rs`](tests/src/main.rs) (`around_the_drop`) shows it against
-the real Core: a delegate mints into such a collection with no drop at all.
+**Royalties.** If the opening names creators, the collection is made with one plugin: Core's `Royalties`,
+with the rate and shares given, no rule set, and no authority. Nobody can change it afterwards, not even
+the drop's authority. Core checks the rate and that the shares add up to 100, and refuses otherwise.
+
+**Lamports sent beforehand.** Anyone can send lamports to an address, and Core will not make a
+collection at one that holds any. An opening first sends whatever is at the collection's address to the
+payer, signing for the address, so sending lamports there does not stop a drop from opening. Nothing
+else can be at that address, neither data nor another owner, since only the program can sign for it.
+
+**What the opening checks.** That the authority account it is given is the drop's authority, by working
+the address out as Solana does: the SHA-256 of `"auth"`, the drop's address, the bump, the program's
+address and `"ProgramDerivedAddress"`. And, after Core's call, that what Core made is Core's, a
+collection, has that authority as its update authority, and, when no royalties were asked for, has no
+plugins at all.
+
+Both of the first two were once possible here: an earlier version took a collection made beforehand, and
+this README said that only claims could mint into it. A review of Core's source found that this was wrong
+for a collection with an `UpdateDelegate` plugin, and that a collection's keypair can rename what is in
+it. The tests show both against the real Core, on collections made the old way.
 
 ### A time to start and a time to stop
 
@@ -114,11 +136,12 @@ wrapper) are passed as Core's own address, which is how Core reads an absent acc
 
 ## What is proven
 
-Eight layers, all checked by Lean, with no `sorry` and no axiom of our own. `make proofs` prints what each
-theorem rests on: Lean's `propext`, `Quot.sound` and `Classical.choice` at most, except for the layer on
-what the instructions write. That one also rests on lean-svm's lemmas for reading back an 8-byte write, which lean-svm proved with
-`bv_decide`: a SAT solver whose certificates Lean checks by running compiled code rather than in the kernel
-alone (17 bit-level facts, listed as `_native.bv_decide.ax_*`).
+Nine layers, all checked by Lean, with no `sorry` and no axiom of our own. `make proofs` prints what each
+theorem rests on: Lean's `propext`, `Quot.sound` and `Classical.choice` at most, except for two theorems
+about what a claim writes, `claim_ok` and `claim_is_the_model's`. Those also rest on lean-svm's lemmas for
+reading back an 8-byte write, which lean-svm proved with `bv_decide`: a SAT solver whose certificates Lean
+checks by running compiled code rather than in the kernel alone (17 bit-level facts, listed as
+`_native.bv_decide.ax_*`).
 
 **The model** ([`LeanDrop/Math.lean`](LeanDrop/Math.lean)): a drop as four numbers and a claim as a step
 from one drop to the next. Of a drop from the moment it opens, through any number of claims, whether they
@@ -149,10 +172,10 @@ with checks that only read: `claimAccounts` and `openChecks`. Of those functions
   instruction's first eight, each a full entry (none is named twice); the buyer signed; the drop is
   writable, this program's, of a drop's size and opened; the two programs are the System program and
   Metaplex Core; and the treasury and the collection are the ones the drop recorded when it opened.
-- `openChecks_ok`: likewise for an opening. The drop's own account signed, is this program's, of a drop's
-  size and not opened before; the prefixes fit and the data is exactly as long as they say; `openStep`
-  passed; and the collection is an account of Metaplex Core's that is marked as a collection and has no
-  plugins (`Plain`).
+- `openChecks_ok`: likewise for an opening. Its seven accounts are the instruction's first seven, each a
+  full entry; the drop's own account signed, is this program's, of a drop's size and not opened before;
+  the payer signed; the two programs are the System program and Metaplex Core; every length fits and the
+  data is exactly as long as they say; and `openStep` and `openWindow` passed.
 
 **What the instructions write** ([`LeanDrop/VerifyWrites.lean`](LeanDrop/VerifyWrites.lean)). The layers
 above, joined to the instructions themselves:
@@ -165,8 +188,28 @@ above, joined to the instructions themselves:
 - `openDrop_ok`, `openDrop_opens`: an opening that goes through passed its checks and left the drop as the
   model's opened drop: its cap and price as given, nothing minted, nothing collected.
 
-These assume only that the first 48 bytes of the drop account's data do not run off the end of the
-64-bit address space.
+These assume only that the first 48 bytes of the drop account's data, or for an opening the first 288,
+do not run off the end of the 64-bit address space.
+
+**The collection** ([`LeanDrop/VerifyCollection.lean`](LeanDrop/VerifyCollection.lean)). Of the opening as
+lean-svm runs it:
+
+- `isDropAuthority_ok`: if the check of the authority says yes, the address it was given is the SHA-256
+  of `"auth"`, the drop's address, the bump, the program's address and `"ProgramDerivedAddress"`: the
+  program's address for those seeds, worked out by hashing as Solana does.
+- `openDrop_checks_what_it_made`: an opening that goes through was given such an authority, called
+  Metaplex Core, and in the state that call left found the collection to be an account of Core's, marked
+  as a collection, with the authority account's address where Core keeps a collection's update authority,
+  and, when no royalties were asked for, with no plugins at all (`Plain`).
+- `collectionData_spec`: the bytes the program writes for Core are exactly Core's `CreateCollectionV1`
+  for the name, URI, royalty and creators given: no plugins without creators, and with creators the one
+  plugin `Royalties`, whose authority is no one.
+
+What these do not say is what Metaplex Core does. A call to another program is, in these proofs, any
+change at all to what the call may write. So they establish what the opening read after the call, not
+that Core made the collection as asked: that is tested. Nor do they say that the authority account's
+address is the same after the call as before it, or that the bytes `collectionData` writes are the ones
+the call is made with; both are by reading the code.
 
 **The NFT's name and URI** ([`LeanDrop/VerifyNames.lean`](LeanDrop/VerifyNames.lean)). The bytes a claim
 hands Metaplex Core are built by `createData`, with the number written by `writeDigits`. Of those functions
@@ -262,8 +305,6 @@ the check uses. They are in the instruction's input, which Solana puts well abov
 
 - That the account checks are enough. Each is proven to do what it says; that no misuse gets past them is
   a claim about every possible misuse, which these theorems do not make. The tests try the ones we know.
-- That the opening's check of the collection's update authority computes the hash it should
-  (`isDropAuthority`). The tests cover it, with the right address, a wrong bump and other authorities.
 - That SOL and NFTs really move. The System program and Metaplex Core are trusted, and lean-svm's proof
   model has no description of Core.
 - That Metaplex Core reads those bytes as this repository does. `createV1` is our reading of Core's
@@ -276,7 +317,7 @@ the check uses. They are in the instruction's input, which Solana puts well abov
 ## Tests
 
 `make test` runs `build/lean_drop.so` in [LiteSVM](https://github.com/LiteSVM/litesvm) (Agave's runtime)
-beside the real Metaplex Core program, as it is on mainnet: 112 checks.
+beside the real Metaplex Core program, as it is on mainnet: 125 checks.
 
 The runtime is given the features active on mainnet: LiteSVM's own list of them, made on 2026-10-26, and
 the two activated since, which change how a program's memory is mapped and checked
@@ -289,10 +330,14 @@ the two activated since, which change how a program's memory is mapped and check
   collection count. The fourth claim is refused, and so is minting into the collection around the drop.
 - **Names and numbers**: a free drop of twelve, the longest name and URI there can be with a number of
   twenty digits, and a drop with no prefixes.
-- **Collections someone else could mint into**: a collection with an `UpdateDelegate` plugin naming its
-  creator as a delegate, one whose `UpdateDelegate` authority is the creator, one the creator kept as
-  update authority with the drop's authority as delegate, and one with a `Royalties` plugin. No drop opens
-  on any of them. And what Core allows on the first: its delegate mints into it directly.
+- **The collection**: the opening made it, Core's, at the program's address, with the name and URI
+  given, the drop's authority as its update authority, empty and with no plugins. Refused: an opening that
+  names the creator, or another drop's authority, as the update authority; one on a collection made
+  beforehand, on another drop's collection, or with the wrong bump. An opening whose collection's address
+  someone sent a lamport to, or 5 SOL, goes through, and the payer has what was sent. With royalties of 5% to two
+  creators the collection has one plugin, `Royalties`, with no authority, and a claim on it goes through;
+  shares that do not add up to 100, or six creators, are refused. And what Core allows on a collection
+  made by someone else: its delegate mints into it directly.
 - **A start and a stop**: a drop that starts in 100 seconds and stops in 200. Claims before the start
   and a second before it are refused, one at the start and one a second before the stop go through, and
   one at the stop and one long after are refused. A drop with only a start, one with only a stop, and
@@ -303,8 +348,9 @@ the two activated since, which change how a program's memory is mapped and check
   own for another drop, with an account of the program's at no receipt's address, with a receipt that is
   not writable or of the wrong size, and with a receipt on a drop that has no limit. A receipt whose
   address someone sent a lamport to first is made in three steps and then works.
-- **Who can change a claimed NFT**: a known limit. The collection's own keypair renames a buyer's NFT;
-  a stranger cannot.
+- **Who can change a claimed NFT**: nobody. Renaming one is refused for whoever opened the drop and paid
+  for its collection, for its owner, and for a stranger. And what Core allows on a collection made with a
+  keypair: that key alone renames an NFT in it.
 - **What must be refused**: a drop of nothing, a sale that does not fit in 64 bits, prefixes too long, an
   opening without the drop's signature, a second opening, a collection that is not Core's or is an asset;
   claims that pay someone else, name another collection, another drop's authority or a fake Core or system
@@ -329,11 +375,14 @@ flipped, an account named twice, one left out or added, the data changed), gives
 - the return code, on every instruction the program accepts or refuses;
 - after one that goes through, every byte of the drop's account and every account's lamports;
 - for a claim, the bytes the Lean side sent to Metaplex Core against the name and URI of the NFT the real
-  Core made.
+  Core made;
+- for an opening, the collection: the Lean side has no model of Core, and takes the least a collection
+  with no plugins is (its discriminator, update authority, name, URI and two counts of zero). That is
+  compared, byte for byte, with the collection the real Core made.
 
 On 20,000 instructions, tried at ten different times around the drops' starts and stops, the two agreed
-on every one: 1,628 went through with the same result and 17,587 were refused with the same error. The
-other 785 failed inside the System program or Core or at the
+on every one: 1,810 went through with the same result and 17,079 were refused with the same error. The
+other 1,111 failed inside the System program or Core or at the
 runtime's checks on a call, which the Lean side does not have, and there it is only checked that the Lean
 side got as far as the call. Breaking the Lean side on purpose in three ways (another error code, a count
 off by one, a letter of the URI) was caught each time. `make diff N=20000` runs as many as asked for;
@@ -398,24 +447,21 @@ listed above as not proven and which `make diff` tests.
 
 ## Limits
 
-- The collection's update authority is the drop's authority for good: after the drop, nobody can edit the
-  collection or add plugins to it.
-- **Whoever created the collection can change a claimed NFT.** Core takes the update authority of an NFT
-  in a collection to be the collection's own address, and a collection signs its own creation, so its
-  creator holds that key. With it they can change an NFT's name and URI or take it out of the collection.
-  They cannot transfer or burn it. The tests show this against the real Core (`after_the_claim`).
-- A collection can come to a drop with NFTs already in it: an opening does not look at its counts.
-- The collection can have no plugins, not even one that lets nobody mint, such as royalties. A drop's
-  collection cannot carry collection-level royalties yet.
+- Nobody can change the collection or an NFT in it, ever: not its name, not its URI, not its royalties.
+  That rules out a drop whose NFTs are revealed or corrected later.
+- Royalties are the only plugin a drop's collection can have.
+- Someone who sees a claim before it lands can send a lamport to the new NFT's address, and that claim
+  then fails: Core will not make an NFT at an address that holds lamports. Nothing is lost, and the buyer
+  claims again with a new address. (An opening is not open to this: it sends whatever is at its
+  collection's address to the payer first.)
 - No allowlist, one NFT per claim.
 - A limit per wallet is per wallet. Someone with many wallets has that many limits.
 - A wallet that makes its receipt the wrong size cannot claim from that drop: no one can resize or close
   a receipt.
 - The buyer cannot also be the treasury, and the treasury must be an account that already exists if the
   price is below an account's minimum rent.
-- Nothing stops what happens to a collection after its drop opened from outside this program, if Core
-  ever lets someone other than the update authority or an `UpdateDelegate` add a plugin or mint. Core is
-  an upgradeable program.
+- All of this is what Metaplex Core does today. Core is an upgradeable program, and what it lets a
+  collection's update authority, plugins or address do could change.
 
 ## Credits
 

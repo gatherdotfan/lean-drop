@@ -6,4 +6,5 @@ import LeanDrop.VerifyNames
 import LeanDrop.VerifyReceipts
 import LeanDrop.VerifyWindow
 import LeanDrop.VerifyWrites
+import LeanDrop.VerifyCollection
 import LeanDrop.VerifyFrame

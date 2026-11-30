@@ -16,9 +16,9 @@ One line in, one line out:
     <the input, in hex> <the time, in seconds since 1970> <offset> <length> <offset> <length> …
     <the return code> <the bytes at those offsets after the run, in hex>
 
-Calls to other programs go to lean-svm's model of the system program. A call to Metaplex Core, of
-which there is no model, is answered with success, and what it was sent is left in the first account
-it was given (the new asset) so that it can be compared with the NFT the real Core made.
+Calls to other programs go to lean-svm's model of the system program. Of Metaplex Core there is no
+model: a call to it is answered with success and a stand-in for what Core would have done (`handler`),
+to be compared with what the real Core did.
 -/
 
 open LeanSVM
@@ -42,17 +42,42 @@ def over (bytes : ByteArray) (base : UInt64) (mem : UInt64 → UInt8) : UInt64 �
   let off := a - base
   if off < bytes.size.toUInt64 then bytes.get! off.toNat else mem a
 
-/-- lean-svm's model of the system program, and for Metaplex Core a recorder: the instruction's data
-is written to the first account's data, and that account's length set to match. -/
+/-- lean-svm's model of the system program, and for Metaplex Core, of which there is no model, two
+stand-ins.
+
+For CreateV1, a recorder: the instruction's data is written to the first account's data (the new
+asset's), and that account's length set to match, to be compared with the NFT the real Core makes.
+
+For CreateCollectionV1, which the program looks at the result of, the least that a collection with no
+plugins is: the first account becomes Core's, and its data the discriminator 5, the second account's
+address as update authority, the name and the URI as the instruction gives them, and two counts of
+zero. It answers 1, as lean-svm's own models do, if it was not given the collection writable. -/
 def handler (mem : UInt64 → UInt8) (inv : CpiInvocation) : UInt64 × (UInt64 → UInt8) :=
   if isCore mem inv.progKeyPtr then
-    match inv.infos with
-    | asset :: _ =>
-      let sent := snapshot mem inv.dataPtr inv.dataLen.toNat
-      let m1 := over sent asset.dataPtr mem
-      let m2 := memWriteU64 m1 (asset.lamportsPtr + 8) inv.dataLen
-      (0, memWriteU64 m2 (asset.infoPtr + 16) inv.dataLen)
-    | [] => (1, mem)
+    if mem inv.dataPtr == 1 then
+      match inv.infos with
+      | collection :: authority :: _ =>
+        if !collection.isWritable then (1, mem)
+        else
+          let n := (memReadU32 mem (inv.dataPtr + 1)).toUInt64
+          let u := (memReadU32 mem (inv.dataPtr + 5 + n)).toUInt64
+          let made := (ByteArray.empty.push 5) ++ snapshot mem authority.keyPtr 32
+            ++ snapshot mem (inv.dataPtr + 1) (8 + n + u).toNat
+            ++ (List.range 8).foldl (init := ByteArray.empty) fun z _ => z.push 0
+          let len := 49 + n + u
+          let m1 := over made collection.dataPtr mem
+          let m2 := over (snapshot mem inv.progKeyPtr 32) collection.ownerPtr m1
+          let m3 := memWriteU64 m2 (collection.lamportsPtr + 8) len
+          (0, memWriteU64 m3 (collection.infoPtr + 16) len)
+      | _ => (1, mem)
+    else
+      match inv.infos with
+      | asset :: _ =>
+        let sent := snapshot mem inv.dataPtr inv.dataLen.toNat
+        let m1 := over sent asset.dataPtr mem
+        let m2 := memWriteU64 m1 (asset.lamportsPtr + 8) inv.dataLen
+        (0, memWriteU64 m2 (asset.infoPtr + 16) inv.dataLen)
+      | [] => (1, mem)
   else
     defaultCpiHandler mem inv
 

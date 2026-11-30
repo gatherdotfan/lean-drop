@@ -35,8 +35,11 @@ Drop account (352 bytes, owned by the program; created by whoever opens the drop
     [288..352] not used
 
     0 OpenDrop   [0, bump, nameLen u8, uriLen u8, cap u64, price u64, perWallet u32, start u64,
-                  stop u64, name…, uri…]
-                 drop (W,S), treasury, collection
+                  stop u64, collection bump u8, collection name length u8, collection URI length u8,
+                  royalty creators u8, royalty u16 (hundredths of a percent), 2 unused,
+                  name…, uri…, collection name…, collection URI…, creators (address, percent u8)…]
+                 drop (W,S), treasury, collection (W), authority, payer (W,S),
+                 system program, Metaplex Core program
     1 Claim      [1]
                  buyer (W,S), drop (W), authority, treasury (W), collection (W), asset (W,S),
                  system program, Metaplex Core program,
@@ -48,17 +51,29 @@ buyer pays its rent and Core's fee.
 
 ## The collection
 
-Core lets a collection's update authority mint into it, and also whoever one of its plugins says: an
-UpdateDelegate plugin's authority and delegates can mint into a collection as its update authority
-can. So a drop opens only on a Metaplex Core collection
+An opening makes the drop's collection itself. Metaplex Core creates it, called by this program, at
+the address `["coll", drop, bump]` of this program, with the name and URI the opening gives, the drop's
+authority `["auth", drop, bump]` as its update authority and, if the opening names royalty creators,
+one plugin: Royalties, with no authority, so that no one can ever change them.
 
-* whose update authority is the drop's authority, the address `["auth", drop, bump]` of this program,
-  which the opening works out as Solana does, by hashing, and compares; and
-* that has no plugins at all: its account ends where a collection with none does.
+Why the program and not whoever opens the drop: Core lets more than a collection's update authority
+act on it and on what is in it.
 
-Only this program can sign for that authority, and it signs for nothing but a claim's mint. Only the
-update authority or an UpdateDelegate can add a plugin, and there is none. So while a collection is as
-a drop found it, only claims mint into it.
+* The authority and delegates of an UpdateDelegate plugin can mint into a collection as its update
+  authority can. This collection has no such plugin, and only its update authority could add one.
+* Core takes the update authority of an asset in a collection to be the collection's own address, so
+  whoever can sign as that address can rename the asset, change its URI or take it out of the
+  collection. A collection made with a keypair leaves that key with its maker. This one is at an
+  address only this program can sign for, and it signs for it once, to create it.
+* A collection made beforehand can have assets in it already. This one is made empty.
+
+Anyone can send lamports to an address, and Core will not make a collection at one that holds any. So
+an opening first sends whatever is at the collection's address to the payer, signing for the address:
+sending lamports there beforehand does not stop a drop from opening.
+
+After the call the opening looks at what Core made, and refuses unless it is Core's, a collection, and
+has the drop's authority as its update authority, which the opening has worked out by hashing as
+Solana does; and, when no royalties were asked for, has no plugins at all.
 
 ## A time to start and a time to stop
 
@@ -108,6 +123,24 @@ abbrev receiptSize   : UInt64 := 8
 
 abbrev maxName : UInt64 := 32
 abbrev maxUri  : UInt64 := 128
+
+/-- "coll": the first seed of a drop's collection. -/
+abbrev tagColl : UInt32 := 0x6c6c6f63
+
+abbrev maxCollName : UInt64 := 32
+abbrev maxCollUri  : UInt64 := 128
+abbrev maxCreators : UInt64 := 5
+
+/-! Where an opening's data has what it has, after the first 40 bytes (the instruction's number, the
+authority's bump, the two prefixes' lengths, the cap, the price, the limit per wallet, the start and the
+stop). -/
+abbrev ixCollBump    : UInt64 := 40
+abbrev ixCollNameLen : UInt64 := 41
+abbrev ixCollUriLen  : UInt64 := 42
+abbrev ixCreators    : UInt64 := 43
+abbrev ixRoyalty     : UInt64 := 44
+/-- The length of an opening's data before its strings. -/
+abbrev ixHeader      : UInt64 := 48
 
 /-- A claim on a drop that has minted its cap: custom error 6001, a number neither the system program
 nor Metaplex Core uses, whose own errors a failed claim can also end with. -/
@@ -379,6 +412,116 @@ program's address standing in their place. -/
   let rc ← sysInvokeSignedC buf infos 6 signersArr 1
   SolanaM.require (rc == 0) rc
 
+/-- The system program's `Transfer` of `lamports` from the address `[tag, key, bump]` of this program,
+which the program signs for, to `toAcc`. -/
+@[noinline] def systemTransferSigned (sysProg fromAcc toAcc : AccountView) (lamports : UInt64)
+    (tag : UInt32) (key : Ptr) (bump : UInt8) : SolanaM Unit := do
+  -- 40B instruction + 2 × 16B metas + 2 × 56B infos + 16B data + 72B signer seeds = 272 bytes
+  let buf ← stackAlloc 272
+  let metas := buf + 40
+  let infos := buf + 72
+  let data  := buf + 184
+  let sbuf  := buf + 200
+  storeU32 data 0 2
+  storeU64 data 4 lamports
+  writeMeta metas        fromAcc 1 1
+  writeMeta (metas + 16) toAcc   1 0
+  writeAccountInfo infos        fromAcc
+  writeAccountInfo (infos + 56) toAcc
+  writeInstruction buf (AccountView.keyPtr sysProg) metas 2 data 12
+  let seedsArr   := sbuf + 8
+  let signersArr := sbuf + 56
+  storeU32 sbuf 0 tag
+  storeU8  sbuf 4 bump
+  storeU64 seedsArr 0  sbuf
+  storeU64 seedsArr 8  4
+  storeU64 seedsArr 16 key
+  storeU64 seedsArr 24 32
+  storeU64 seedsArr 32 (sbuf + 4)
+  storeU64 seedsArr 40 1
+  storeU64 signersArr 0 seedsArr
+  storeU64 signersArr 8 3
+  let rc ← sysInvokeSignedC buf infos 2 signersArr 1
+  SolanaM.require (rc == 0) rc
+
+/-- Metaplex Core's `CreateCollectionV1`, signed for the collection's own address
+`["coll", drop, bump]`: a new collection there, with `authority` as its update authority and paid
+for by `payer`.
+
+`accs` points to five accounts: Core's program, the collection, the authority, the payer and the system
+program. Core's accounts are: collection (W,S), update authority, payer (W,S), system program. -/
+@[noinline] def coreCreateCollectionSigned (accs : Ptr) (data dataLen : UInt64) (dropKey : Ptr)
+    (bump : UInt8) : SolanaM Unit := do
+  let coreProg   ← loadU64 accs 0
+  let collection ← loadU64 accs 8
+  let authority  ← loadU64 accs 16
+  let payer      ← loadU64 accs 24
+  let sysProg    ← loadU64 accs 32
+  -- 40B instruction + 4 × 16B metas + 5 × 56B infos + 72B signer seeds = 456 bytes
+  let buf ← stackAlloc 456
+  let metas := buf + 40
+  let infos := buf + 104
+  let sbuf  := buf + 384
+  writeMeta metas        collection 1 1
+  writeMeta (metas + 16) authority  0 0
+  writeMeta (metas + 32) payer      1 1
+  writeMeta (metas + 48) sysProg    0 0
+  writeAccountInfo infos         collection
+  writeAccountInfo (infos + 56)  authority
+  writeAccountInfo (infos + 112) payer
+  writeAccountInfo (infos + 168) sysProg
+  writeAccountInfo (infos + 224) coreProg
+  writeInstruction buf (AccountView.keyPtr coreProg) metas 4 data dataLen
+  -- the collection's seeds: "coll" (4 bytes), the drop's address (32), the bump (1)
+  let seedsArr   := sbuf + 8
+  let signersArr := sbuf + 56
+  storeU32 sbuf 0 tagColl
+  storeU8  sbuf 4 bump
+  storeU64 seedsArr 0  sbuf
+  storeU64 seedsArr 8  4
+  storeU64 seedsArr 16 dropKey
+  storeU64 seedsArr 24 32
+  storeU64 seedsArr 32 (sbuf + 4)
+  storeU64 seedsArr 40 1
+  storeU64 signersArr 0 seedsArr
+  storeU64 signersArr 8 3
+  let rc ← sysInvokeSignedC buf infos 5 signersArr 1
+  SolanaM.require (rc == 0) rc
+
+/-- Core's `CreateCollectionV1` data, written at `data`, which has 352 bytes; returns its length.
+`src` is where the opening's data has the collection's name, with its URI and then the royalty
+creators (33 bytes each: an address and a percentage) after it.
+
+It is `[1, name, uri, plugins]`: CreateCollectionV1, the two strings each as a 32-bit length and its
+bytes, and then `0` for no plugins or, with royalty creators, `[1, 1 as 32 bits]` for one plugin and
+that plugin: `0` (Royalties), the royalty in hundredths of a percent as 16 bits, the creators as a
+32-bit count and their bytes, `0` for no rule set, and `[1, 0]` for an authority that is no one. At most
+5 + 32 + 4 + 128 + 12 + 165 + 3 = 349 bytes. -/
+@[inline] def collectionData (data src : Ptr) (nameLen uriLen creators : UInt64) (royalty : UInt16) :
+    SolanaM UInt64 := do
+  storeU8 data 0 1
+  storeU32 data 1 nameLen.toUInt32
+  memcpy (data + 5) src nameLen
+  let u := data + 5 + nameLen
+  storeU32 u 0 uriLen.toUInt32
+  memcpy (u + 4) (src + nameLen) uriLen
+  let p := u + 4 + uriLen
+  if creators == 0 then
+    storeU8 p 0 0
+    return 5 + nameLen + 4 + uriLen + 1
+  else
+    storeU8 p 0 1
+    storeU32 p 1 1
+    storeU8 p 5 0
+    storeU16 p 6 royalty
+    storeU32 p 8 creators.toUInt32
+    memcpy (p + 12) (src + nameLen + uriLen) (creators * 33)
+    let t := p + 12 + creators * 33
+    storeU8 t 0 0
+    storeU8 t 1 1
+    storeU8 t 2 0
+    return 5 + nameLen + 4 + uriLen + 12 + creators * 33 + 3
+
 /-! ## Instructions
 
 Each instruction is in parts, so that of each part it can be said, and proven, what it does: the checks,
@@ -389,6 +532,10 @@ structure OpenArgs where
   drop : AccountView
   treasury : AccountView
   collection : AccountView
+  authority : AccountView
+  payer : AccountView
+  sysProg : AccountView
+  coreProg : AccountView
   nameLen : UInt64
   uriLen : UInt64
   cap : UInt64
@@ -396,19 +543,29 @@ structure OpenArgs where
   limit : UInt64
   start : UInt64
   stop : UInt64
+  collNameLen : UInt64
+  collUriLen : UInt64
+  creators : UInt64
 
 /-- The checks of an opening. They only read. -/
 @[noinline] def openChecks (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) : SolanaM OpenArgs := do
-  SolanaM.require (ixLen >= 40) Err.invalidInstructionData
+  SolanaM.require (ixLen >= ixHeader) Err.invalidInstructionData
   let drop := a0
   AccountView.requireNonDup drop
   let treasury ← nextDistinct drop
   let collection ← nextDistinct treasury
+  let authority ← nextDistinct collection
+  let payer ← nextDistinct authority
+  let sysProg ← nextDistinct payer
+  let coreProg ← nextDistinct sysProg
   SolanaM.require (← AccountView.isSigner drop) Err.missingRequiredSignature
   SolanaM.require (← AccountView.isWritable drop) Err.invalidAccountData
   SolanaM.require (← pubkeyEq (AccountView.ownerPtr drop) progId) Err.illegalOwner
   SolanaM.require ((← AccountView.dataLen drop) == dropSize) Err.invalidAccountData
   SolanaM.require ((← loadU64 (AccountView.dataPtr drop) offMagic) == 0) Err.accountAlreadyInitialized
+  SolanaM.require (← AccountView.isSigner payer) Err.missingRequiredSignature
+  checkSystemProg sysProg
+  SolanaM.require (← isCoreKey (AccountView.keyPtr coreProg)) Err.incorrectProgramId
   let nameLen := (← loadU8 ixPtr 2).toUInt64
   let uriLen := (← loadU8 ixPtr 3).toUInt64
   let cap ← loadU64 ixPtr 4
@@ -416,30 +573,60 @@ structure OpenArgs where
   let limit := (← loadU32 ixPtr 20).toUInt64
   let start ← loadU64 ixPtr 24
   let stop ← loadU64 ixPtr 32
+  let collNameLen := (← loadU8 ixPtr ixCollNameLen).toUInt64
+  let collUriLen := (← loadU8 ixPtr ixCollUriLen).toUInt64
+  let creators := (← loadU8 ixPtr ixCreators).toUInt64
   SolanaM.require (nameLen <= maxName && uriLen <= maxUri) Err.invalidArgument
-  SolanaM.require (ixLen == 40 + nameLen + uriLen) Err.invalidInstructionData
+  SolanaM.require (collNameLen <= maxCollName && collUriLen <= maxCollUri && creators <= maxCreators)
+    Err.invalidArgument
+  SolanaM.require (ixLen == ixHeader + nameLen + uriLen + collNameLen + collUriLen + creators * 33)
+    Err.invalidInstructionData
   openStep cap price
   openWindow start stop
-  -- the collection is one of Metaplex Core's
-  SolanaM.require (← isCoreKey (AccountView.ownerPtr collection)) Err.illegalOwner
-  SolanaM.require ((← AccountView.dataLen collection) >= 33) Err.invalidAccountData
-  SolanaM.require ((← AccountView.readDataU8 collection 0) == coreKeyCollection) Err.invalidAccountData
-  -- and has no plugins, so that no one but its update authority can mint into it
-  checkPlain collection
-  return ⟨drop, treasury, collection, nameLen, uriLen, cap, price, limit, start, stop⟩
+  return ⟨drop, treasury, collection, authority, payer, sysProg, coreProg,
+    nameLen, uriLen, cap, price, limit, start, stop, collNameLen, collUriLen, creators⟩
 
 @[noinline] def openDrop (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) : SolanaM Unit := do
   let o ← openChecks a0 progId ixPtr ixLen
   let d := AccountView.dataPtr o.drop
   let bump ← loadU8 ixPtr 1
-  -- the collection's update authority is the drop's own authority
+  let collBump ← loadU8 ixPtr ixCollBump
+  let royalty ← loadU16 ixPtr ixRoyalty
+  -- the authority named is the drop's own
   SolanaM.require
-    (← isDropAuthority (AccountView.dataPtr o.collection + 1) (AccountView.keyPtr o.drop) progId bump)
+    (← isDropAuthority (AccountView.keyPtr o.authority) (AccountView.keyPtr o.drop) progId bump)
     Err.invalidSeeds
+  -- Core will not make a collection at an address that holds lamports, and anyone can send some to
+  -- an address. Whatever is at the collection's goes to the payer first: only this program can sign
+  -- for that address, so nothing else can be there, neither data nor another owner.
+  let stray ← AccountView.lamports o.collection
+  if stray != 0 then
+    systemTransferSigned o.sysProg o.collection o.payer stray tagColl (AccountView.keyPtr o.drop) collBump
+  -- Metaplex Core makes the collection, at this program's address for the drop, with that authority
+  let data ← stackAlloc 352
+  let dataLen ← collectionData data (ixPtr + ixHeader + o.nameLen + o.uriLen)
+    o.collNameLen o.collUriLen o.creators royalty
+  let accs ← stackAlloc 40
+  storeU64 accs 0  o.coreProg
+  storeU64 accs 8  o.collection
+  storeU64 accs 16 o.authority
+  storeU64 accs 24 o.payer
+  storeU64 accs 32 o.sysProg
+  coreCreateCollectionSigned accs data dataLen (AccountView.keyPtr o.drop) collBump
+  -- and what it made is what was asked for: Core's, a collection, with that update authority
+  SolanaM.require (← isCoreKey (AccountView.ownerPtr o.collection)) Err.illegalOwner
+  SolanaM.require ((← AccountView.dataLen o.collection) >= 33) Err.invalidAccountData
+  SolanaM.require ((← AccountView.readDataU8 o.collection 0) == coreKeyCollection) Err.invalidAccountData
+  SolanaM.require
+    (← pubkeyEq (AccountView.dataPtr o.collection + 1) (AccountView.keyPtr o.authority))
+    Err.invalidAccountData
+  -- and, where no royalties were asked for, with no plugins at all
+  if o.creators == 0 then
+    checkPlain o.collection
   pubkeyCopy (d + offTreasury) (AccountView.keyPtr o.treasury)
   pubkeyCopy (d + offCollection) (AccountView.keyPtr o.collection)
-  memcpy (d + offName) (ixPtr + 40) o.nameLen
-  memcpy (d + offUri) (ixPtr + 40 + o.nameLen) o.uriLen
+  memcpy (d + offName) (ixPtr + ixHeader) o.nameLen
+  memcpy (d + offUri) (ixPtr + ixHeader + o.nameLen) o.uriLen
   storeU8 d offBump bump
   storeU8 d offNameLen o.nameLen.toUInt8
   storeU8 d offUriLen o.uriLen.toUInt8
@@ -585,7 +772,7 @@ def entrypoint (input : Ptr) : SolanaM Unit := do
   SolanaM.require (ix.len >= 1) Err.invalidInstructionData
   let op ← loadU8 ix.ptr 0
   if op == 0 then
-    SolanaM.require (n == 3) Err.notEnoughAccountKeys
+    SolanaM.require (n == 7) Err.notEnoughAccountKeys
     openDrop a0 progId ix.ptr ix.len
   else if op == 1 then
     -- eight accounts, or nine with a receipt: which of the two is the drop's to say (walletRule)
