@@ -16,6 +16,7 @@ build/lean_drop.so: LeanDrop.lean LeanDrop/*.lean lakefile.toml lean-toolchain
 	mkdir -p build
 	$(LAKE) exe lean-svm build LeanDrop.Program LeanDrop.entrypoint -o build/lean_drop.so
 	shasum -a 256 build/lean_drop.so
+	@echo "$$(python3 scripts/program-hash.py build/lean_drop.so)  as solana-verify and the explorers give it"
 
 tests/fixtures/mpl_core.so:
 	mkdir -p tests/fixtures
