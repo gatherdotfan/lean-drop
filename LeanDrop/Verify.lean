@@ -4,8 +4,9 @@ import LeanDrop.Program
 /-!
 # The program's counts, verified
 
-`LeanDrop.Program` decides whether a drop may open with `openStep`, and works out which NFT a claim
-mints and the counts it then writes with `claimStep`. These theorems are about those functions
+`LeanDrop.Program` decides whether a drop may open with `openStep` and `openWindow`, works out which
+NFT a claim mints and the counts it then writes with `claimStep`, and decides whether the time is one
+at which a drop can be claimed from with `windowStep`. These theorems are about those functions
 themselves, as lean-svm runs them (its `SolanaM` over its machine state `SvmState`), not about a copy
 of them: they take the definitions the program is compiled from and step through them.
 
@@ -21,9 +22,18 @@ of them: they take the definitions the program is compiled from and step through
   check is exactly `Math.attempt` on the wallet's count: the count was below the limit and the new one
   is one more, with nothing wrapped. `receiptStep_at_limit`: a wallet that has reached the limit is
   refused, with `errWalletLimit`. `receiptStep_succeeds`: one that has not is not.
+* `openWindow_ok`: a drop that opens with a stop starts before it stops. `openWindow_opens`: so there
+  is some time at which it is open, in the model's sense (`Math.Open`).
+* `windowStep_ok`: a claim that passes the check of the time was made while the drop was open: at or
+  after its start, if it has one, and before its stop, if it has one. `windowStep_not_started`: a
+  claim before the start is refused, with `errNotStarted`. `windowStep_stopped`: one at or after the
+  stop, with `errStopped`. `windowStep_succeeds`: and one while the drop is open is not refused, so
+  the check passes exactly when `Math.Open` holds (`windowStep_succeeds_iff`).
 
 The step from one function to the whole instruction is by reading: `claim` in `LeanDrop.Program`
 reads the four counts from the drop's account, calls `claimStep`, and writes back the two results.
+(`LeanDrop.VerifyWrites` takes that step, and `LeanDrop.VerifyWindow` the one from `windowStep` to
+the time Solana's clock gives.)
 -/
 
 namespace LeanDrop.Verify
@@ -199,5 +209,108 @@ theorem receiptStep_succeeds (count limit : UInt64) (s : SvmState)
   refine ⟨count + 1, ?_⟩
   unfold receiptStep
   simp only [Bind.bind, SolanaM.bind, SolanaM.require, hltU, ite_true, SolanaM.pure, Pure.pure]
+
+/-! ## A time to start and a time to stop -/
+
+theorem toNat_eq_zero_iff (x : UInt64) : x.toNat = 0 ↔ x = 0 :=
+  ⟨fun h => UInt64.toNat_inj.mp h, fun h => by rw [h]; rfl⟩
+
+/-- The times a drop opens with: if it stops at all, it starts before it stops. -/
+theorem openWindow_ok (start stop : UInt64) (s s' : SvmState)
+    (h : openWindow start stop s = .ok () s') :
+    (stop = 0 ∨ start.toNat < stop.toNat) ∧ s' = s := by
+  unfold openWindow at h
+  obtain ⟨hc, rfl⟩ := require_ok h
+  refine ⟨?_, rfl⟩
+  simp only [Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at hc
+  rcases hc with hz | hlt
+  · exact Or.inl hz
+  · exact Or.inr (UInt64.lt_iff_toNat_lt.mp hlt)
+
+/-- So a drop that opens is open at some time, in the model's sense: it is not dead on arrival. -/
+theorem openWindow_opens (start stop : UInt64) (s s' : SvmState)
+    (h : openWindow start stop s = .ok () s') : ∃ now, Math.Open start.toNat stop.toNat now := by
+  obtain ⟨hw, -⟩ := openWindow_ok start stop s s' h
+  exact Math.open_at_some_time (hw.imp (fun hz => (toNat_eq_zero_iff stop).mpr hz) id)
+
+/-- Times like that are not refused. -/
+theorem openWindow_succeeds (start stop : UInt64) (s : SvmState)
+    (h : stop = 0 ∨ start.toNat < stop.toNat) : openWindow start stop s = .ok () s := by
+  have hc : (stop == 0 || decide (start < stop)) = true := by
+    simp only [Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq]
+    exact h.imp id UInt64.lt_iff_toNat_lt.mpr
+  unfold openWindow
+  simp only [SolanaM.require, hc, ite_true, SolanaM.pure]
+
+/-- A drop that would stop at or before its start is refused, and nothing changes. -/
+theorem openWindow_refused (start stop : UInt64) (s : SvmState) (h0 : stop ≠ 0)
+    (h : stop.toNat ≤ start.toNat) : openWindow start stop s = .err Err.invalidArgument s := by
+  have hc : (stop == 0 || decide (start < stop)) = false := by
+    simp only [Bool.or_eq_false_iff, beq_eq_false_iff_ne, decide_eq_false_iff_not]
+    exact ⟨h0, fun hlt => by have := UInt64.lt_iff_toNat_lt.mp hlt; omega⟩
+  unfold openWindow
+  simp [SolanaM.require, hc, SolanaM.fail]
+
+/-- The check of the time, when it passes, is the model's `Open`: the drop has started, if it has a
+start, and has not stopped, if it has a stop. Nothing changes. -/
+theorem windowStep_ok (start stop now : UInt64) (s s' : SvmState)
+    (h : windowStep start stop now s = .ok () s') :
+    Math.Open start.toNat stop.toNat now.toNat ∧
+    (start = 0 ∨ start.toNat ≤ now.toNat) ∧ (stop = 0 ∨ now.toNat < stop.toNat) ∧ s' = s := by
+  unfold windowStep at h
+  obtain ⟨_, s1, h1, k1⟩ := bind_ok h
+  obtain ⟨hstart, rfl⟩ := require_ok h1
+  obtain ⟨hstop, rfl⟩ := require_ok k1
+  simp only [Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq, ge_iff_le] at hstart hstop
+  have h1 : start = 0 ∨ start.toNat ≤ now.toNat := hstart.imp id UInt64.le_iff_toNat_le.mp
+  have h2 : stop = 0 ∨ now.toNat < stop.toNat := hstop.imp id UInt64.lt_iff_toNat_lt.mp
+  exact ⟨⟨h1.imp (toNat_eq_zero_iff start).mpr id, h2.imp (toNat_eq_zero_iff stop).mpr id⟩, h1, h2, rfl⟩
+
+/-- A claim before the drop's start is refused, with `errNotStarted`, and nothing changes. (A time
+before the start says that there is a start: no time is before 0.) -/
+theorem windowStep_not_started (start stop now : UInt64) (s : SvmState)
+    (h : now.toNat < start.toNat) : windowStep start stop now s = .err errNotStarted s := by
+  have h0 : start ≠ 0 := fun hz => by rw [hz] at h; exact Nat.not_lt_zero _ h
+  have hc : (start == 0 || decide (now ≥ start)) = false := by
+    simp only [Bool.or_eq_false_iff, beq_eq_false_iff_ne, decide_eq_false_iff_not, ge_iff_le]
+    exact ⟨h0, fun hle => by have := UInt64.le_iff_toNat_le.mp hle; omega⟩
+  unfold windowStep
+  simp [Bind.bind, SolanaM.bind, SolanaM.require, hc, SolanaM.fail]
+
+/-- A claim at or after the drop's stop, on a drop that has started, is refused, with `errStopped`,
+and nothing changes. -/
+theorem windowStep_stopped (start stop now : UInt64) (s : SvmState)
+    (hstart : start = 0 ∨ start.toNat ≤ now.toNat) (h0 : stop ≠ 0) (h : stop.toNat ≤ now.toNat) :
+    windowStep start stop now s = .err errStopped s := by
+  have hc1 : (start == 0 || decide (now ≥ start)) = true := by
+    simp only [Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq, ge_iff_le]
+    exact hstart.imp id UInt64.le_iff_toNat_le.mpr
+  have hc2 : (stop == 0 || decide (now < stop)) = false := by
+    simp only [Bool.or_eq_false_iff, beq_eq_false_iff_ne, decide_eq_false_iff_not]
+    exact ⟨h0, fun hlt => by have := UInt64.lt_iff_toNat_lt.mp hlt; omega⟩
+  unfold windowStep
+  simp [Bind.bind, SolanaM.bind, SolanaM.require, hc1, hc2, SolanaM.fail, SolanaM.pure]
+
+/-- A claim while the drop is open is not refused by this check: the converse of `windowStep_ok`. -/
+theorem windowStep_succeeds (start stop now : UInt64) (s : SvmState)
+    (hstart : start = 0 ∨ start.toNat ≤ now.toNat) (hstop : stop = 0 ∨ now.toNat < stop.toNat) :
+    windowStep start stop now s = .ok () s := by
+  have hc1 : (start == 0 || decide (now ≥ start)) = true := by
+    simp only [Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq, ge_iff_le]
+    exact hstart.imp id UInt64.le_iff_toNat_le.mpr
+  have hc2 : (stop == 0 || decide (now < stop)) = true := by
+    simp only [Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq]
+    exact hstop.imp id UInt64.lt_iff_toNat_lt.mpr
+  unfold windowStep
+  simp only [Bind.bind, SolanaM.bind, SolanaM.require, hc1, hc2, ite_true, SolanaM.pure]
+
+/-- And so the check passes exactly when the drop is open, in the model's sense. -/
+theorem windowStep_succeeds_iff (start stop now : UInt64) (s : SvmState) :
+    windowStep start stop now s = .ok () s ↔ Math.Open start.toNat stop.toNat now.toNat := by
+  constructor
+  · intro h; exact (windowStep_ok start stop now s s h).1
+  · rintro ⟨h1, h2⟩
+    exact windowStep_succeeds start stop now s (h1.imp (toNat_eq_zero_iff start).mp id)
+      (h2.imp (toNat_eq_zero_iff stop).mp id)
 
 end LeanDrop.Verify

@@ -14,6 +14,7 @@ Metaplex Core create the next numbered NFT in the collection, owned by them.
   issued twice.
 - **No admin.** Nothing about a drop can be changed after it opens. A drop opens only on a collection
   that it alone can mint into (see [The collection](#the-collection)).
+- **A start and a stop,** if the drop wants them: claims are taken only between the two.
 - **A limit per wallet,** if the drop wants one, counted on chain in an account only this program can
   write to.
 - **Small.** 9 KB of sBPF, no heap allocation. A claim costs about 14,700 compute units, nearly all of it
@@ -29,10 +30,10 @@ Metaplex Core create the next numbered NFT in the collection, owned by them.
 
 | | | accounts |
 |---|---|---|
-| 0 | **OpenDrop** `bump, nameLen, uriLen, cap, price, perWallet, name, uri` | drop (signer), treasury, collection |
+| 0 | **OpenDrop** `bump, nameLen, uriLen, cap, price, perWallet, start, stop, name, uri` | drop (signer), treasury, collection |
 | 1 | **Claim** | buyer (signer), drop, authority, treasury, collection, asset (signer), system program, Metaplex Core, and on a drop with a limit per wallet the buyer's receipt |
 
-A drop is a 272-byte account of the program (its layout is in the file's header), created by whoever
+A drop is a 352-byte account of the program (its layout is in the file's header), created by whoever
 opens it as a new keypair. Its authority is the address `["auth", drop, bump]` of the program.
 
 To set a drop up:
@@ -70,6 +71,17 @@ into a drop's collection. That was wrong for a collection with an `UpdateDelegat
 Core's source found it, and [`tests/src/main.rs`](tests/src/main.rs) (`around_the_drop`) shows it against
 the real Core: a delegate mints into such a collection with no drop at all.
 
+### A time to start and a time to stop
+
+A drop can be opened with a `start`, a `stop`, both or neither, each in seconds since 1970 as Solana's
+clock counts them, and 0 for none.
+
+- A claim before the start is refused with error 6003.
+- A claim at or after the stop is refused with error 6004. The drop is open from its start up to, and not
+  including, its stop.
+- An opening whose stop is not after its start is refused, since such a drop could never be claimed from.
+- A drop with neither does not ask the clock at all.
+
 ### A limit per wallet
 
 A drop opened with `perWallet` above zero lets one wallet claim that many NFTs and no more. The count is
@@ -102,7 +114,7 @@ wrapper) are passed as Core's own address, which is how Core reads an absent acc
 
 ## What is proven
 
-Seven layers, all checked by Lean, with no `sorry` and no axiom of our own. `make proofs` prints what each
+Eight layers, all checked by Lean, with no `sorry` and no axiom of our own. `make proofs` prints what each
 theorem rests on: Lean's `propext`, `Quot.sound` and `Classical.choice` at most, except for the layer on
 what the instructions write. That one also rests on lean-svm's lemmas for reading back an 8-byte write, which lean-svm proved with
 `bv_decide`: a SAT solver whose certificates Lean checks by running compiled code rather than in the kernel
@@ -179,7 +191,7 @@ Between reading a drop's counts and writing them back, a claim calls two other p
 program, to pay the treasury, and Metaplex Core, to create the NFT.
 
 - `payAndMint_keeps_drop`: neither call, nor the stack writes around them, changes a single byte of the
-  drop's 272 bytes of data.
+  drop's 352 bytes of data.
 - `claim_keeps_the_rest`, `claim_keeps_cap_and_price`: so a claim that goes through leaves everything
   but `minted` and `collected` exactly as it was: the cap, the price, the treasury, the collection, the
   name and URI prefixes and the bump.
@@ -196,9 +208,30 @@ These assume:
 - that the System program's transfer behaves as lean-svm models it (`SystemModelled`). A free drop makes
   no such call and needs no such assumption, and `systemModelled_with` shows the assumption leaves Core
   free to do anything;
-- that no account's data is over Solana's limit of 10 MiB, that the stack lies below the input with 1,184
+- that no account's data is over Solana's limit of 10 MiB, that the stack lies below the input with 1,224
   bytes free, and that the input is below 2^48, as on Solana (`Setting`);
 - that the prefix lengths recorded in the drop are within the 32 and 128 bytes an opening allows.
+
+**The time to start and the time to stop** ([`LeanDrop/VerifyWindow.lean`](LeanDrop/VerifyWindow.lean), with
+additions to the files above).
+
+- `openWindow_ok`, `open_at_some_time`: a drop only opens with times that leave it open at some moment.
+  If it has a stop, it starts before it.
+- `windowStep_succeeds_iff`, `windowStep_not_started`, `windowStep_stopped`: the program's check of the
+  time passes exactly when the drop is open at that time, refuses with error 6003 before the start, and
+  with error 6004 at or after the stop.
+- `windowRule_ok`: the time checked is the one the clock gives, and asking it writes only 40 bytes of
+  stack.
+- `claim_was_in_the_window`: a claim that goes through was made while the drop was open. At the time
+  Solana's clock gave, the drop had started, if it has a start, and had not stopped, if it has a stop.
+- `never_open_after_stop` (the model): once the time has reached a drop's stop, the drop is never open
+  again.
+- `openDrop_ok`, `claim_keeps_cap_and_price`: an opening records the start and the stop it was given, and
+  no claim changes them.
+
+Two things to know about the time. It is the one lean-svm's model of the clock gives the program, which
+the proofs take as it is. And Solana's clock is a signed number that the program reads as unsigned: for
+any time from 1970 on the two are the same.
 
 **The limit per wallet** ([`LeanDrop/VerifyReceipts.lean`](LeanDrop/VerifyReceipts.lean), with additions to
 the files above).
@@ -243,7 +276,7 @@ the check uses. They are in the instruction's input, which Solana puts well abov
 ## Tests
 
 `make test` runs `build/lean_drop.so` in [LiteSVM](https://github.com/LiteSVM/litesvm) (Agave's runtime)
-beside the real Metaplex Core program, as it is on mainnet: 94 checks.
+beside the real Metaplex Core program, as it is on mainnet: 112 checks.
 
 The runtime is given the features active on mainnet: LiteSVM's own list of them, made on 2026-10-26, and
 the two activated since, which change how a program's memory is mapped and checked
@@ -260,6 +293,10 @@ the two activated since, which change how a program's memory is mapped and check
   creator as a delegate, one whose `UpdateDelegate` authority is the creator, one the creator kept as
   update authority with the drop's authority as delegate, and one with a `Royalties` plugin. No drop opens
   on any of them. And what Core allows on the first: its delegate mints into it directly.
+- **A start and a stop**: a drop that starts in 100 seconds and stops in 200. Claims before the start
+  and a second before it are refused, one at the start and one a second before the stop go through, and
+  one at the stop and one long after are refused. A drop with only a start, one with only a stop, and
+  openings refused because the stop is not after the start. The tests set the chain's clock.
 - **A limit per wallet**: a drop of ten with two to a wallet. A wallet's first claim makes its receipt, its
   second goes through, its third is refused and costs nothing, and another wallet is not held to its
   count. Refused: a claim before the receipt exists, without it, with another wallet's, with the wallet's
@@ -294,8 +331,9 @@ flipped, an account named twice, one left out or added, the data changed), gives
 - for a claim, the bytes the Lean side sent to Metaplex Core against the name and URI of the NFT the real
   Core made.
 
-On 20,000 instructions the two agreed on every one: 1,450 went through with the same result and 17,877
-were refused with the same error. The other 673 failed inside the System program or Core or at the
+On 20,000 instructions, tried at ten different times around the drops' starts and stops, the two agreed
+on every one: 1,628 went through with the same result and 17,587 were refused with the same error. The
+other 785 failed inside the System program or Core or at the
 runtime's checks on a call, which the Lean side does not have, and there it is only checked that the Lean
 side got as far as the call. Breaking the Lean side on purpose in three ways (another error code, a count
 off by one, a letter of the URI) was caught each time. `make diff N=20000` runs as many as asked for;
@@ -369,7 +407,7 @@ listed above as not proven and which `make diff` tests.
 - A collection can come to a drop with NFTs already in it: an opening does not look at its counts.
 - The collection can have no plugins, not even one that lets nobody mint, such as royalties. A drop's
   collection cannot carry collection-level royalties yet.
-- No start time, no allowlist, one NFT per claim.
+- No allowlist, one NFT per claim.
 - A limit per wallet is per wallet. Someone with many wallets has that many limits.
 - A wallet that makes its receipt the wrong size cannot claim from that drop: no one can resize or close
   a receipt.

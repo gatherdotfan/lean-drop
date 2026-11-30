@@ -4,5 +4,6 @@ import LeanDrop.Verify
 import LeanDrop.VerifyChecks
 import LeanDrop.VerifyNames
 import LeanDrop.VerifyReceipts
+import LeanDrop.VerifyWindow
 import LeanDrop.VerifyWrites
 import LeanDrop.VerifyFrame

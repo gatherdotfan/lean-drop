@@ -59,9 +59,11 @@ impl Model {
         Model { child, stdin, stdout }
     }
 
-    /// Runs the program as Lean on `input`: its return code, and the bytes at each (offset, length).
-    fn run(&mut self, input: &[u8], regions: &[(usize, usize)]) -> (u64, Vec<Vec<u8>>) {
+    /// Runs the program as Lean on `input` at time `now`: its return code, and the bytes at each
+    /// (offset, length).
+    fn run(&mut self, input: &[u8], now: u64, regions: &[(usize, usize)]) -> (u64, Vec<Vec<u8>>) {
         let mut line = hex(input);
+        line.push_str(&format!(" {now}"));
         for (o, l) in regions {
             line.push_str(&format!(" {o} {l}"));
         }
@@ -97,8 +99,11 @@ struct Entry {
     at: Option<usize>,
 }
 
-/// How much of each account's data is compared. A drop is 272 bytes; what is sent to Core at most 216.
-const DATA: usize = 280;
+/// The time the instructions are tried around.
+const NOON: u64 = 1_800_000_000;
+
+/// How much of each account's data is compared. A drop is 352 bytes; what is sent to Core at most 216.
+const DATA: usize = 360;
 
 /// Keys a transaction cannot have writable, whatever an instruction asks: the runtime's reserved keys,
 /// of which the system program is the one used here, and the program the transaction calls. Another
@@ -216,21 +221,28 @@ impl World {
         let mut drops = vec![];
         let long_name = "N".repeat(32);
         let long_uri = "u".repeat(128);
-        // cap, price, how many to a wallet (0: any number), name and URI prefixes
-        let shapes: [(u64, u64, u32, &str, &str); 9] = [
-            (3, SOL / 100, 0, "A #", "https://a.example/"),
-            (1, 0, 0, "", ""),
-            (40, 1_000_000, 0, &long_name, &long_uri),
-            (1000, 5, 0, "B", "b"),
-            (2, 3 * SOL, 0, "Dear #", "ar://dear/"),
-            (25, 0, 0, "Free #", "ipfs://free/"),
-            (u64::MAX, 1, 0, "Max #", "m/"),
-            (500, 0, 3, "Three #", "t/"),
-            (500, 1_000, 1, "One #", "o/"),
+        c.set_time(NOON);
+        // cap, price, how many to a wallet (0: any number), start and stop (0: none), name and URI prefixes
+        let shapes: [(u64, u64, u32, u64, u64, &str, &str); 13] = [
+            (3, SOL / 100, 0, 0, 0, "A #", "https://a.example/"),
+            (1, 0, 0, 0, 0, "", ""),
+            (40, 1_000_000, 0, 0, 0, &long_name, &long_uri),
+            (1000, 5, 0, 0, 0, "B", "b"),
+            (2, 3 * SOL, 0, 0, 0, "Dear #", "ar://dear/"),
+            (25, 0, 0, 0, 0, "Free #", "ipfs://free/"),
+            (u64::MAX, 1, 0, 0, 0, "Max #", "m/"),
+            (500, 0, 3, 0, 0, "Three #", "t/"),
+            (500, 1_000, 1, 0, 0, "One #", "o/"),
+            (500, 0, 0, NOON, NOON + 100, "Hour #", "h/"),
+            (500, 7, 0, NOON + 50, 0, "After #", "a/"),
+            (500, 0, 0, 0, NOON + 50, "Before #", "b/"),
+            (500, 0, 2, NOON - 10, NOON + 10, "Both #", "w/"),
         ];
-        for (cap, price, limit, name, uri) in shapes {
+        for (cap, price, limit, start, stop, name, uri) in shapes {
             let (mut d, key) = prepare(&mut c, cap, price, name, uri);
             d.limit = limit;
+            d.start = start;
+            d.stop = stop;
             open(&mut c, &d, &key).expect("a drop does not open");
             keys.insert(d.key, key);
             drops.push(d);
@@ -317,6 +329,8 @@ impl World {
             cap: caps[rng.below(caps.len() as u64) as usize],
             price: prices[rng.below(prices.len() as u64) as usize],
             limit: [0, 0, 0, 1, 2, 5, u32::MAX][rng.below(7) as usize],
+            start: [0, 0, 1, NOON, NOON + 60, u64::MAX][rng.below(6) as usize],
+            stop: [0, 0, 1, NOON, NOON + 60, NOON + 61, u64::MAX][rng.below(7) as usize],
             name: text(rng, name_len),
             uri: text(rng, uri_len),
         };
@@ -434,7 +448,7 @@ fn compare(w: &mut World, model: &mut Model, ix: Instruction, what: &str, t: &mu
             regions.push((at + 88, if len == 0 { 224 } else { len.min(DATA) })); // data
         }
     }
-    let (rc, parts) = model.run(&input, &regions);
+    let (rc, parts) = model.run(&input, w.c.now(), &regions);
 
     // the real side
     let mut signer_keys: Vec<Address> = vec![];
@@ -564,6 +578,9 @@ pub fn run(r: &mut Report, drop_so: &[u8], core_so: &[u8], model_path: &Path, ca
     let mut claims = Tally::default();
     let mut opens = Tally::default();
     for _ in 0..cases {
+        // the time: before, in and after the drops' starts and stops
+        let t = [NOON - 100, NOON - 10, NOON, NOON + 9, NOON + 10, NOON + 49, NOON + 50, NOON + 99, NOON + 100, NOON + 1000][rng.below(10) as usize];
+        w.c.set_time(t);
         let opening = rng.below(3) == 0;
         let mut ix = if opening { w.open(&mut rng) } else { w.claim(&mut rng) };
         let mut what = String::from(if opening { "an opening" } else { "a claim" });

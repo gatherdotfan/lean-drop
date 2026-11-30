@@ -17,7 +17,7 @@ minted never passes the cap, the SOL counted is exactly price × minted, and the
 
 ## Accounts and instructions
 
-Drop account (272 bytes, owned by the program; created by whoever opens the drop, as a new keypair):
+Drop account (352 bytes, owned by the program; created by whoever opens the drop, as a new keypair):
 
     [0..8]     magic "LEANDROP"
     [8]        bump of the authority  ["auth", drop, bump]
@@ -30,8 +30,12 @@ Drop account (272 bytes, owned by the program; created by whoever opens the drop
     [40..48]   collected so far, in lamports
     [48..80]   treasury               [80..112]  collection
     [112..144] name prefix            [144..272] URI prefix
+    [272..280] when claims start, in seconds since 1970 (0: at once)
+    [280..288] when they stop (0: never)
+    [288..352] not used
 
-    0 OpenDrop   [0, bump, nameLen u8, uriLen u8, cap u64, price u64, perWallet u32, name…, uri…]
+    0 OpenDrop   [0, bump, nameLen u8, uriLen u8, cap u64, price u64, perWallet u32, start u64,
+                  stop u64, name…, uri…]
                  drop (W,S), treasury, collection
     1 Claim      [1]
                  buyer (W,S), drop (W), authority, treasury (W), collection (W), asset (W,S),
@@ -55,6 +59,12 @@ can. So a drop opens only on a Metaplex Core collection
 Only this program can sign for that authority, and it signs for nothing but a claim's mint. Only the
 update authority or an UpdateDelegate can add a plugin, and there is none. So while a collection is as
 a drop found it, only claims mint into it.
+
+## A time to start and a time to stop
+
+A drop can say when claims start and when they stop, each in seconds since 1970 as Solana's clock
+counts them, and either left out. A claim before the start is refused, and so is one at or after the
+stop: the drop is open from its start up to, and not including, its stop.
 
 ## A limit per wallet
 
@@ -90,7 +100,9 @@ abbrev offTreasury   : UInt64 := 48
 abbrev offCollection : UInt64 := 80
 abbrev offName       : UInt64 := 112
 abbrev offUri        : UInt64 := 144
-abbrev dropSize      : UInt64 := 272
+abbrev offStart      : UInt64 := 272
+abbrev offStop       : UInt64 := 280
+abbrev dropSize      : UInt64 := 352
 /-- A receipt: how many NFTs of a drop a wallet has claimed. -/
 abbrev receiptSize   : UInt64 := 8
 
@@ -100,6 +112,10 @@ abbrev maxUri  : UInt64 := 128
 /-- A claim on a drop that has minted its cap: custom error 6001, a number neither the system program
 nor Metaplex Core uses, whose own errors a failed claim can also end with. -/
 abbrev errSoldOut : UInt64 := 6001
+/-- A claim before the drop's start: custom error 6003. -/
+abbrev errNotStarted : UInt64 := 6003
+/-- A claim at or after the drop's stop: custom error 6004. -/
+abbrev errStopped : UInt64 := 6004
 /-- A claim by a wallet that has claimed as many as the drop allows one wallet: custom error 6002. -/
 abbrev errWalletLimit : UInt64 := 6002
 
@@ -207,6 +223,17 @@ def claimStep (minted cap price collected : UInt64) : SolanaM (UInt64 × UInt64)
   SolanaM.require (minted < cap) errSoldOut
   let newCollected ← checkedAdd64 collected price
   return (minted + 1, newCollected)
+
+/-- The times a drop may open with: if it stops at all, it starts before it stops, so that there is
+some time at which it can be claimed from. -/
+def openWindow (start stop : UInt64) : SolanaM Unit := do
+  SolanaM.require (stop == 0 || start < stop) Err.invalidArgument
+
+/-- A claim at time `now` on a drop that starts at `start` and stops at `stop` (0: no such time).
+Refused before the start, and at or after the stop. -/
+def windowStep (start stop now : UInt64) : SolanaM Unit := do
+  SolanaM.require (start == 0 || now >= start) errNotStarted
+  SolanaM.require (stop == 0 || now < stop) errStopped
 
 /-- A claim by a wallet that has claimed `count` of a drop allowing `limit` to a wallet: the count
 after. Refused when the wallet has reached the limit. -/
@@ -367,10 +394,12 @@ structure OpenArgs where
   cap : UInt64
   price : UInt64
   limit : UInt64
+  start : UInt64
+  stop : UInt64
 
 /-- The checks of an opening. They only read. -/
 @[noinline] def openChecks (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) : SolanaM OpenArgs := do
-  SolanaM.require (ixLen >= 24) Err.invalidInstructionData
+  SolanaM.require (ixLen >= 40) Err.invalidInstructionData
   let drop := a0
   AccountView.requireNonDup drop
   let treasury ← nextDistinct drop
@@ -385,16 +414,19 @@ structure OpenArgs where
   let cap ← loadU64 ixPtr 4
   let price ← loadU64 ixPtr 12
   let limit := (← loadU32 ixPtr 20).toUInt64
+  let start ← loadU64 ixPtr 24
+  let stop ← loadU64 ixPtr 32
   SolanaM.require (nameLen <= maxName && uriLen <= maxUri) Err.invalidArgument
-  SolanaM.require (ixLen == 24 + nameLen + uriLen) Err.invalidInstructionData
+  SolanaM.require (ixLen == 40 + nameLen + uriLen) Err.invalidInstructionData
   openStep cap price
+  openWindow start stop
   -- the collection is one of Metaplex Core's
   SolanaM.require (← isCoreKey (AccountView.ownerPtr collection)) Err.illegalOwner
   SolanaM.require ((← AccountView.dataLen collection) >= 33) Err.invalidAccountData
   SolanaM.require ((← AccountView.readDataU8 collection 0) == coreKeyCollection) Err.invalidAccountData
   -- and has no plugins, so that no one but its update authority can mint into it
   checkPlain collection
-  return ⟨drop, treasury, collection, nameLen, uriLen, cap, price, limit⟩
+  return ⟨drop, treasury, collection, nameLen, uriLen, cap, price, limit, start, stop⟩
 
 @[noinline] def openDrop (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) : SolanaM Unit := do
   let o ← openChecks a0 progId ixPtr ixLen
@@ -406,12 +438,14 @@ structure OpenArgs where
     Err.invalidSeeds
   pubkeyCopy (d + offTreasury) (AccountView.keyPtr o.treasury)
   pubkeyCopy (d + offCollection) (AccountView.keyPtr o.collection)
-  memcpy (d + offName) (ixPtr + 24) o.nameLen
-  memcpy (d + offUri) (ixPtr + 24 + o.nameLen) o.uriLen
+  memcpy (d + offName) (ixPtr + 40) o.nameLen
+  memcpy (d + offUri) (ixPtr + 40 + o.nameLen) o.uriLen
   storeU8 d offBump bump
   storeU8 d offNameLen o.nameLen.toUInt8
   storeU8 d offUriLen o.uriLen.toUInt8
   storeU32 d offLimit o.limit.toUInt32
+  storeU64 d offStart o.start
+  storeU64 d offStop o.stop
   -- the counts last: a drop opens with its cap and price, nothing minted and nothing collected
   storeU64 d offMagic magic
   storeU64 d offCap o.cap
@@ -496,6 +530,19 @@ prefix and the number in decimal; the URI its URI prefix, the number and ".json"
   storeU64 accs 40 c.sysProg
   coreCreateSigned accs data dataLen (AccountView.keyPtr c.drop) bump
 
+/-- The drop's rule on when it can be claimed from, applied now: the time is Solana's clock's
+(`windowStep`). A drop with no start and no stop does not ask the time. -/
+@[noinline] def windowRule (d : Ptr) : SolanaM Unit := do
+  let start ← loadU64 d offStart
+  let stop ← loadU64 d offStop
+  if start != 0 || stop != 0 then
+    -- the clock: slot, epoch start, epoch, leader schedule epoch, and at 32 the time
+    let clock ← stackAlloc 40
+    let rc ← getClock clock
+    SolanaM.require (rc == 0) Err.unsupportedSysvar
+    let now ← loadU64 clock 32
+    windowStep start stop now
+
 /-- The drop's rule on how many one wallet may claim, applied to a claim given `n` accounts: where to
 write the wallet's new count, and that count. On a drop with no such rule the claim has its eight
 accounts and there is nothing to write, which is `0` for the place. On a drop with one, the ninth
@@ -522,6 +569,8 @@ account is the buyer's receipt (`receiptCount`), and the count must be below the
   let collected ← loadU64 d offCollected
   -- which NFT this is, and the counts after (claimStep)
   let (number, newCollected) ← claimStep minted cap price collected
+  -- the time, if the drop has a start or a stop (windowRule)
+  windowRule d
   -- the wallet's own count, if the drop limits it (walletRule)
   let limit := (← loadU32 d offLimit).toUInt64
   let (receiptData, newCount) ← walletRule c n progId limit

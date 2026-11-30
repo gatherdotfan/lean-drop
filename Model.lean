@@ -13,7 +13,7 @@ which is a test of what no theorem here covers: that the compiled program does w
 
 One line in, one line out:
 
-    <the input, in hex> <offset> <length> <offset> <length> …
+    <the input, in hex> <the time, in seconds since 1970> <offset> <length> <offset> <length> …
     <the return code> <the bytes at those offsets after the run, in hex>
 
 Calls to other programs go to lean-svm's model of the system program. A call to Metaplex Core, of
@@ -66,13 +66,14 @@ def quickHandler (mem : UInt64 → UInt8) (inv : CpiInvocation) : UInt64 × (UIn
     (rc, over infos first.infoPtr proposed)
   | [] => (rc, proposed)
 
-/-- Runs the program on `input`; returns its return code and the bytes of each `(offset, length)`. -/
-def run (input : ByteArray) (regions : Array (Nat × Nat)) : UInt64 × ByteArray :=
+/-- Runs the program on `input` at time `now`, which is what Solana's clock would tell it; returns its
+return code and the bytes of each `(offset, length)`. -/
+def run (input : ByteArray) (now : Nat) (regions : Array (Nat × Nat)) : UInt64 × ByteArray :=
   let size := input.size.toUInt64
   let mem : UInt64 → UInt8 := fun a =>
     let off := a - inputBase
     if off < size then input.get! off.toNat else 0
-  let s : SvmState := { mem := mem, cpiHandler := quickHandler }
+  let s : SvmState := { mem := mem, cpiHandler := quickHandler, unixTimestamp := now.toUInt64 }
   let (rc, s') := SolanaM.runEntry (LeanDrop.entrypoint inputBase) s
   let out := regions.foldl (init := ByteArray.empty) fun out (off, len) =>
     (List.range len).foldl (init := out) fun out i => out.push (s'.mem (inputBase + (off + i).toUInt64))
@@ -119,12 +120,13 @@ partial def loop (stdin stdout : IO.FS.Stream) : IO Unit := do
   let ts := Model.tokens line.toUTF8
   if ts.size > 0 then
     let input := Model.unhex ts[0]!
+    let now := if ts.size > 1 then Model.number ts[1]! else 0
     let mut regions := #[]
-    let mut i := 1
+    let mut i := 2
     while i + 1 < ts.size do
       regions := regions.push (Model.number ts[i]!, Model.number ts[i + 1]!)
       i := i + 2
-    let (rc, out) := Model.run input regions
+    let (rc, out) := Model.run input now regions
     stdout.putStr (toString rc.toNat)
     stdout.putStr " "
     stdout.write (Model.hex out)
