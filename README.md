@@ -164,7 +164,7 @@ These assume:
   source; the tests read every NFT back from Core's account and compare its name and URI.
 - That lean-svm's model of the runtime is the validator's: what a called program may write, and what the
   System program's transfer does. The theorems about a claim's calls are about that model.
-- The compilation to sBPF. lean-svm validates its own translation.
+- The compilation to sBPF. lean-svm validates its own translation, and `make diff` (below) tests it.
 
 ## Tests
 
@@ -215,15 +215,16 @@ tried.
 
 ```sh
 make            # build/lean_drop.so, after checking every proof
-make fixtures   # Metaplex Core from mainnet, for the tests (Solana CLI)
+make fixtures   # Metaplex Core from mainnet, for the tests
 make test       # the LiteSVM checks (Rust)
 make proofs     # what each theorem rests on
 make diff       # the compiled program beside the Lean definition, on 3,000 random instructions
 make onchain PROGRAM=<address>   # is that program this commit's build?
 ```
 
-Needs Lean 4.36 through [elan](https://github.com/leanprover/elan) (lean-svm is fetched by Lake), Rust,
-and the Solana CLI for `make fixtures`. Deploying needs the Solana CLI 4.x, the first to know sBPF v3.
+Needs Lean 4.36 through [elan](https://github.com/leanprover/elan) (lean-svm is fetched by Lake), and for
+the tests Rust and Python 3 (`make fixtures` downloads Metaplex Core from a mainnet RPC node). Deploying,
+and `make onchain`, need the Solana CLI 4.x, the first to know sBPF v3.
 
 ## Is a deployed program this source?
 
@@ -240,7 +241,8 @@ on the second.
 
 That only means something if a commit gives the same bytes on every machine. CI
 ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) builds on Linux and on macOS on every push and
-fails unless the two builds are identical. It also runs every proof and refuses a `sorry`.
+fails unless the two builds are identical. It also runs every proof, refuses a `sorry`, and on Linux runs
+`make test` and `make diff`.
 
 What this does not show is that the bytes do what the source says: that is the compiler's part, which is
 listed above as not proven and which `make diff` tests.
