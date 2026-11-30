@@ -1,6 +1,7 @@
 import LeanDrop.Math
 import LeanDrop.Verify
 import LeanDrop.VerifyChecks
+import LeanDrop.Bytes
 import LeanDrop.VerifyWrites
 import LeanDrop.VerifyCollection
 import LeanDrop.VerifyNames
@@ -108,13 +109,17 @@ import LeanDrop.VerifyText
 #print axioms LeanDrop.VerifyAllowlist.rawStoreU64_ok
 #print axioms LeanDrop.VerifyAllowlist.words_bytes
 #print axioms LeanDrop.VerifyAllowlist.pubkeyCopy_run
--- What the instructions write (LeanDrop.VerifyWrites). The two about a claim's counts also rest on
--- lean-svm's lemmas about reading back an 8-byte write, which lean-svm proved with bv_decide: a SAT
--- solver whose certificates Lean checks by running compiled code (the `_native.bv_decide.ax_*` entries).
+-- Reading back an 8-byte write (LeanDrop.Bytes): lean-svm's two lemmas about it, which lean-svm proved
+-- with bv_decide (a SAT solver whose certificates Lean checks by running compiled code, which shows
+-- here as `_native.bv_decide.ax_*` entries), proven again without it
+#print axioms LeanDrop.Bytes.readU64_writeU64_same
+#print axioms LeanDrop.Bytes.readU64_writeU64_disjoint
+-- What the instructions write (LeanDrop.VerifyWrites). The two about a claim's counts read back what
+-- the claim wrote by those two and not by lean-svm's, so no entry in this file lists a bv_decide axiom
 #print axioms LeanDrop.VerifyWrites.claim_ok
 #print axioms LeanDrop.VerifyWrites.claim_is_the_model's
 -- What an opening does and leaves in the drop's account; what a claim leaves in the buyer's receipt,
--- and that it was made while the drop was open: these use none of those lemmas
+-- and that it was made while the drop was open
 #print axioms LeanDrop.VerifyWrites.openDrop_run
 #print axioms LeanDrop.VerifyWrites.openDrop_ok
 #print axioms LeanDrop.VerifyWrites.openDrop_opens
@@ -185,8 +190,8 @@ import LeanDrop.VerifyText
 #print axioms LeanDrop.VerifyPayment.systemTransfer_moves
 #print axioms LeanDrop.VerifyPayment.payAndMint_moves
 #print axioms LeanDrop.VerifyPayment.claim_moves_the_lamports
--- that what a claim adds to the drop's `collected` is what it adds to the treasury's lamports: this one
--- uses `claim_is_the_model's` above, and so rests on lean-svm's bv_decide lemmas as that does
+-- that what a claim adds to the drop's `collected` is what it adds to the treasury's lamports, which
+-- uses `claim_is_the_model's` above
 #print axioms LeanDrop.VerifyPayment.claimChecked_unique
 #print axioms LeanDrop.VerifyPayment.claim_collects_what_the_treasury_got
 -- and an opening's sweep of its collection's address, which the program signs for
@@ -214,13 +219,13 @@ import LeanDrop.VerifyText
 #print axioms LeanDrop.VerifyHistory.fits_readBytes
 #print axioms LeanDrop.VerifyHistory.claims_setting_can_hold
 #print axioms LeanDrop.VerifyHistory.handsBack_setting_can_hold
--- what one step does: these three use none of lean-svm's bv_decide lemmas
+-- what one step does
 #print axioms LeanDrop.VerifyHistory.handBackChecked_unique
 #print axioms LeanDrop.VerifyHistory.Claims.terms
 #print axioms LeanDrop.VerifyHistory.HandsBack.same
 -- over any history: the terms never change, the lengths of the prefixes always fit, and a drop that is
 -- open cannot be opened again. `opened_once` uses what an opening leaves, and so
--- `LeanDrop.VerifyWrites.openDrop_ok`; none of these uses those lemmas either
+-- `LeanDrop.VerifyWrites.openDrop_ok`
 #print axioms LeanDrop.VerifyHistory.History.opening
 #print axioms LeanDrop.VerifyHistory.History.terms_and_fits
 #print axioms LeanDrop.VerifyHistory.History.terms
@@ -232,8 +237,7 @@ import LeanDrop.VerifyText
 #print axioms LeanDrop.VerifyHistory.History.opened_once
 #print axioms LeanDrop.VerifyHistory.History.steps
 #print axioms LeanDrop.VerifyHistory.History.and_then
--- the counts, over any history: these go through `claim_is_the_model's`, and so rest on lean-svm's
--- bv_decide lemmas as that does (the `_native.bv_decide.ax_*` entries)
+-- the counts, over any history: these go through `claim_is_the_model's`
 #print axioms LeanDrop.VerifyHistory.Claims.counts
 #print axioms LeanDrop.VerifyHistory.Claims.not_sold_out
 #print axioms LeanDrop.VerifyHistory.History.counts
@@ -244,7 +248,7 @@ import LeanDrop.VerifyText
 #print axioms LeanDrop.VerifyHistory.History.numbered
 #print axioms LeanDrop.VerifyHistory.Steps.sold_out
 -- The entry point: a run of it that goes through is one of the three instructions, and so one of the
--- three steps. These use none of those lemmas
+-- three steps
 #print axioms LeanDrop.VerifyHistory.parseIxOnly_ok
 #print axioms LeanDrop.VerifyHistory.entrypoint_ok
 #print axioms LeanDrop.VerifyHistory.entrypoint_step
@@ -274,8 +278,7 @@ import LeanDrop.VerifyText
 #print axioms LeanDrop.VerifyCore.asset_commit
 #print axioms LeanDrop.VerifyCore.coreCreateSigned_made
 #print axioms LeanDrop.VerifyCore.claim_makes_the_nft
--- that the drop's count and the collection's go up together: this one uses `claim_is_the_model's`
--- above, and so rests on lean-svm's bv_decide lemmas as that does
+-- that the drop's count and the collection's go up together, which uses `claim_is_the_model's` above
 #print axioms LeanDrop.VerifyCore.claim_counts_with_the_collection
 -- a handing back: the call it makes to Core, the model's `updateCollection` when it goes through, and
 -- that it changes nothing but the collection's update authority

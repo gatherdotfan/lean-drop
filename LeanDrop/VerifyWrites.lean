@@ -1,6 +1,7 @@
 import LeanDrop.VerifyReceipts
 import LeanDrop.VerifyWindow
 import LeanDrop.VerifyAllowlist
+import LeanDrop.Bytes
 
 /-!
 # What the instructions write, verified
@@ -102,7 +103,7 @@ theorem read_other_field (s : SvmState) (d i j v : UInt64)
     rw [UInt64.toNat_add]; exact Nat.mod_eq_of_lt (by omega)
   have hdj : (d + j).toNat = d.toNat + j.toNat := by
     rw [UInt64.toNat_add]; exact Nat.mod_eq_of_lt (by omega)
-  apply SvmState.readU64_writeU64_disjoint
+  apply Bytes.readU64_writeU64_disjoint
   · rcases hij with h | h
     · left
       apply UInt64.le_iff_toNat_le.mpr
@@ -167,8 +168,8 @@ theorem claim_ok (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : U
   subst e6; subst e7
   refine ⟨c, number, newCollected, hc, h1, fun hd => ⟨?_, ?_⟩⟩
   · rw [read_other_field _ _ _ _ _ hd (by decide) (by decide) (by decide)]
-    exact SvmState.readU64_writeU64_same _ _ _
-  · exact SvmState.readU64_writeU64_same _ _ _
+    exact Bytes.readU64_writeU64_same _ _ _
+  · exact Bytes.readU64_writeU64_same _ _ _
 
 /-- So a claim that goes through is one step of the model: the counts in the drop's account before and
 after it are `LeanDrop.Math.claim`'s. The NFT it mints is number `minted + 1`, at most the cap, and

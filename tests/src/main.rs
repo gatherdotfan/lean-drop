@@ -1546,6 +1546,74 @@ fn allowlist(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
     ix.data = claim_data(3, &proof);
     let res = c.send(&[ix], &[&stranger, &asset]);
     r.check("a drop with no list: anyone claims, a proof or none", res.is_ok(), res.err().unwrap_or_default());
+
+    // scripts/allowlist.py, which is what someone running a drop would use: the same root and the
+    // same claims as the tree made here, and the program takes them
+    let list: Vec<Address> = (0..7).map(|i| if i == 5 { wallets[4].pubkey() } else { Keypair::new().pubkey() }).collect();
+    let file = std::env::temp_dir().join(format!("lean-drop-allowlist-{}.txt", std::process::id()));
+    let lines: Vec<String> = list.iter().map(|a| a.to_string()).collect();
+    std::fs::write(&file, format!("# seven wallets\n{}\n", lines.join("\n\n"))).unwrap();
+    let script = |args: &[&str]| -> Result<std::collections::HashMap<String, Vec<String>>, String> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/allowlist.py");
+        let out = std::process::Command::new("python3").arg(path).arg(&file).args(args).output().map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        }
+        let mut said = std::collections::HashMap::<String, Vec<String>>::new();
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            if let Some((k, v)) = line.split_once(' ') {
+                said.entry(k.to_string()).or_default().push(v.to_string());
+            }
+        }
+        Ok(said)
+    };
+    let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+    let unhex = |s: &str| (0..s.len() / 2).map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap()).collect::<Vec<u8>>();
+    let said = script(&[]);
+    r.check(
+        "scripts/allowlist.py on a list of seven: the root is the one of the tree made here",
+        said.as_ref().map(|s| s.get("root").map(|v| v[0].as_str()) == Some(hex(&allow_root(&list)).as_str())) == Ok(true),
+        said.err().unwrap_or_default(),
+    );
+    let mut same = true;
+    let mut detail = String::new();
+    for (at, w) in list.iter().enumerate() {
+        match script(&["--wallet", &w.to_string()]) {
+            Ok(s) => same &= s.get("claim_data").map(|v| v[0].as_str()) == Some(hex(&claim_data(at as u32, &allow_proof(&list, at))).as_str()),
+            Err(e) => {
+                same = false;
+                detail = e;
+            }
+        }
+    }
+    r.check("and each wallet's claim data is the same", same, detail);
+    let (mut d, key) = prepare(&mut c, 5, 0, "Scripted #", "u/");
+    d.list = list.clone();
+    open(&mut c, &d, &key).expect("the drop does not open");
+    let mine = script(&["--wallet", &wallets[4].pubkey().to_string()]).map(|s| unhex(&s["claim_data"][0]));
+    let res = mine.clone().and_then(|data| {
+        let asset = Keypair::new();
+        let mut ix = claim_ix(&c, &d, &wallets[4].pubkey(), &asset.pubkey());
+        ix.data = data;
+        c.send(&[ix], &[&wallets[4], &asset])
+    });
+    r.check("a drop opened with that root: the sixth wallet claims with the script's data", res.is_ok(), res.map(|cu| format!("{cu} CU")).unwrap_or_else(|e| e));
+    let res = mine.and_then(|data| {
+        let asset = Keypair::new();
+        let mut ix = claim_ix(&c, &d, &stranger.pubkey(), &asset.pubkey());
+        ix.data = data;
+        c.send(&[ix], &[&stranger, &asset])
+    });
+    r.refused_with("and nobody else does with it", res, "Custom(6006)");
+    let res = script(&["--wallet", &stranger.pubkey().to_string()]);
+    r.check("the script gives no proof to a wallet that is not on the list", res.is_err(), res.err().unwrap_or_default());
+    std::fs::write(&file, format!("{}\n{}\n", lines[0], lines[0])).unwrap();
+    let res = script(&[]);
+    r.check("and refuses a list that names a wallet twice", res.is_err(), res.err().unwrap_or_default());
+    std::fs::write(&file, "# nobody\n").unwrap();
+    let res = script(&[]);
+    r.check("or nobody", res.is_err(), res.err().unwrap_or_default());
+    let _ = std::fs::remove_file(&file);
 }
 
 /// A limit per wallet.

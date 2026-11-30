@@ -43,6 +43,7 @@ jobs:
           h=$(shasum -a 256 build/lean_drop.so | cut -c1-64)
           echo "${{ matrix.name }}=$h" >> "$GITHUB_OUTPUT"
           echo "\`build/lean_drop.so\` on ${{ matrix.name }}: \`$h\` ($(wc -c < build/lean_drop.so | tr -d ' ') bytes)" >> "$GITHUB_STEP_SUMMARY"
+          echo "as \`solana-verify get-program-hash\` gives it for a deployed copy: \`$(python3 scripts/program-hash.py build/lean_drop.so)\`" >> "$GITHUB_STEP_SUMMARY"
       - name: Metaplex Core, as on mainnet
         if: matrix.name == 'linux'
         uses: actions/cache@v4
