@@ -9,3 +9,8 @@ rev = "0b534f9df7dbb53c39579a1c89f827b26ae20e42"
 
 [[lean_lib]]
 name = "LeanDrop"
+
+# The program run as Lean, for `make diff` (see Model.lean)
+[[lean_exe]]
+name = "drop-model"
+root = "Model"

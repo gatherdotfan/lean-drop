@@ -1,0 +1,545 @@
+//! The program as Lean beside the program as compiled.
+//!
+//! Every theorem of this repository is about `LeanDrop.Program` as a Lean definition. What runs on
+//! chain is the sBPF that lean-svm compiled it to, and no theorem here says the two agree. This is a
+//! test of exactly that: random instructions, valid and mangled, are given both to
+//! `build/lean_drop.so` in LiteSVM and to the Lean definition itself (`Model.lean`, built as
+//! `drop-model`), and what each returns and leaves behind is compared.
+//!
+//! The Lean side is handed the input a validator would hand the program, serialized here as Agave
+//! does it. It has lean-svm's model of the system program, and no model of Metaplex Core: a call to
+//! Core is answered with success and the bytes it was sent are kept, to be compared with the NFT the
+//! real Core made of them. So the two sides are compared
+//!
+//! * exactly, on every instruction the program itself accepts or refuses: the same return code, and
+//!   after one that goes through the same bytes in the drop's account and the same lamports;
+//! * up to the call, where the real instruction fails inside the system program or Core or at the
+//!   runtime's own checks on a call, which the Lean side does not have: there the Lean side must have
+//!   got as far as the call.
+
+use {
+    super::*,
+    std::{
+        collections::HashMap,
+        io::{BufRead, BufReader, Write},
+        path::Path,
+        process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    },
+};
+
+// ---------------------------------------------------------------- the Lean side
+
+struct Model {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        s.push_str(&format!("{b:02x}"));
+    }
+    s
+}
+
+fn unhex(s: &str) -> Vec<u8> {
+    (0..s.len() / 2).map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap()).collect()
+}
+
+impl Model {
+    fn start(path: &Path) -> Model {
+        let mut child = Command::new(path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap_or_else(|e| panic!("{}: {e} (build it first: make diff)", path.display()));
+        let stdin = child.stdin.take().unwrap();
+        let stdout = BufReader::new(child.stdout.take().unwrap());
+        Model { child, stdin, stdout }
+    }
+
+    /// Runs the program as Lean on `input`: its return code, and the bytes at each (offset, length).
+    fn run(&mut self, input: &[u8], regions: &[(usize, usize)]) -> (u64, Vec<Vec<u8>>) {
+        let mut line = hex(input);
+        for (o, l) in regions {
+            line.push_str(&format!(" {o} {l}"));
+        }
+        line.push('\n');
+        self.stdin.write_all(line.as_bytes()).unwrap();
+        self.stdin.flush().unwrap();
+        let mut out = String::new();
+        self.stdout.read_line(&mut out).unwrap();
+        let mut it = out.split_whitespace();
+        let rc: u64 = it.next().expect("the Lean side answered nothing").parse().unwrap();
+        let all = unhex(it.next().unwrap_or(""));
+        let mut parts = vec![];
+        let mut at = 0;
+        for (_, l) in regions {
+            parts.push(all[at..at + l].to_vec());
+            at += l;
+        }
+        (rc, parts)
+    }
+}
+
+impl std::ops::Drop for Model {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+    }
+}
+
+// ---------------------------------------------------------------- the input, as a validator writes it
+
+/// Where one of an instruction's accounts is in the input: `None` if it was named before.
+struct Entry {
+    key: Address,
+    at: Option<usize>,
+}
+
+/// How much of each account's data is compared. A drop is 272 bytes; what is sent to Core at most 216.
+const DATA: usize = 280;
+
+/// Keys a transaction cannot have writable, whatever an instruction asks.
+fn demoted(c: &Chain, key: &Address) -> bool {
+    *key == SYSTEM || *key == TOKEN || *key == c.program
+}
+
+/// The input Agave hands a program for `ix` (`serialize_parameters_aligned`), from the accounts as
+/// they are now: the count; each account in the instruction's order, as a full entry the first time
+/// it is named (marker 0xFF, signer, writable, executable, four bytes of padding, key, owner,
+/// lamports, data length, data, 10,240 spare bytes, padding to a multiple of 8, rent epoch) and as the
+/// index of that entry after; then the instruction's data and the program's address. An account's
+/// privileges are the transaction's, so the union of what the instruction's mentions of it ask for.
+fn serialize(c: &Chain, ix: &Instruction) -> (Vec<u8>, Vec<Entry>) {
+    let mut b: Vec<u8> = vec![];
+    let mut entries = vec![];
+    b.extend((ix.accounts.len() as u64).to_le_bytes());
+    for (i, m) in ix.accounts.iter().enumerate() {
+        if let Some(j) = ix.accounts[..i].iter().position(|p| p.pubkey == m.pubkey) {
+            b.push(j as u8);
+            b.extend([0u8; 7]);
+            entries.push(Entry { key: m.pubkey, at: None });
+            continue;
+        }
+        let a = c.svm.get_account(&m.pubkey).unwrap_or_default();
+        let signer = ix.accounts.iter().any(|p| p.pubkey == m.pubkey && p.is_signer);
+        let writable = ix.accounts.iter().any(|p| p.pubkey == m.pubkey && p.is_writable) && !demoted(c, &m.pubkey);
+        entries.push(Entry { key: m.pubkey, at: Some(b.len()) });
+        b.extend([0xFF, signer as u8, writable as u8, a.executable as u8, 0, 0, 0, 0]);
+        b.extend(m.pubkey.as_ref());
+        b.extend(a.owner.as_ref());
+        b.extend(a.lamports.to_le_bytes());
+        b.extend((a.data.len() as u64).to_le_bytes());
+        b.extend(&a.data);
+        b.extend(vec![0u8; 10240]);
+        while b.len() % 8 != 0 {
+            b.push(0);
+        }
+        b.extend(u64::MAX.to_le_bytes());
+    }
+    b.extend((ix.data.len() as u64).to_le_bytes());
+    b.extend(&ix.data);
+    b.extend(ix.program_id.as_ref());
+    (b, entries)
+}
+
+// ---------------------------------------------------------------- what the real side answered
+
+/// A program's return code for an error, as Solana encodes it: a custom code as itself, a built-in
+/// error as its number shifted left by 32.
+fn code(err: &str) -> Option<u64> {
+    let inner = err.strip_prefix("InstructionError(0, ")?.strip_suffix(')')?;
+    if let Some(n) = inner.strip_prefix("Custom(").and_then(|s| s.strip_suffix(')')) {
+        return n.parse().ok();
+    }
+    let n: u64 = match inner {
+        "InvalidArgument" => 2,
+        "InvalidInstructionData" => 3,
+        "InvalidAccountData" => 4,
+        "AccountDataTooSmall" => 5,
+        "InsufficientFunds" => 6,
+        "IncorrectProgramId" => 7,
+        "MissingRequiredSignature" => 8,
+        "AccountAlreadyInitialized" => 9,
+        "UninitializedAccount" => 10,
+        "NotEnoughAccountKeys" => 11,
+        "IllegalOwner" => 18,
+        "ArithmeticOverflow" => 24,
+        _ => return None,
+    };
+    Some(n << 32)
+}
+
+/// Errors that are the runtime's own, raised when a program calls another or when it returns, and so
+/// not something the Lean side has.
+fn at_a_call(err: &str) -> bool {
+    [
+        "PrivilegeEscalation",
+        "ReadonlyLamportChange",
+        "ReadonlyDataModified",
+        "ExternalAccountLamportSpend",
+        "ExternalAccountDataModified",
+        "ExecutableLamportChange",
+        "ExecutableDataModified",
+        "ExecutableModified",
+        "UnbalancedInstruction",
+        "MissingAccount",
+        "AccountNotExecutable",
+        "UnsupportedProgramId",
+        "InsufficientFundsForRent",
+    ]
+    .iter()
+    .any(|e| err.contains(e))
+}
+
+// ---------------------------------------------------------------- the world the instructions are tried in
+
+struct World {
+    c: Chain,
+    /// every key there is a keypair for here, and so can sign
+    keys: HashMap<Address, Keypair>,
+    drops: Vec<super::Drop>,
+    wallets: Vec<Address>,
+    collections: Vec<Address>,
+    /// accounts to put where they do not belong
+    pool: Vec<Address>,
+}
+
+impl World {
+    fn new(drop_so: &[u8], core_so: &[u8]) -> World {
+        let mut c = Chain::new(drop_so, core_so);
+        let mut keys = HashMap::new();
+        let mut drops = vec![];
+        let long_name = "N".repeat(32);
+        let long_uri = "u".repeat(128);
+        let shapes: [(u64, u64, &str, &str); 7] = [
+            (3, SOL / 100, "A #", "https://a.example/"),
+            (1, 0, "", ""),
+            (40, 1_000_000, &long_name, &long_uri),
+            (1000, 5, "B", "b"),
+            (2, 3 * SOL, "Dear #", "ar://dear/"),
+            (25, 0, "Free #", "ipfs://free/"),
+            (u64::MAX, 1, "Max #", "m/"),
+        ];
+        for (cap, price, name, uri) in shapes {
+            let (d, key) = prepare(&mut c, cap, price, name, uri);
+            open(&mut c, &d, &key).expect("a drop does not open");
+            keys.insert(d.key, key);
+            drops.push(d);
+        }
+        let mut wallets = vec![];
+        for lamports in [1000 * SOL, 1000 * SOL, 1000 * SOL, 500 * SOL, SOL / 1000, 0] {
+            let k = Keypair::new();
+            if lamports > 0 {
+                c.svm.set_account(k.pubkey(), Account { lamports, ..Default::default() }).unwrap();
+            }
+            wallets.push(k.pubkey());
+            keys.insert(k.pubkey(), k);
+        }
+        // accounts of the program that are not drops, and one of another program
+        let rent = c.svm.minimum_balance_for_rent_exemption(DROP_SIZE);
+        let mut odd = vec![];
+        for (size, owner) in [(DROP_SIZE, c.program), (DROP_SIZE + 8, c.program), (DROP_SIZE - 8, c.program), (DROP_SIZE, TOKEN)] {
+            let k = Keypair::new();
+            c.svm.set_account(k.pubkey(), Account { lamports: rent, data: vec![0; size], owner, ..Default::default() }).unwrap();
+            odd.push(k.pubkey());
+            keys.insert(k.pubkey(), k);
+        }
+        let collections: Vec<Address> = drops.iter().map(|d| d.collection).collect();
+        let mut pool = vec![SYSTEM, CORE, TOKEN, c.program];
+        pool.extend(&wallets);
+        pool.extend(&odd);
+        pool.extend(&collections);
+        pool.extend(drops.iter().map(|d| d.key));
+        pool.extend(drops.iter().map(|d| d.auth));
+        pool.extend(drops.iter().map(|d| d.treasury));
+        World { c, keys, drops, wallets, collections, pool }
+    }
+
+    fn pick(&self, rng: &mut Rng) -> Address {
+        self.pool[rng.below(self.pool.len() as u64) as usize]
+    }
+
+    /// A claim that would go through if nothing else is done to it (and the drop is not sold out, and
+    /// the buyer can pay).
+    fn claim(&mut self, rng: &mut Rng) -> Instruction {
+        let d = self.drops[rng.below(self.drops.len() as u64) as usize].clone();
+        let buyer = self.wallets[rng.below(self.wallets.len() as u64) as usize];
+        let asset = Keypair::new();
+        let ix = claim_ix(&self.c, &d, &buyer, &asset.pubkey());
+        self.pool.push(asset.pubkey());
+        self.keys.insert(asset.pubkey(), asset);
+        ix
+    }
+
+    /// An opening, of a new account of the program's, with what is asked for chosen among the valid
+    /// and the invalid.
+    fn open(&mut self, rng: &mut Rng) -> Instruction {
+        let key = Keypair::new();
+        let (size, owner) = match rng.below(12) {
+            0 => (DROP_SIZE + 8, self.c.program),
+            1 => (DROP_SIZE, TOKEN),
+            _ => (DROP_SIZE, self.c.program),
+        };
+        let rent = self.c.svm.minimum_balance_for_rent_exemption(size);
+        self.c.svm.set_account(key.pubkey(), Account { lamports: rent, data: vec![0; size], owner, ..Default::default() }).unwrap();
+        let caps = [0, 1, 2, 1000, 1 << 32, 1 << 33, (1 << 33) - 1, u64::MAX];
+        let prices = [0, 1, 5, 1_000_000, 1 << 31, 1 << 32, u64::MAX];
+        let name_len = [0, 1, 7, 31, 32, 33, 40][rng.below(7) as usize];
+        let uri_len = [0, 1, 20, 127, 128, 129, 200][rng.below(7) as usize];
+        let text = |rng: &mut Rng, n: usize| (0..n).map(|_| (b'a' + rng.below(26) as u8) as char).collect::<String>();
+        let (auth, bump) = Address::find_program_address(&[b"auth", key.pubkey().as_ref()], &self.c.program);
+        let d = super::Drop {
+            key: key.pubkey(),
+            auth,
+            bump: if rng.below(10) == 0 { rng.below(256) as u8 } else { bump },
+            treasury: self.wallets[rng.below(self.wallets.len() as u64) as usize],
+            collection: if rng.below(6) == 0 { self.pick(rng) } else { self.collections[rng.below(self.collections.len() as u64) as usize] },
+            cap: caps[rng.below(caps.len() as u64) as usize],
+            price: prices[rng.below(prices.len() as u64) as usize],
+            name: text(rng, name_len),
+            uri: text(rng, uri_len),
+        };
+        // sometimes an account that is a drop already
+        let d = if rng.below(15) == 0 { super::Drop { key: self.drops[0].key, ..d } } else { d };
+        self.keys.insert(key.pubkey(), key);
+        open_ix(&self.c, &d)
+    }
+
+    /// One thing done to an instruction that it was not written with. Returns what, for the report.
+    fn mangle(&self, ix: &mut Instruction, rng: &mut Rng) -> String {
+        let n = ix.accounts.len() as u64;
+        match rng.below(9) {
+            0 | 1 if n > 0 => {
+                let k = rng.below(n) as usize;
+                ix.accounts[k].pubkey = self.pick(rng);
+                format!("account {k} replaced")
+            }
+            2 if n > 0 => {
+                let k = rng.below(n) as usize;
+                ix.accounts[k].is_writable ^= true;
+                format!("account {k} writable flipped")
+            }
+            3 if n > 0 => {
+                let k = rng.below(n) as usize;
+                ix.accounts[k].is_signer ^= true;
+                format!("account {k} signer flipped")
+            }
+            4 if n > 1 => {
+                let (j, k) = (rng.below(n) as usize, rng.below(n) as usize);
+                ix.accounts[k].pubkey = ix.accounts[j].pubkey;
+                format!("account {k} named as account {j}")
+            }
+            5 if n > 0 => {
+                ix.accounts.pop();
+                "the last account left out".into()
+            }
+            6 => {
+                ix.accounts.push(AccountMeta::new_readonly(self.pick(rng), false));
+                "an account added".into()
+            }
+            7 => {
+                let variants: [Vec<u8>; 6] = [vec![], vec![0], vec![1], vec![2], vec![255], vec![1, 0]];
+                ix.data = variants[rng.below(6) as usize].clone();
+                "the data replaced".into()
+            }
+            _ => {
+                if rng.below(2) == 0 && !ix.data.is_empty() {
+                    let k = rng.below(ix.data.len() as u64) as usize;
+                    ix.data[k] ^= 1 << rng.below(8);
+                    format!("a bit of data byte {k} flipped")
+                } else {
+                    ix.data.push(rng.below(256) as u8);
+                    "a byte of data added".into()
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- the comparison
+
+#[derive(Default)]
+struct Tally {
+    went: u32,
+    refused: u32,
+    at_call: u32,
+    skipped: u32,
+    differ: u32,
+    first: String,
+    codes: std::collections::BTreeMap<String, u32>,
+}
+
+fn le32(n: usize) -> [u8; 4] {
+    (n as u32).to_le_bytes()
+}
+
+/// Tries `ix` on both sides and compares them.
+fn compare(w: &mut World, model: &mut Model, ix: Instruction, what: &str, t: &mut Tally) {
+    let mut ix = ix;
+    // only keys there is a keypair for can sign, and the chain's payer is no instruction's account
+    let payer = w.c.payer.pubkey();
+    for m in ix.accounts.iter_mut() {
+        if m.pubkey == payer {
+            m.pubkey = w.wallets[0];
+        }
+        if m.is_signer && !w.keys.contains_key(&m.pubkey) {
+            m.is_signer = false;
+        }
+    }
+    let (input, entries) = serialize(&w.c, &ix);
+    let mut regions = vec![];
+    for e in &entries {
+        if let Some(at) = e.at {
+            // an account with nothing in it may be the new asset, which is sent up to 216 bytes
+            let len = w.c.svm.get_account(&e.key).map(|a| a.data.len()).unwrap_or(0);
+            regions.push((at + 72, 8)); // lamports
+            regions.push((at + 80, 8)); // data length
+            regions.push((at + 88, if len == 0 { 224 } else { len.min(DATA) })); // data
+        }
+    }
+    let (rc, parts) = model.run(&input, &regions);
+
+    // the real side
+    let mut signer_keys: Vec<Address> = vec![];
+    for m in &ix.accounts {
+        if m.is_signer && !signer_keys.contains(&m.pubkey) {
+            signer_keys.push(m.pubkey);
+        }
+    }
+    let signers: Vec<&Keypair> = signer_keys.iter().map(|k| &w.keys[k]).collect();
+    w.c.svm.expire_blockhash();
+    let msg = Message::new(&[ix.clone()], Some(&payer));
+    let mut all: Vec<&Keypair> = vec![&w.c.payer];
+    all.extend(signers);
+    let tx = Transaction::new(&all, msg, w.c.svm.latest_blockhash());
+    let real = match w.c.svm.send_transaction(tx) {
+        Ok(m) => Ok(m.logs),
+        Err(e) => Err((format!("{:?}", e.err), e.meta.logs)),
+    };
+
+    let differ = |t: &mut Tally, why: String| {
+        t.differ += 1;
+        if t.first.is_empty() {
+            t.first = format!("{what}: {why}");
+        }
+    };
+    match real {
+        Err((err, logs)) => {
+            let called = logs.iter().any(|l| l.contains("invoke [2]"));
+            if !err.starts_with("InstructionError(0, ") && !at_a_call(&err) {
+                // the transaction itself was not accepted: nothing ran
+                t.skipped += 1;
+            } else if called || at_a_call(&err) {
+                // it failed inside or at a call: the Lean side must have reached the call, where it
+                // either went on, or its model of the system program refused too (which it does with
+                // 1, the system program's own code for a transfer that cannot be paid, and its only
+                // way to say that an account it must write to is not writable)
+                if rc == 0 || rc == 1 || Some(rc) == code(&err) {
+                    t.at_call += 1;
+                } else {
+                    differ(t, format!("failed at a call with {err}, but as Lean returned {rc}"));
+                }
+            } else {
+                match code(&err) {
+                    Some(c) if c == rc => {
+                        t.refused += 1;
+                        let name = err.strip_prefix("InstructionError(0, ").and_then(|e| e.strip_suffix(')')).unwrap_or(&err);
+                        *t.codes.entry(name.to_string()).or_default() += 1;
+                    }
+                    Some(_) => differ(t, format!("refused with {err}, but as Lean returned {rc}")),
+                    None => differ(t, format!("failed with {err}, which the program has no way to return (as Lean: {rc})")),
+                }
+            }
+        }
+        Ok(logs) => {
+            if rc != 0 {
+                differ(t, format!("went through, but as Lean returned {rc}"));
+                return;
+            }
+            let core_called = logs.iter().any(|l| l.contains(&format!("Program {CORE} invoke [2]")));
+            let buyer = ix.accounts.first().map(|m| m.pubkey);
+            let mut part = 0;
+            for e in &entries {
+                if e.at.is_none() {
+                    continue;
+                }
+                let lamports = u64::from_le_bytes(parts[part][..].try_into().unwrap());
+                let len = u64::from_le_bytes(parts[part + 1][..].try_into().unwrap()) as usize;
+                let data = &parts[part + 2];
+                part += 3;
+                let a = w.c.svm.get_account(&e.key).unwrap_or_default();
+                if a.owner == CORE && core_called {
+                    // the new asset: what the program sent Core is the NFT Core made
+                    if let Some(asset) = read_asset(&w.c, &e.key) {
+                        if asset.name.is_empty() && asset.uri.is_empty() && len == 0 {
+                            continue;
+                        }
+                        let mut want = vec![0u8, 0];
+                        want.extend(le32(asset.name.len()));
+                        want.extend(asset.name.as_bytes());
+                        want.extend(le32(asset.uri.len()));
+                        want.extend(asset.uri.as_bytes());
+                        want.push(0);
+                        // the collection is Core's too, and was sent nothing
+                        if len != want.len() || data[..len.min(data.len())] != want[..] {
+                            if len != 0 {
+                                differ(t, format!("Core made \"{}\" at \"{}\", but as Lean the program sent it {:?}", asset.name, asset.uri, &data[..len.min(data.len())]));
+                                return;
+                            }
+                        }
+                    }
+                    continue;
+                }
+                if core_called && Some(e.key) == buyer {
+                    // the buyer also paid Core's rent and fee, which the Lean side has not
+                    continue;
+                }
+                if a.lamports != lamports {
+                    differ(t, format!("{} has {} lamports, but as Lean {}", e.key, a.lamports, lamports));
+                    return;
+                }
+                if a.data.len() != len || a.data[..len.min(data.len())] != data[..len.min(data.len())] {
+                    differ(t, format!("{} has other data than as Lean", e.key));
+                    return;
+                }
+            }
+            t.went += 1;
+        }
+    }
+}
+
+pub fn run(r: &mut Report, drop_so: &[u8], core_so: &[u8], model_path: &Path, cases: u32) {
+    println!("--- the program as Lean beside the program as compiled: {cases} instructions");
+    let mut w = World::new(drop_so, core_so);
+    let mut model = Model::start(model_path);
+    let mut rng = Rng(0xD1F7_5EED_0BAD_C0DE);
+    let mut claims = Tally::default();
+    let mut opens = Tally::default();
+    for _ in 0..cases {
+        let opening = rng.below(3) == 0;
+        let mut ix = if opening { w.open(&mut rng) } else { w.claim(&mut rng) };
+        let mut what = String::from(if opening { "an opening" } else { "a claim" });
+        // a third as written, a third with one thing done to them, a third with two
+        for _ in 0..rng.below(3) {
+            what.push_str(", ");
+            what.push_str(&w.mangle(&mut ix, &mut rng));
+        }
+        compare(&mut w, &mut model, ix, &what, if opening { &mut opens } else { &mut claims });
+    }
+    for (name, t) in [("openings", &opens), ("claims", &claims)] {
+        r.check(
+            &format!("{name}: the compiled program and the Lean definition agree on every one"),
+            t.differ == 0,
+            if t.differ == 0 {
+                format!("{} went through with the same result, {} refused with the same error, {} failed at a call the Lean side has no model of, {} not accepted as transactions", t.went, t.refused, t.at_call, t.skipped)
+            } else {
+                format!("{} differ; the first: {}", t.differ, t.first)
+            },
+        );
+        let codes: Vec<String> = t.codes.iter().map(|(k, v)| format!("{k} × {v}")).collect();
+        println!("      the errors both sides gave: {}", codes.join(", "));
+        r.check(&format!("{name}: enough of each kind were tried to mean something"), t.went >= 20 && t.refused >= 50, String::new());
+    }
+}

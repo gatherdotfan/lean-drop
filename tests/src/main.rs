@@ -5,6 +5,8 @@
 //!
 //!     cargo run --release --manifest-path tests/Cargo.toml
 
+mod diff;
+
 use {
     litesvm::LiteSVM,
     solana_account::Account,
@@ -694,6 +696,14 @@ fn main() {
     assert_eq!(u32::from_le_bytes(drop_so[48..52].try_into().unwrap()), 3, "not sBPF v3");
     println!("lean_drop.so: {} bytes, sBPF v3; Metaplex Core: {} bytes, as on mainnet\n", drop_so.len(), core_so.len());
     let mut r = Report { passed: 0, failed: 0 };
+    // `-- diff [n]`: the program as Lean beside the program as compiled, on n random instructions
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("diff") {
+        let n = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(3000);
+        diff::run(&mut r, &drop_so, &core_so, &dir.join("../.lake/build/bin/drop-model"), n);
+        println!("\n{} passed, {} failed", r.passed, r.failed);
+        std::process::exit(if r.failed == 0 { 0 } else { 1 });
+    }
     simple_drop(&mut r, &drop_so, &core_so);
     names(&mut r, &drop_so, &core_so);
     refusals(&mut r, &drop_so, &core_so);
