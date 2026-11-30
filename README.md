@@ -217,15 +217,15 @@ wrapper) are passed as Core's own address, which is how Core reads an absent acc
 
 ## What is proven
 
-Fourteen layers, all checked by Lean, with no `sorry` and no axiom of our own. `make proofs` prints what each
-theorem rests on: Lean's `propext`, `Quot.sound` and `Classical.choice` at most, except for the two theorems
-about what a claim writes, `claim_ok` and `claim_is_the_model's`, and the ten that use them: what the
-treasury got (`claim_collects_what_the_treasury_got`), the counts and numbers of a drop's whole life, and
-that the drop's count and the collection's go up together (`claim_counts_with_the_collection`).
-Those also rest on lean-svm's lemmas for
-reading back an 8-byte write, which lean-svm proved with `bv_decide`: a SAT solver whose certificates Lean
-checks by running compiled code rather than in the kernel alone (17 bit-level facts, listed as
-`_native.bv_decide.ax_*`).
+Fourteen layers, all checked by Lean, with no `sorry` and no axiom of our own. Every theorem rests on
+Lean's `propext`, `Quot.sound` and `Classical.choice` at most: `make proofs` prints what each rests on
+and fails if any names another axiom ([`scripts/axioms.py`](scripts/axioms.py)), and CI runs it.
+
+That includes what a solver would vouch for. lean-svm proves its two lemmas for reading back an 8-byte
+write with `bv_decide`, a SAT solver whose certificates Lean checks by running compiled code and not in
+the kernel alone, which shows up as 17 more axioms under anything that uses them. Twelve theorems here
+did. [`LeanDrop/Bytes.lean`](LeanDrop/Bytes.lean) proves the same two statements again without the
+solver, and nothing here uses lean-svm's.
 
 **The model** ([`LeanDrop/Math.lean`](LeanDrop/Math.lean)): a drop as four numbers and a claim as a step
 from one drop to the next. Of a drop from the moment it opens, through any number of claims, whether they
@@ -766,7 +766,7 @@ make            # build/lean_drop.so, after checking every proof
 make fixtures   # Metaplex Core from mainnet, for the tests
 make features   # do the tests run under the features mainnet has on now?
 make test       # the LiteSVM checks (Rust)
-make proofs     # what each theorem rests on
+make proofs     # what each theorem rests on: Lean's three axioms at most, or it fails
 make audit      # that the program keeps to what lean-svm compiles faithfully
 make diff       # the compiled program beside the Lean definition, on 3,000 random instructions
 make onchain PROGRAM=<address>   # is that program this commit's build, and can it be replaced?
