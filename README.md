@@ -16,7 +16,7 @@ Metaplex Core create the next numbered NFT in the collection, owned by them.
   that it alone can mint into (see [The collection](#the-collection)).
 - **A limit per wallet,** if the drop wants one, counted on chain in an account only this program can
   write to.
-- **Small.** 8 KB of sBPF, no heap allocation. A claim costs about 14,700 compute units, nearly all of it
+- **Small.** 9 KB of sBPF, no heap allocation. A claim costs about 14,700 compute units, nearly all of it
   Metaplex Core's, and about 600 more on a drop with a limit per wallet.
 
 > **Experimental and unaudited.** This is a learning project. lean-svm describes itself as for
@@ -237,7 +237,8 @@ the check uses. They are in the instruction's input, which Solana puts well abov
   source; the tests read every NFT back from Core's account and compare its name and URI.
 - That lean-svm's model of the runtime is the validator's: what a called program may write, and what the
   System program's transfer does. The theorems about a claim's calls are about that model.
-- The compilation to sBPF. lean-svm validates its own translation, and `make diff` (below) tests it.
+- The compilation to sBPF. lean-svm validates its own translation, and `make diff` (below) tests it. See
+  [What the compiler is trusted for](#what-the-compiler-is-trusted-for).
 
 ## Tests
 
@@ -303,6 +304,23 @@ off by one, a letter of the URI) was caught each time. `make diff N=20000` runs 
 This is a test, not a proof: it says the compiled program did what the Lean says on the instructions
 tried.
 
+### What the compiler is trusted for
+
+Every theorem is about the Lean source, and lean-svm turns that source into the program. lean-svm is
+young, and it has compiled two kinds of Lean wrongly without saying so:
+
+- **A value that is one thing or another with something inside it**, such as an `Option`, handed on
+  through a branch. The commit this repository pinned at first kept only which it was and lost what was
+  inside. The commit pinned now refuses to compile it.
+- **Arithmetic on `Nat`.** Lean's `Nat` has no largest number, and lean-svm compiles its addition and
+  multiplication to 64-bit ones that wrap around. It still does.
+
+Both were found by [LEMMA](https://github.com/DosukaSOL/LEMMA), a fork of lean-svm, and pointed out to us
+by a review. The program has never used either: it is written with `UInt64` and its like and with
+`SolanaM` results. `make audit` ([`scripts/audit.py`](scripts/audit.py)) fails if that changes, and CI
+runs it before anything else. `make diff` is what would catch a wrong compilation that nobody knows of
+yet.
+
 ## Build
 
 ```sh
@@ -310,6 +328,7 @@ make            # build/lean_drop.so, after checking every proof
 make fixtures   # Metaplex Core from mainnet, for the tests
 make test       # the LiteSVM checks (Rust)
 make proofs     # what each theorem rests on
+make audit      # that the program keeps to what lean-svm compiles faithfully
 make diff       # the compiled program beside the Lean definition, on 3,000 random instructions
 make onchain PROGRAM=<address>   # is that program this commit's build?
 ```
