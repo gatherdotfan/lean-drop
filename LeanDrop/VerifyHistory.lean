@@ -69,7 +69,10 @@ Of every `History b0 b`:
   is derived here, from the opening on, and assumed of no step.
 * `History.counts`, `History.sound`: it has minted no more than its cap, and counts as collected
   exactly its price times what it has minted, as numbers with no largest one: the model's `Sound`. Its
-  cap is at least 1 and at most 4,294,967,295, and selling all of it fits in 64 bits.
+  cap is at least 1 and at most 4,294,967,295, and selling all of it fits in 64 bits. (`collected` is
+  the drop's count, and a claim by the drop's own treasury is counted in it at the price though it
+  pays no one: `LeanDrop.VerifyOwn.claim_counts_the_price`. So it is the lamports the treasury was
+  sent only if the treasury never claimed.)
 * `History.is_the_model's`: its four counts are those of the model's drop, opened with that cap and
   price, after as many claims as it has minted, and those claims minted the numbers 1, 2, 3, … in
   order. `History.numbered`: and the claims in the history itself minted exactly those numbers, each
@@ -311,7 +314,12 @@ What is assumed of the machine is what the theorems about one claim assume, and 
   Metaplex Core nothing is assumed.
 
 Nothing is assumed of what the drop holds. In particular `LeanDrop.VerifyNames.Lengths`, which those
-theorems take of the state a claim begins in, is not here: `History.fits` derives it. -/
+theorems take of the state a claim begins in, is not here: `History.fits` derives it.
+
+Nor is anything asked of which account the treasury is. `ClaimChecked` is of both kinds of claim, the
+one whose treasury is an account of its own and is paid the price, and the one whose treasury is its
+buyer, who pays no one; so both are steps, and a history is any mix of them
+(`LeanDrop.VerifyOwn.claim_is_a_step`). -/
 def Claims (before after : List UInt8) : Prop :=
   ∃ (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : UInt64) (s s' : SvmState)
     (c : ClaimAccounts),
