@@ -471,13 +471,14 @@ them with room, and the System program's account is the System program's; when t
 the buyer. -/
 theorem payAndMint_moves_of_layout {c : ClaimAccounts} {number price : UInt64}
     {s s' : SvmState} (h : payAndMint c number price s = .ok () s') (L : Layout s c)
-    (hroom : 1272 ≤ s.stackSp.toNat) (hstack : s.stackSp.toNat ≤ c.buyer.toNat)
+    (hroom : 1280 ≤ s.stackSp.toNat) (hstack : s.stackSp.toNat ≤ c.buyer.toNat)
     (hl : Lengths s (AccountView.dataPtr c.drop))
     (hsys : IsSystem s (AccountView.keyPtr c.sysProg)) (hmodel : SystemModelled s)
     (hne : c.treasury ≠ c.buyer) :
-    ∃ (t : SvmState) (accs data dataLen : UInt64),
+    ∃ (t v : SvmState) (accs data dataLen : UInt64),
       coreCreateSigned accs data dataLen (AccountView.keyPtr c.drop)
-        (s.readU8 (AccountView.dataPtr c.drop + offBump)) t = .ok () s' ∧
+        (s.readU8 (AccountView.dataPtr c.drop + offBump)) t = .ok () v ∧
+      checkMinted c.asset c.buyer c.collection data dataLen v = .ok () s' ∧
       t.readU64 (accs + 8) = c.asset ∧
       price.toNat ≤ (s.readU64 (c.buyer + ABI.accLamportsOffset)).toNat ∧
       (t.readU64 (c.treasury + ABI.accLamportsOffset)).toNat
@@ -503,7 +504,7 @@ theorem payAndMint_moves_of_layout {c : ClaimAccounts} {number price : UInt64}
   have hdrop : ∀ k : UInt64, k.toNat < 352 →
       t0.mem (c.drop + 88 + k) = s.mem (c.drop + 88 + k) :=
     fun k hk => hfr _ (by aw) (by aw) (by aw) (by aw)
-  obtain ⟨u, accs, data, dataLen, hcall, -, -, hup, -, r1, -, -, -, -, -⟩ := mint_run hmint
+  obtain ⟨u, v, accs, data, dataLen, hcall, hchk, -, -, hup, -, r1, -, -, -, -, -⟩ := mint_run hmint
     (hl.of_frame (hdrop 9 (by decide)) (hdrop 10 (by decide))) (by omega) (by omega)
   have hbump : t0.readU8 (AccountView.dataPtr c.drop + offBump)
       = s.readU8 (AccountView.dataPtr c.drop + offBump) := hdrop 8 (by decide)
@@ -536,7 +537,7 @@ theorem payAndMint_moves_of_layout {c : ClaimAccounts} {number price : UInt64}
     simp only [List.mem_cons, List.mem_nil_iff, or_false] at hA
     refine hcl.of_len (hlen A ?_ ?_ ?_ ?_ ?_) (Or.inl ?_)
     all_goals rcases hA with rfl | rfl | rfl | rfl | rfl | rfl <;> omega
-  refine ⟨u, accs, data, dataLen, hcall, r1, hhas, ?_, ?_, ?_, ?_, fun x hx h1 h2 h3 => ?_⟩
+  refine ⟨u, v, accs, data, dataLen, hcall, hchk, r1, hhas, ?_, ?_, ?_, ?_, fun x hx h1 h2 h3 => ?_⟩
   · rw [hlam c.treasury (by omega) (by omega)]; exact ht
   · rw [hlam c.buyer (by omega) (by omega)]; exact hb
   · rw [hlam c.asset (by omega) (by omega)]; exact hz
@@ -555,9 +556,10 @@ where, as numbers and against the state `s` it began in, with `price` the price 
 * and nothing else above the stack has changed: every byte there outside the lamports of those three
   accounts is in `t` as it was in `s`.
 
-And in `s'`, the state Core's call left, the treasury's lamports are still what they were in `s` and
-the price: Core is not given the treasury, so whatever Core does it does not write there
-(`LeanDrop.VerifyFrame.mint_keeps`).
+And in `s'`, the state `payAndMint` ends in, the treasury's lamports are still what they were in `s`
+and the price: Core is not given the treasury, so whatever Core does it does not write there, and the
+check of what Core made, which follows the call (from `v`, the state the call left, to `s'`), writes
+only to the stack (`LeanDrop.VerifyFrame.mint_keeps`).
 
 Nothing is assumed about the sums fitting in 64 bits. lean-svm's System program refuses a transfer
 that would take the payee's lamports past `2^64`, and then `payAndMint` does not go through; these are
@@ -575,9 +577,10 @@ theorem payAndMint_moves {a0 : AccountView} {progId : Ptr} {c : ClaimAccounts}
     (hc : ClaimChecked s a0 progId c) (hs : Setting s c)
     (hl : Lengths s (AccountView.dataPtr c.drop)) (hmodel : SystemModelled s)
     (hne : c.treasury ≠ c.buyer) :
-    ∃ (t : SvmState) (accs data dataLen : UInt64),
+    ∃ (t v : SvmState) (accs data dataLen : UInt64),
       coreCreateSigned accs data dataLen (AccountView.keyPtr c.drop)
-        (s.readU8 (AccountView.dataPtr c.drop + offBump)) t = .ok () s' ∧
+        (s.readU8 (AccountView.dataPtr c.drop + offBump)) t = .ok () v ∧
+      checkMinted c.asset c.buyer c.collection data dataLen v = .ok () s' ∧
       t.readU64 (accs + 8) = c.asset ∧
       price.toNat ≤ (s.readU64 (c.buyer + ABI.accLamportsOffset)).toNat ∧
       (t.readU64 (c.treasury + ABI.accLamportsOffset)).toNat
@@ -671,7 +674,7 @@ theorem claim_moves_the_lamports (a0 : AccountView) (n : UInt64) (progId ixPtr :
   have l8 := L.top
   have hlt := c.auth.toNat_lt
   have hd := dataPtr_toNat (A := c.drop) (by omega)
-  obtain ⟨t, accs, data, dataLen, hcall, hacc, hhas, ht, hb, hz, ht3, hfr⟩ :=
+  obtain ⟨t, v, accs, data, dataLen, hcall, -, hacc, hhas, ht, hb, hz, ht3, hfr⟩ :=
     payAndMint_moves_of_layout hpm Lt hroom hstack hlt'
       (isSystem_of_frame hc.system (by omega) fun y hy _ => hup y (by omega)) (hm.of_handler wh)
       hne
@@ -690,7 +693,7 @@ theorem claim_moves_the_lamports (a0 : AccountView) (n : UInt64) (progId ixPtr :
   have hend : s'.readU64 (c.treasury + ABI.accLamportsOffset)
       = s3.readU64 (c.treasury + ABI.accLamportsOffset) :=
     lamports_congr (by omega) fun x hx1 hx2 => hafter x (by omega) (by omega)
-  exact ⟨t, s3, accs, data, dataLen, hcall, hacc, hhas, ht, hb, hz, by rw [hend]; exact ht3,
+  exact ⟨t, v, accs, data, dataLen, hcall, hacc, hhas, ht, hb, hz, by rw [hend]; exact ht3,
     fun x hx h1 h2 h3 => (hfr x (by omega) h1 h2 h3).trans (hup x hx)⟩
 
 /-! ## What the drop counts, and what the treasury was sent -/

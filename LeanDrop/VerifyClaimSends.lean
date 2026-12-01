@@ -53,13 +53,14 @@ As in `LeanDrop.VerifySends`: there are a memory `mem` and a call `inv` such tha
   `Paid`: the asset's address holds nothing, the lamports are where the payment and the sweep put
   them, and every other byte from the stack pointer up is as it was;
 * `mem'` is tied to the state `s'` the claim ended in by `AfterCore`: after its call a claim writes
-  the drop's two counts and, on a drop with a limit per wallet, the buyer's count in the receipt, and
-  nothing else.
+  the answer of its check of what Core made, which is 4 bytes of its own stack
+  (`LeanDrop.checkMinted`); the drop's two counts; and, on a drop with a limit per wallet, the buyer's
+  count in the receipt; and nothing else.
 
 ## What is assumed
 
 `LeanDrop.VerifyFrame.Setting`, of the machine: no account's data is longer than Solana's 10 MiB, the
-input is below `2^48`, and the stack is below the input with 1544 bytes to take. It is needed to know
+input is below `2^48`, and the stack is below the input with 1552 bytes to take. It is needed to know
 that the addresses read through the call's pointers are the accounts' own, as they were.
 
 `LeanDrop.VerifyNames.Lengths`, of the drop: its two prefixes are no longer than a drop opens with.
@@ -87,7 +88,8 @@ machine; the System program on Solana does neither.)
 ## What these do not say
 
 What Core does with what it is asked: that is `LeanDrop.VerifyCore` and `LeanDrop.VerifyOwn`, under a
-model of Core.
+model of Core. (But what the asset's account holds when the claim ends is known without one: a claim
+checks it after the call, and `LeanDrop.VerifyNft.claim_leaves_the_nft` is what that check gives.)
 
 That the runtime lets the call through. On Solana the runtime checks, before the program called runs,
 that every account the call names as signing either was signing in the instruction that makes the
@@ -478,14 +480,17 @@ structure BeforeCore (s : SvmState) (c : ClaimAccounts) (mem : UInt64 → UInt8)
     mem x = s.mem x
   paid : SystemModelled s → Paid s c mem
 
-/-- What a claim writes after its call to Metaplex Core, `mem'` being the memory that call left and
-`fin` the memory the claim ends with: the drop's two counts, `minted` and `collected`, which are bytes
-32 to 48 of its data; and, on a drop with a limit per wallet, the buyer's count, which is the first 8
-bytes of the data of the receipt, the entry that follows Metaplex Core's in the instruction's input.
-Every other byte is in `fin` as it is in `mem'`. (What it writes there is
+/-- What a claim writes after `payAndMint`, `mem'` being the memory `payAndMint` left and `fin` the
+memory the claim ends with: the drop's two counts, `minted` and `collected`, which are bytes 32 to 48
+of its data; and, on a drop with a limit per wallet, the buyer's count, which is the first 8 bytes of
+the data of the receipt, the entry that follows Metaplex Core's in the instruction's input. Every
+other byte is in `fin` as it is in `mem'`. (What it writes there is
 `LeanDrop.VerifyWrites.claim_is_the_model's` and `LeanDrop.VerifyFrame.claim_adds_one_to_the_receipt`.)
-The limit is the one the drop records in `s`, the state the claim began in. -/
-def AfterCore (s : SvmState) (c : ClaimAccounts) (mem' fin : UInt64 → UInt8) : Prop :=
+The limit is the one the drop records in `s`, the state the claim began in.
+
+(Until a claim checked the NFT Core made, `payAndMint` ended with its call to Core, and this was all a
+claim wrote after that call. What it writes after that call now is `AfterCore`.) -/
+def AfterMint (s : SvmState) (c : ClaimAccounts) (mem' fin : UInt64 → UInt8) : Prop :=
   ∀ x : UInt64,
     (x.toNat < (AccountView.dataPtr c.drop).toNat + 32 ∨
       (AccountView.dataPtr c.drop).toNat + 48 ≤ x.toNat) →
@@ -495,13 +500,38 @@ def AfterCore (s : SvmState) (c : ClaimAccounts) (mem' fin : UInt64 → UInt8) :
           (AccountView.dataPtr receipt).toNat + 8 ≤ x.toNat)) →
     fin x = mem' x
 
+/-- What a claim writes after its call to Metaplex Core, `mem'` being the memory that call left and
+`fin` the memory the claim ends with:
+
+* the answer of its check of what Core made (`LeanDrop.checkMinted`): 4 bytes of its own stack, at
+  some `out` among the 1552 bytes below the stack pointer the claim began with;
+* the drop's two counts, `minted` and `collected`, which are bytes 32 to 48 of its data;
+* and, on a drop with a limit per wallet, the buyer's count, which is the first 8 bytes of the data of
+  the receipt, the entry that follows Metaplex Core's in the instruction's input.
+
+Every other byte is in `fin` as it is in `mem'`. (What it writes to the drop and the receipt is
+`LeanDrop.VerifyWrites.claim_is_the_model's` and `LeanDrop.VerifyFrame.claim_adds_one_to_the_receipt`;
+what the check found is `LeanDrop.VerifyNft.claim_leaves_the_nft`.) The limit is the one the drop
+records in `s`, the state the claim began in. -/
+def AfterCore (s : SvmState) (c : ClaimAccounts) (mem' fin : UInt64 → UInt8) : Prop :=
+  ∃ out : UInt64, s.stackSp.toNat ≤ out.toNat + 1552 ∧ out.toNat + 8 ≤ s.stackSp.toNat ∧
+    ∀ x : UInt64,
+      (x.toNat < out.toNat ∨ out.toNat + 4 ≤ x.toNat) →
+      (x.toNat < (AccountView.dataPtr c.drop).toNat + 32 ∨
+        (AccountView.dataPtr c.drop).toNat + 48 ≤ x.toNat) →
+      ((s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 = 0 ∨
+        ∀ receipt : AccountView, Follows s c.coreProg receipt →
+          (x.toNat < (AccountView.dataPtr receipt).toNat ∨
+            (AccountView.dataPtr receipt).toNat + 8 ≤ x.toNat)) →
+      fin x = mem' x
+
 /-- A claim that goes through, around its calls: `LeanDrop.VerifyFrame.claim_around_its_calls`, with
 what is as it was said of every byte from the stack pointer up, and with all a claim writes after its
 calls. It passed its checks; it reached `payAndMint` in a state `t` and left it in `s3`, with the
 number of the NFT one more than the drop had minted; and, on the machine a claim runs on (`Setting`),
 every byte from the stack pointer up is in `t` as it was in `s`, at most 272 bytes of stack have been
 taken (40 for the clock, 120 for the check of a proof, 112 for the check of a receipt), the model of
-the other programs is as it was, and `s'` differs from `s3` as `AfterCore` says. -/
+the other programs is as it was, and `s'` differs from `s3` as `AfterMint` says. -/
 theorem claim_run (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : UInt64)
     (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧ ∃ (t s3 : SvmState) (number : UInt64),
@@ -511,7 +541,7 @@ theorem claim_run (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : 
         t.stackSp.toNat ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ t.stackSp.toNat + 272 ∧
         t.cpiHandler = s.cpiHandler ∧
         (∀ y : UInt64, s.stackSp.toNat ≤ y.toNat → t.mem y = s.mem y) ∧
-        AfterCore s c s3.mem s'.mem) := by
+        AfterMint s c s3.mem s'.mem) := by
   unfold claim at h
   obtain ⟨c, s1, h1, h⟩ := bind_ok h
   obtain ⟨rfl, hc⟩ := claimAccounts_ok _ _ _ _ _ h1
@@ -562,7 +592,7 @@ theorem claim_run (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : 
     fun y hy => (wfr y (by omega)).trans (W.frame y (by omega))
   refine ⟨by omega, by omega, wh, hup, ?_⟩
   -- after its calls a claim writes the buyer's count and the drop's two, and nothing else
-  unfold AfterCore
+  unfold AfterMint
   intro x hx3 hlim
   -- the buyer's count, written to the receipt
   have hrcp : s4.mem x = s3.mem x := by
@@ -688,9 +718,9 @@ a state `s` passed its checks and made one call to Core (`Called`). The machine'
 programs, `s.cpiHandler`, was applied to a memory `mem` and a call `inv`, it answered 0, and that left
 the memory `mem'`. `mem` is `BeforeCore`: from the stack pointer up, as it was in `s` outside what the
 payment and the sweep could change, and, with the System program as lean-svm models it, `Paid`. The
-memory the claim ends with, `s'.mem`, is `mem'` but for the drop's two counts and, on a drop with a
-limit per wallet, the buyer's count in the receipt (`AfterCore`). And what the call asks (`asked`) is
-exactly:
+memory the claim ends with, `s'.mem`, is `mem'` but for the answer of the claim's check of what Core
+made, on its own stack, the drop's two counts and, on a drop with a limit per wallet, the buyer's count
+in the receipt (`AfterCore`). And what the call asks (`asked`) is exactly:
 
 * of the program at Metaplex Core's address;
 * naming eight accounts: the asset, writable and signing; the collection, writable; the account given
@@ -786,8 +816,11 @@ theorem claim_sends (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen 
   have r8 : m.readU8 (AccountView.dataPtr c.drop + offBump)
       = s.readU8 (AccountView.dataPtr c.drop + offBump) := hdrop _ (by omega) (by omega)
   -- the minting, up to the call's wrapper
-  obtain ⟨u, accs, data, dataLen, hcall, usp, haccs, hupu, q0, q1, q2, q3, q4, q5, hbytes, uh, hdat,
-    hdl⟩ := mint_run hmint (hl.of_frame r9 r10) (by omega) (by omega)
+  obtain ⟨u, w, accs, data, dataLen, hcall, hchk, usp, haccs, hupu, q0, q1, q2, q3, q4, q5, hbytes,
+    uh, hdat, hdl⟩ := mint_run hmint (hl.of_frame r9 r10) (by omega) (by omega)
+  -- the check after the call writes its answer to the stack, below where the call's own stack ends
+  obtain ⟨wsp, -⟩ := coreCreateSigned_took hcall (by omega)
+  obtain ⟨ssp, -, sfr⟩ := VerifyMinted.checkMinted_frame hchk (by omega)
   rw [r8] at hcall
   rw [r9, r10, hnum,
     readBytes_eq_of_mem_eq (s := m) (t := s)
@@ -822,8 +855,9 @@ theorem claim_sends (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen 
             (by revert x1 x2; aw))
   have hcalled := called_of_sysInvoke hinv
   rw [vh.trans (uh.trans mh)] at hcalled
-  refine ⟨v.mem, s3.mem, _, ⟨fun x hx g1 g2 g3 => (hvm x hx).trans (hbefore.kept x hx g1 g2 g3),
-    fun hmodel => ?_⟩, hcalled, hafter, ?_⟩
+  refine ⟨v.mem, w.mem, _, ⟨fun x hx g1 g2 g3 => (hvm x hx).trans (hbefore.kept x hx g1 g2 g3),
+    fun hmodel => ?_⟩, hcalled,
+    ⟨s3.stackSp, by omega, by omega, fun x hx g1 g2 => (hafter x g1 g2).trans (sfr x hx)⟩, ?_⟩
   · obtain ⟨p1, p2, p3, p4⟩ := hbefore.paid hmodel
     have hlam : ∀ A : UInt64, s.stackSp.toNat ≤ A.toNat → A.toNat + 80 ≤ 2 ^ 64 →
         v.readU64 (A + ABI.accLamportsOffset) = m.readU64 (A + ABI.accLamportsOffset) :=

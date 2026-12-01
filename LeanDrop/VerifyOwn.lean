@@ -163,7 +163,7 @@ theorem claim_moves_the_lamports (a0 : AccountView) (n : UInt64) (progId ixPtr :
   have hdrop : ∀ k : UInt64, k.toNat < 352 →
       t1.mem (c.drop + 88 + k) = t0.mem (c.drop + 88 + k) :=
     fun k hk => hfr _ (by aw) (by aw) (by aw) (by aw)
-  obtain ⟨u, accs, data, dataLen, hcall, -, -, hupu, -, r1, -, -, -, -, -⟩ := mint_run hmint
+  obtain ⟨u, v, accs, data, dataLen, hcall, -, -, -, hupu, -, r1, -, -, -, -, -⟩ := mint_run hmint
     (hlt'.of_frame (hdrop 9 (by decide)) (hdrop 10 (by decide))) (by omega) (by omega)
   have hbump : t1.readU8 (AccountView.dataPtr c.drop + offBump)
       = s.readU8 (AccountView.dataPtr c.drop + offBump) :=
@@ -177,7 +177,7 @@ theorem claim_moves_the_lamports (a0 : AccountView) (n : UInt64) (progId ixPtr :
   have hlamS : ∀ A : UInt64, c.buyer.toNat ≤ A.toNat → A.toNat + 80 ≤ 2 ^ 64 →
       t0.readU64 (A + ABI.accLamportsOffset) = s.readU64 (A + ABI.accLamportsOffset) :=
     fun A h1 h2 => lamports_congr h2 fun y hy _ => hup y (by omega)
-  refine ⟨u, s3, accs, data, dataLen, hcall, r1, ?_, ?_, fun x hx h1 h2 => ?_⟩
+  refine ⟨u, v, accs, data, dataLen, hcall, r1, ?_, ?_, fun x hx h1 h2 => ?_⟩
   · rw [hlamU c.buyer (Nat.le_refl _) (by omega), hb, hlamS c.buyer (Nat.le_refl _) (by omega),
       hlamS c.asset (by omega) (by omega)]
   · rw [hlamU c.asset (by omega) (by omega)]; exact hz
@@ -218,19 +218,22 @@ theorem claim_moves_nothing (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
     rw [← hnone]
     exact lamports_congr (by omega) fun y hy _ => hup y (by omega)
   rw [payAndMint_own_eq_mint hown hnone'] at hpm
-  obtain ⟨u, accs, data, dataLen, hcall, -, -, hupu, -, r1, -, -, -, -, -⟩ :=
+  obtain ⟨u, v, accs, data, dataLen, hcall, -, -, -, hupu, -, r1, -, -, -, -, -⟩ :=
     mint_run hpm hlt' (by omega) (by omega)
   have hbump : t0.readU8 (AccountView.dataPtr c.drop + offBump)
       = s.readU8 (AccountView.dataPtr c.drop + offBump) :=
     hup _ (by show _ ≤ (c.drop + 88 + 8).toNat; aw)
   rw [hbump] at hcall
-  exact ⟨u, s3, accs, data, dataLen, hcall, r1, fun x hx => (hupu x (by omega)).trans (hup x hx)⟩
+  exact ⟨u, v, accs, data, dataLen, hcall, r1, fun x hx => (hupu x (by omega)).trans (hup x hx)⟩
 
 /-! ## With Core as modelled -/
 
 /-- What a claim that goes through leaves, with Core as modelled, when its treasury is its buyer: `s`
 is the state the claim began in and `s'` the state it ended in. It is `LeanDrop.VerifyCore.Claimed`
-with no price in it: the buyer is not the less for one, and no treasury is the more. -/
+with no price in it: the buyer is not the less for one, and no treasury is the more.
+
+As there, `owner`, `len` and `data` now hold without the model of Core
+(`LeanDrop.VerifyNft.claim_leaves_the_nft`, which is of both kinds of claim). -/
 structure Claimed (r : UInt64) (s s' : SvmState) (c : ClaimAccounts) : Prop where
   /-- What the model's `createAsset` went through on. The asset's address had no data and was the
   System program's; and it held no lamports when Core was called, the claim having sent the buyer
@@ -475,7 +478,7 @@ theorem checked_setting_can_hold (r : UInt64) :
       simp only [List.mem_cons, List.mem_nil_iff, or_false] at hA
       rcases hA with rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> compute r
     · decide
-    · show 1544 ≤ (0x200001000 : UInt64).toNat
+    · show 1552 ≤ (0x200001000 : UInt64).toNat
       decide
     · show (0x200001000 : UInt64).toNat ≤ (17179869192 : UInt64).toNat
       decide

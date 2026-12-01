@@ -1,5 +1,6 @@
 import LeanDrop.VerifyAddress
 import LeanDrop.VerifyOwn
+import LeanDrop.VerifyNft
 
 /-!
 # A drop and its collection, over a whole life, if Core is as modelled
@@ -116,6 +117,9 @@ Of every `Life w0 handedBack nfts w`:
 * (f) `ClaimRun.nft`: the NFT a claim of a life makes is Core's and is the asset `nftOf` says, owned
   by the buyer, with the number the drop has minted when the claim ends. `Life.nfts`: the NFTs of a
   life, in order, are numbers 1, 2, 3, …, as many as the drop has minted and no more than its cap.
+  (That the asset's account is Core's and holds that asset is no longer the model's to say: a claim
+  checks it after its call, and `claim_leaves_nftOf` is that, of one claim, with nothing assumed of
+  Core. A life's steps still carry the model, which the collection's counts are known by.)
 * (g) `opening_can_hold`, `claim_step_can_hold`, `handBack_step_can_hold`: what each kind of step
   assumes of the machine can hold all at once. These are not runs that go through, and no life is
   exhibited: see there.
@@ -1038,12 +1042,41 @@ theorem ClaimRun.step (h : ClaimRun r a0 n progId ixPtr ixLen s s' c w nft w')
   · rw [m1', ec', M.minted, m1]
   · rw [m2', ec', M.held, m2]
 
+/-- **The NFT a claim leaves, in a drop's own bytes, with nothing assumed of Core.** Of a claim that
+goes through on the machine a claim runs on, on a drop whose lengths fit, whatever program answers at
+Core's address: when it ends the asset's account is owned by Core's address, and its data, all of it,
+is the NFT of the drop the claim began with (`nftOf`: owned by the buyer, in the collection the drop
+records, named and with a URI by the drop's prefixes) with the number one more than the drop had
+minted. This is `LeanDrop.VerifyNft.claim_leaves_the_nft`, said of the drop's 352 bytes; of the System
+program it takes what that does. It is what `ClaimRun.makes` says of the asset, without the model of
+Core, the room for the collection's counts, or the condition on the buyer's address. -/
+theorem claim_leaves_nftOf {a0 : AccountView} {n : UInt64} {progId ixPtr : Ptr} {ixLen : UInt64}
+    {s s' : SvmState} {c : ClaimAccounts} (h : claim a0 n progId ixPtr ixLen s = .ok () s')
+    (hc : ClaimChecked s a0 progId c) (hs : Setting s c)
+    (hsys : SystemModelled s ∨ VerifyNft.NoTransfer s c)
+    (hf : Fits (s.readBytes (AccountView.dataPtr c.drop) 352)) :
+    IsCore s' (AccountView.ownerPtr c.asset) ∧
+    dataOf s' c.asset = nftOf (s.readBytes (AccountView.dataPtr c.drop) 352)
+      (s.readBytes (AccountView.keyPtr c.buyer) 32)
+      (minted (s.readBytes (AccountView.dataPtr c.drop) 352) + 1) := by
+  obtain ⟨c', hc', k⟩ := VerifyNft.claim_leaves_the_nft a0 n progId ixPtr ixLen s s' h
+  obtain rfl := claimChecked_unique hc hc'
+  have hl : Lengths s (AccountView.dataPtr c.drop) := (fits_readBytes s _).mp hf
+  obtain ⟨hown, hlen, hdata⟩ := k hs hl hsys
+  refine ⟨hown, ?_⟩
+  unfold dataOf nftOf
+  rw [hlen, hdata, VerifyAddress.recordedCollection_readBytes,
+    ← sameKey_bytes hc.collection_recorded, nftName_readBytes s _ hl, nftUri_readBytes s _ hl]
+
 /-- **The NFT a claim makes.** Of a claim on a drop whose lengths fit and a collection whose data
 has room for its counts, with Core as modelled: the asset's account is Core's when the claim ends,
 and its data, all of it, is the NFT of the drop the claim began with (`nftOf`: owned by the buyer, in
 the collection the drop records, named and with a URI by the drop's prefixes) with the number the
 drop has minted when the claim ends. And the account the claim was given as the drop's authority is
-at the address the collection had as its update authority. -/
+at the address the collection had as its update authority.
+
+(The first two of these, that the account is Core's and what its data is, hold without the model:
+`claim_leaves_nftOf`. They are derived here from `LeanDrop.VerifyCore.Minted` as before.) -/
 theorem ClaimRun.makes (h : ClaimRun r a0 n progId ixPtr ixLen s s' c w nft w')
     (hf : Fits w.drop) (hr : HasRoom w.coll) :
     IsCore s' (AccountView.ownerPtr c.asset) ∧
