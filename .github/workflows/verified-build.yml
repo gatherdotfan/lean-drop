@@ -1,7 +1,8 @@
 # Can the explorers' "verified build" check rebuild this program? solana-verify, which they use,
 # builds a program with cargo in a Docker image; Lean Drop is built by Lean. This builds the image in
 # contract/verify/ here, without publishing it, has solana-verify build the program in it, and fails
-# unless the result is byte for byte the program the CI build makes.
+# unless the result is byte for byte the program a plain `make` builds outside the image, from a
+# checkout of its own.
 name: verified-build
 on:
   pull_request:
@@ -16,6 +17,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # a second checkout, built outside the image, to compare with
+      - uses: actions/checkout@v4
+        with:
+          path: reference
       - name: solana-verify 0.5.2, checked against its published hash
         run: |
           base=https://github.com/solana-foundation/solana-verifiable-build/releases/download/v0.5.2
@@ -27,10 +32,15 @@ jobs:
         run: docker build -t lean-drop-verify:ci -f contract/verify/Dockerfile contract
       - name: solana-verify builds the program in it
         run: solana-verify build --base-image lean-drop-verify:ci --library-name lean_drop "$PWD/contract" | tee solana-verify.log
-      - name: The same bytes as the CI build, and the hash explorers show
+      - name: The program built the plain way, outside the image
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          export PATH="$HOME/.elan/bin:$PATH"
+          make -C reference/contract build/lean_drop.so
+      - name: The same bytes both ways, and the hash explorers show
         run: |
           built=$(sha256sum contract/target/deploy/lean_drop.so | cut -c1-64)
-          reference=$(sha256sum contract/build/lean_drop.so | cut -c1-64)
+          reference=$(sha256sum reference/contract/build/lean_drop.so | cut -c1-64)
           echo "solana-verify's build: $built"
           echo "make's build:          $reference"
           test "$built" = "$reference"

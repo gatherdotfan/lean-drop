@@ -1071,10 +1071,21 @@ unless there is none. `solana program set-upgrade-authority <address> --final` r
 
 **The explorers' "verified build".** Explorers mark a program as verified when
 [solana-verify](https://github.com/solana-foundation/solana-verifiable-build) can rebuild it from its
-repository: it runs `cargo build-sbf` in a pinned Docker image, in a folder that must hold a
-`Cargo.lock`, and compares the result with what is on chain. This program is not Rust. Lean and lean-svm
-build it, that pipeline has nothing here to build, and so Lean Drop cannot have that mark today. What
-the mark stands for can still be checked, in its three parts:
+repository: it runs `cargo build-sbf` in a Docker image, in a folder that must hold a `Cargo.lock`, and
+compares the result with what is on chain. This program is not Rust, but solana-verify takes any image
+(`--base-image`), so this folder has one ([`verify/Dockerfile`](verify/Dockerfile)): the pinned Lean
+toolchain, and a `cargo` that runs `make` and puts the program where solana-verify looks for it.
+[`Cargo.toml`](Cargo.toml) and [`Cargo.lock`](Cargo.lock) are stubs for solana-verify to find the
+program by; they build nothing.
+
+A workflow ([`../.github/workflows/verified-build.yml`](../.github/workflows/verified-build.yml)) builds
+that image, has solana-verify 0.5.2 build the program in it, and fails unless the result is byte for
+byte the program a plain `make` builds from a checkout of its own. It passes, and the program it builds
+is the one deployed on devnet. The image is built there and published nowhere, so the explorers' mark
+itself is not had yet: that needs the image where the verifying service can fetch it, and the deployed
+program submitted to it.
+
+Short of the mark, what it stands for can be checked by anyone, in its three parts:
 
 - **A commit gives the same bytes on any machine**: CI, as above.
 - **The deployed bytes are those bytes**: `make onchain`, as above. So that this need not rest on this
