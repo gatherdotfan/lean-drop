@@ -147,7 +147,7 @@ export function DropView() {
     <div className="drop">
       <figure className="plate" style={{ margin: 0 }}>
         <div className="picture">
-          {picture ? <img src={picture} alt={`The picture of ${name}`} /> : <p>The picture is being stored on Arweave. It appears here within a few minutes.</p>}
+          {picture ? <img src={picture} alt={`The picture of ${name}`} /> : <p>The picture is not available yet. A new drop’s picture appears here within a few minutes of its creation.</p>}
         </div>
         <figcaption className="edition">
           <span><strong>{drop.minted.toString()}</strong> of {drop.cap.toString()} minted</span>

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useConnect, useConnectedWallet, useDisconnect, useWallets, WalletReadyGate } from '@solana/kit-plugin-wallet/react';
 import { useClient } from '@solana/react';
 import type { AppClient } from '@/app/providers';
@@ -54,6 +54,11 @@ function Control() {
 /** Connect, or the connected wallet and a way out. */
 export function WalletControl() {
   const client = useClient<AppClient>();
+  // wallets are found in the browser only: render nothing of them until then, so that the page the
+  // server sent and the first one the browser draws are the same
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
+  if (!mounted) return <span className="muted">Looking for wallets…</span>;
   return (
     <WalletReadyGate client={client} fallback={<span className="muted">Looking for wallets…</span>}>
       <Control />

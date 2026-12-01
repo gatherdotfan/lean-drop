@@ -50,7 +50,8 @@ code, .address { font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospac
 
 .mark { background: linear-gradient(transparent 58%, var(--mark) 58%, var(--mark) 92%, transparent 92%); padding: 0 0.08em; }
 .muted { color: var(--muted); }
-.stack > * + * { margin-top: var(--gap, 1rem); }
+.stack { --gap: 1rem; }
+.stack > * + * { margin-top: var(--gap); }
 
 /* the frame every page sits in */
 .notice { background: var(--ink); color: var(--ground); font-size: 0.9rem; padding: 0.45rem 1.25rem; }
