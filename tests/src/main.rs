@@ -1131,6 +1131,17 @@ fn around_the_drop(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
     other.coll_bump = other.coll_bump.wrapping_sub(1);
     let res = open(&mut c, &other, &key);
     r.refused("an opening with the wrong bump for its collection", res);
+    // a collection at a keypair's address, the keypair signing the transaction: the runtime lets a
+    // program pass on a signature the transaction already has, so it is the program that must refuse
+    let (mut other, key) = prepare(&mut c, 3, 0, "Own #", "u/");
+    let kept = Keypair::new();
+    other.collection = kept.pubkey();
+    let rent = c.svm.minimum_balance_for_rent_exemption(DROP_SIZE);
+    let make = create_account_ix(&c.payer.pubkey(), &other.key, rent, DROP_SIZE as u64, &c.program);
+    let mut ix = open_ix(&c, &other);
+    ix.accounts[1] = AccountMeta::new(kept.pubkey(), true);
+    let res = c.send(&[make, ix], &[&key, &kept]);
+    r.refused_with("an opening whose collection is at a keypair's address, the keypair signing", res, "InvalidSeeds");
 
     // the collection's address, sent lamports before the drop opens: Core alone would refuse to make
     // a collection there, so the opening sends them to the payer first

@@ -11,8 +11,8 @@ when it comes to its call (`LeanDrop.VerifyCollection.collectionData_spec`,
 `LeanDrop.CoreModel` models it, parts of the `SolInstruction` it lays on its stack
 (`LeanDrop.VerifyCore.CollectionCall`, `UpdateCall`). This file joins the two, for an opening and for a
 handing back, end to end and with nothing assumed of Core or of any other program: an instruction that
-goes through asked Core exactly this. (A claim is not here yet; the definitions and the lemmas about
-the layout of a call are the ones its theorem will use.)
+goes through asked Core exactly this. (A claim's call is in `LeanDrop.VerifyClaimSends`, with the
+definitions and the lemmas about the layout of a call that are here.)
 
 * `Asked`, `asked`: what a call asks of the program called, with nothing in it of where things were
   in the caller's memory. The address of the program called (32 bytes); the accounts the instruction
@@ -50,8 +50,11 @@ the layout of a call are the ones its theorem will use.)
   so are the opening's data and the drop's bump.
 * `openDrop_asks_for_its_authority`: the second account an opening names, which Core makes the
   collection's update authority, is at the address the opening checked by hashing: the program's for
-  the seeds "auth", the drop's address and the bump. `handBack_asks_for_the_recorded_creator`: the
-  collection and the creator a handing back names are the ones the drop's account records.
+  the seeds "auth", the drop's address and the bump. `openDrop_asks_for_its_collection`: and the
+  first, the collection, is at the address the opening checked by hashing: the program's for the
+  seeds "coll", the drop's address and the collection's bump, which are the very seeds it signs the
+  call with. `handBack_asks_for_the_recorded_creator`: the collection and the creator a handing back
+  names are the ones the drop's account records.
 * `createCollectionV1_no_creators`, `createCollectionV1_creators`: the data of an opening's call,
   spelled out.
 * `openDrop_needs_core`, `handBack_needs_core`: on a machine whose model of the other programs answers
@@ -107,7 +110,7 @@ It is needed to know that the addresses read through the call's pointers are the
 they were: they are above the stack, which is all the program writes before its call.
 
 For an opening, `LeanDrop.VerifyPayment.OpenSetting` and `LeanDrop.VerifyCore.OpenCallSetting`: the
-same of the machine, with 1264 bytes of stack to take, the System program's account no longer than
+same of the machine, with 1408 bytes of stack to take, the System program's account no longer than
 10 MiB (so that Core's, which comes after it, is where it should be), and the instruction's data
 after the accounts. The last is what keeps the collection's name and URI, which the call's data is
 made from, clear of what the sweep's callee may write.
@@ -119,7 +122,10 @@ the collection's and the payer's entries.
 
 `openDrop_asks_for_its_authority` takes `LeanDrop.VerifyCollection.AuthoritySetting` beside these, as
 the theorem it rests on does: the program's own address is not in the 144 bytes of stack the check of
-the authority's address takes.
+the authority's address takes. `openDrop_asks_for_its_collection` takes
+`LeanDrop.VerifyCollection.CollectionSetting` in the same way: the check of the collection's address
+takes the 144 bytes below those, so the program's own address is in none of the 288. (That is all it
+adds to `OpenSetting`: `LeanDrop.VerifyPayment.OpenSetting.collection_setting`.)
 
 ## What these do not say
 
@@ -129,13 +135,18 @@ That the runtime lets the call through. On Solana the runtime checks, before the
 runs, that every account the call names as signing either was signing in the instruction that makes
 the call or is at an address derived from the caller's own address and one of the lists of seeds it
 gave. lean-svm does not model that, so the seeds are stated here as sent and nothing is concluded
-from them. In
-particular, the program works out by hashing only the authority's address, at an opening
-(`LeanDrop.VerifyCollection.isDropAuthority_ok`). It does not work out the collection's: no theorem
-here or elsewhere says that the collection account an opening names is at the address the seeds
-"coll", the drop's address and the bump derive, and none says that the authority account a handing
-back names is at the address its seeds derive (a handing back does not look at that account's
-address: see the note on `LeanDrop.VerifyCore.handBack_changes_only_the_authority`).
+from them. What is known of an address is what the program itself works out by hashing, which at an
+opening is both of the program's own addresses it uses: the authority's
+(`LeanDrop.VerifyCollection.isDropAuthority_ok`) and the collection's
+(`LeanDrop.VerifyCollection.openDrop_checks_its_collection`). So the collection account an opening
+names is at the address the seeds it sends derive: the program's for "coll", the drop's address and
+the bump (`openDrop_asks_for_its_collection`). That is proven of the program's own check and not of
+the runtime's: an opening that did not make it would send the same seeds for a collection at a
+keypair's address, and on Solana go through if that keypair signed the transaction.
+
+It is not so of a handing back: no theorem here or elsewhere says that the authority account a
+handing back names is at the address its seeds derive (a handing back does not look at that
+account's address: see the note on `LeanDrop.VerifyCore.handBack_changes_only_the_authority`).
 
 Which accounts the call hands over beside naming them (the `SolAccountInfo`s, of which the program
 writes five for each of the two calls). `LeanDrop.VerifyCore` reads the ones its model needs.
@@ -151,7 +162,8 @@ open LeanSVM LeanSVM.CPI LeanDrop.Verify LeanDrop.VerifyChecks LeanDrop.VerifyRe
   LeanDrop.VerifyWindow LeanDrop.VerifyWrites LeanDrop.VerifyFrame LeanDrop.VerifyPayment
   LeanDrop.VerifyHandBack LeanDrop.VerifyCore
 open LeanDrop.VerifyNames (readBytes_eq_of_mem_eq readBytes_append readBytes_length u32Bytes le32)
-open LeanDrop.VerifyCollection (u64Bytes authTag pdaMarker le16 createCollectionV1 AuthoritySetting)
+open LeanDrop.VerifyCollection (u64Bytes authTag pdaMarker le16 createCollectionV1 AuthoritySetting
+  CollectionSetting)
 
 /-- Address arithmetic: sums of addresses read as natural numbers, then `omega`. -/
 local macro "aw" : tactic =>
@@ -278,14 +290,10 @@ def coreAddress : List UInt8 :=
 /-- The System program's address: 32 zeros. -/
 def systemAddress : List UInt8 := List.replicate 32 0
 
-/-- "coll", the first seed of a drop's collection. -/
-def collTag : List UInt8 := [0x63, 0x6f, 0x6c, 0x6c]
-
-/-- It is that string, as Lean itself encodes it. -/
-theorem collTag_eq : collTag = "coll".toUTF8.data.toList := by decide
-
-/-- What the program writes for the first seed of a collection is "coll". -/
-theorem u32Bytes_coll : u32Bytes tagColl = collTag := by decide
+-- "coll", the first seed of a drop's collection, is `LeanDrop.VerifyCollection.collTag`, beside
+-- "auth" (`authTag`): the one definition, which the check of the collection's address is stated
+-- with. It is still to be had under this file's name, as it was when it was defined here.
+export LeanDrop.VerifyCollection (collTag collTag_eq u32Bytes_coll)
 
 /-- `coreAddress` is the four words the program compares an address with (`isCoreKey`), as bytes. -/
 theorem coreAddress_eq :
@@ -1042,7 +1050,7 @@ an opening runs on (`OpenSetting`), with the instruction's data after the whole 
 (Solana puts it after all the accounts): an opening that goes through passed its checks, and made its
 call to Core (`coreCreateCollectionSigned`, from `t` to `t'`) with
 
-* the model of the other programs as it was, and at most 808 bytes of stack taken, of which the
+* the model of the other programs as it was, and at most 952 bytes of stack taken, of which the
   lowest 40, at `accs`, hold the five accounts, and the 352 above them, at `data`, the instruction's
   data;
 * that data being `createCollectionV1` of the name, the URI and the creators the opening was given
@@ -1058,7 +1066,7 @@ theorem openDrop_to_its_call (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UI
           coreCreateCollectionSigned accs data dataLen (AccountView.keyPtr o.drop)
             (s.readU8 (ixPtr + ixCollBump)) t = .ok () t' ∧
           t.cpiHandler = s.cpiHandler ∧
-          (s.stackSp.toNat ≤ t.stackSp.toNat + 808 ∧ t.stackSp.toNat + 40 = data.toNat ∧
+          (s.stackSp.toNat ≤ t.stackSp.toNat + 952 ∧ t.stackSp.toNat + 40 = data.toNat ∧
             data.toNat + 352 ≤ s.stackSp.toNat) ∧
           (t.readU64 (accs + 0) = o.coreProg ∧ t.readU64 (accs + 8) = o.collection ∧
             t.readU64 (accs + 16) = o.authority ∧ t.readU64 (accs + 24) = o.payer ∧
@@ -1078,8 +1086,11 @@ theorem openDrop_to_its_call (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UI
   obtain ⟨rfl, rfl⟩ := loadU8_ok h1
   obtain ⟨royalty, s1, h1, h⟩ := bind_ok h
   obtain ⟨rfl, rfl⟩ := loadU16_ok h1
-  -- the check of the authority's address
-  obtain ⟨yes, s1, hauth, h⟩ := bind_ok h
+  -- the check of the authority's address, and of the collection's
+  obtain ⟨yes, sA, hauth, h⟩ := bind_ok h
+  obtain ⟨_, s2, h2, h⟩ := bind_ok h
+  obtain ⟨-, rfl⟩ := require_ok' h2
+  obtain ⟨yesc, s1, hcoll, h⟩ := bind_ok h
   obtain ⟨_, s2, h2, h⟩ := bind_ok h
   obtain ⟨-, rfl⟩ := require_ok' h2
   -- the sweep
@@ -1146,7 +1157,7 @@ theorem openDrop_to_its_call (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UI
   have hafter : ∀ x : UInt64, (x.toNat < (AccountView.dataPtr o.drop).toNat ∨
       (AccountView.dataPtr o.drop).toNat + 352 ≤ x.toNat) → s'.mem x = t.mem x := by
     have hdn := dataPtr_toNat (A := o.drop) (by omega)
-    clear hcall hauth hsweep ha hcd ha2 w0 w1 w2 w3 w4
+    clear hcall hauth hcoll hsweep ha hcd ha2 w0 w1 w2 w3 w4
     generalize AccountView.dataPtr o.drop = d at *
     have hd352 : d.toNat + 352 ≤ 2 ^ 64 := by omega
     have e48 : (d + offTreasury).toNat = d.toNat + 48 := by show (d + 48).toNat = _; aw
@@ -1206,8 +1217,8 @@ theorem openDrop_to_its_call (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UI
   have b2 := follows_bounds ho.authority.1 ho.collection.2 (by omega)
   have b3 := follows_bounds ho.payer.1 ho.authority.2 (by omega)
   have b4 := follows_bounds ho.sysProg.1 ho.payer.2 (by omega)
-  -- the check of the authority's address writes only to the stack
-  obtain ⟨asp, ah, afr⟩ := VerifyCollection.isDropAuthority_frame hauth (by omega)
+  -- the checks of the authority's address and of the collection's write only to the stack
+  obtain ⟨asp, ah, afr⟩ := VerifyCollection.isDropAddress_twice_frame hauth hcoll (by omega)
   have hlam1 : ∀ A : UInt64, s.stackSp.toNat ≤ A.toNat → A.toNat + 80 ≤ 2 ^ 64 →
       s1.readU64 (A + ABI.accLamportsOffset) = s.readU64 (A + ABI.accLamportsOffset) :=
     fun A h1 h2 => lamports_congr h2 fun y hy _ => afr y (by omega)
@@ -1215,7 +1226,7 @@ theorem openDrop_to_its_call (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UI
       s1.readU64 (A + ABI.accDataLenOffset) = s.readU64 (A + ABI.accDataLenOffset) :=
     fun A h1 h2 => readU64_congr (a := A + 80) (by aw) fun y hy _ => afr y (by revert hy; aw)
   -- the sweep, if there is anything to sweep
-  have P : s2.stackSp.toNat ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ s2.stackSp.toNat + 416 ∧
+  have P : s2.stackSp.toNat ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ s2.stackSp.toNat + 560 ∧
       s2.cpiHandler = s.cpiHandler ∧ BeforeCore s o s2.mem := by
     have ec := hlam1 o.collection (by omega) (by omega)
     have ep := hlam1 o.payer (by omega) (by omega)
@@ -1341,7 +1352,8 @@ call asks (`asked`) is exactly:
   of the opening's data.
 
 The addresses are the accounts' own, and the opening's data is its own, as they were in `s`.
-`openDrop_asks_for_its_authority` says what address the second account's is. -/
+`openDrop_asks_for_its_authority` says what address the second account's is, and
+`openDrop_asks_for_its_collection` what address the first's is. -/
 theorem openDrop_sends (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (s s' : SvmState)
     (h : openDrop a0 progId ixPtr ixLen s = .ok () s') :
     ∃ o : OpenArgs, OpenChecked s a0 progId ixPtr ixLen o ∧
@@ -1498,6 +1510,51 @@ theorem openDrop_asks_for_its_authority (a0 : AccountView) (progId ixPtr : Ptr) 
   obtain ⟨mem, mem', inv, hsw, hc, hafter, hask⟩ := k hs hcs
   rw [hauth ha] at hask
   exact ⟨mem, mem', inv, hsw, hc, hafter, hask⟩
+
+/-- **The collection an opening asks for is the drop's own, at the address its seeds derive.**
+`openDrop_sends`, with the address of the first account the call names, where Core makes the
+collection, as the opening checked it to be
+(`LeanDrop.VerifyCollection.openDrop_checks_its_collection`): the SHA-256 of "coll", the drop's
+address, the byte at `ixCollBump` of the instruction's data, the program's address and
+"ProgramDerivedAddress". That is the address Solana derives for the program from the seeds "coll",
+the drop's address and that bump, and those three are the seeds the call is signed with: what is
+hashed in `metas` is what is in `seeds`, in the same order, then the program's address and the
+marker. `CollectionSetting` is what that check assumes of where things are.
+
+So the account named as the collection is not at some keypair's address, signed for in the
+transaction and passed on by the program: it is at the address Solana derives for this program from
+the seeds it signs with. (That the program, and no key, can sign for such an address is Solana's rule
+for addresses off its curve. lean-svm models neither the curve nor the runtime's check of who
+signed; what is proven is which address it is.) -/
+theorem openDrop_asks_for_its_collection (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64)
+    (s s' : SvmState) (h : openDrop a0 progId ixPtr ixLen s = .ok () s') :
+    ∃ o : OpenArgs, OpenChecked s a0 progId ixPtr ixLen o ∧
+      (OpenSetting s o ixPtr → OpenCallSetting s o ixPtr → CollectionSetting s o progId →
+        ∃ (mem mem' : UInt64 → UInt8) (inv : CpiInvocation),
+          BeforeCore s o mem ∧
+          Called s.cpiHandler mem inv mem' ∧
+          (∀ x : UInt64, (x.toNat < (AccountView.dataPtr o.drop).toNat ∨
+            (AccountView.dataPtr o.drop).toNat + 352 ≤ x.toNat) → s'.mem x = mem' x) ∧
+          asked mem inv =
+            { program := coreAddress
+              metas := [(Sha256.hash (collTag ++ s.readBytes (AccountView.keyPtr o.drop) 32
+                          ++ [s.readU8 (ixPtr + ixCollBump)] ++ s.readBytes progId 32 ++ pdaMarker),
+                          true, true),
+                        (s.readBytes (AccountView.keyPtr o.authority) 32, false, false),
+                        (s.readBytes (AccountView.keyPtr o.payer) 32, true, true),
+                        (systemAddress, false, false)]
+              data := createCollectionV1 (collName s o ixPtr) (collUri s o ixPtr)
+                (s.readU16 (ixPtr + ixRoyalty)).toNat (collCreators s o ixPtr)
+              seeds := [[collTag, s.readBytes (AccountView.keyPtr o.drop) 32,
+                         [s.readU8 (ixPtr + ixCollBump)]]] }) := by
+  obtain ⟨o, ho, k⟩ := openDrop_sends a0 progId ixPtr ixLen s s' h
+  obtain ⟨o', ho', hcoll⟩ :=
+    VerifyCollection.openDrop_checks_its_collection a0 progId ixPtr ixLen s s' h
+  cases VerifyText.openChecked_unique ho ho'
+  refine ⟨o, ho, fun hs hcs hc => ?_⟩
+  obtain ⟨mem, mem', inv, hsw, hcalled, hafter, hask⟩ := k hs hcs
+  rw [hcoll hc] at hask
+  exact ⟨mem, mem', inv, hsw, hcalled, hafter, hask⟩
 
 /-- **A handing back asks for the collection and the creator the drop recorded.** `handBack_sends`,
 with the two addresses as the drop's account has them when the handing back begins, at

@@ -3491,7 +3491,7 @@ instruction's data after the payer's lamports (Solana puts it after all the acco
 goes through passed its checks, and made its call to Core (`coreCreateCollectionSigned`, from `t` to
 `t'`) with
 
-* the model of the other programs as it was, and at most 808 bytes of stack taken, of which the
+* the model of the other programs as it was, and at most 952 bytes of stack taken, of which the
   lowest 40, at `accs`, hold the five accounts, and the 352 above them, at `data`, the instruction's
   data;
 * that data being `createCollectionV1` of the name, the URI and the creators the opening was given
@@ -3511,7 +3511,7 @@ theorem openDrop_around_its_call (a0 : AccountView) (progId ixPtr : Ptr) (ixLen 
           coreCreateCollectionSigned accs data dataLen (AccountView.keyPtr o.drop)
             (s.readU8 (ixPtr + ixCollBump)) t = .ok () t' ∧
           t.cpiHandler = s.cpiHandler ∧
-          (s.stackSp.toNat ≤ t.stackSp.toNat + 808 ∧ t.stackSp.toNat + 40 = data.toNat ∧
+          (s.stackSp.toNat ≤ t.stackSp.toNat + 952 ∧ t.stackSp.toNat + 40 = data.toNat ∧
             data.toNat + 352 ≤ s.stackSp.toNat) ∧
           (t.readU64 (accs + 0) = o.coreProg ∧ t.readU64 (accs + 8) = o.collection ∧
             t.readU64 (accs + 16) = o.authority ∧ t.readU64 (accs + 24) = o.payer ∧
@@ -3540,8 +3540,11 @@ theorem openDrop_around_its_call (a0 : AccountView) (progId ixPtr : Ptr) (ixLen 
   obtain ⟨rfl, rfl⟩ := loadU8_ok h1
   obtain ⟨royalty, s1, h1, h⟩ := bind_ok h
   obtain ⟨rfl, rfl⟩ := loadU16_ok h1
-  -- the check of the authority's address
-  obtain ⟨yes, s1, hauth, h⟩ := bind_ok h
+  -- the check of the authority's address, and of the collection's
+  obtain ⟨yes, sA, hauth, h⟩ := bind_ok h
+  obtain ⟨_, s2, h2, h⟩ := bind_ok h
+  obtain ⟨-, rfl⟩ := require_ok' h2
+  obtain ⟨yesc, s1, hcoll, h⟩ := bind_ok h
   obtain ⟨_, s2, h2, h⟩ := bind_ok h
   obtain ⟨-, rfl⟩ := require_ok' h2
   -- the sweep
@@ -3613,7 +3616,7 @@ theorem openDrop_around_its_call (a0 : AccountView) (progId ixPtr : Ptr) (ixLen 
   have hafter : ∀ x : UInt64, (x.toNat < (AccountView.dataPtr o.drop).toNat ∨
       (AccountView.dataPtr o.drop).toNat + 352 ≤ x.toNat) → s'.mem x = t.mem x := by
     have hdn := dataPtr_toNat (A := o.drop) (by omega)
-    clear hcall hsame hpl hck hcb hsb hauth hsweep ha hcd ha2 w0 w1 w2 w3 w4
+    clear hcall hsame hpl hck hcb hsb hauth hcoll hsweep ha hcd ha2 w0 w1 w2 w3 w4
     generalize AccountView.dataPtr o.drop = d at *
     have hd352 : d.toNat + 352 ≤ 2 ^ 64 := by omega
     have e48 : (d + offTreasury).toNat = d.toNat + 48 := by show (d + 48).toNat = _; aw
@@ -3673,13 +3676,13 @@ theorem openDrop_around_its_call (a0 : AccountView) (progId ixPtr : Ptr) (ixLen 
   have b2 := follows_bounds ho.authority.1 ho.collection.2 (by omega)
   have b3 := follows_bounds ho.payer.1 ho.authority.2 (by omega)
   have b4 := follows_bounds ho.sysProg.1 ho.payer.2 (by omega)
-  -- the check of the authority's address writes only to the stack
-  obtain ⟨asp, ah, afr⟩ := VerifyCollection.isDropAuthority_frame hauth (by omega)
+  -- the checks of the authority's address and of the collection's write only to the stack
+  obtain ⟨asp, ah, afr⟩ := VerifyCollection.isDropAddress_twice_frame hauth hcoll (by omega)
   have hlam1 : ∀ A : UInt64, s.stackSp.toNat ≤ A.toNat → A.toNat + 80 ≤ 2 ^ 64 →
       s1.readU64 (A + ABI.accLamportsOffset) = s.readU64 (A + ABI.accLamportsOffset) :=
     fun A h1 h2 => lamports_congr h2 fun y hy _ => afr y (by omega)
   -- the sweep, if there is anything to sweep
-  have P : s2.stackSp.toNat ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ s2.stackSp.toNat + 416 ∧
+  have P : s2.stackSp.toNat ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ s2.stackSp.toNat + 560 ∧
       s2.cpiHandler = s.cpiHandler ∧
       s2.readU64 (o.collection + ABI.accLamportsOffset) = 0 ∧
       (s2.readU64 (o.payer + ABI.accLamportsOffset)).toNat
@@ -3911,9 +3914,9 @@ structure Opened (r : UInt64) (s s' : SvmState) (o : OpenArgs) (made : List UInt
 /-- What is assumed of the machine an opening runs on, beside `OpenSetting`, to follow it through its
 call to Metaplex Core. These are about the machine, not about Core. -/
 structure OpenCallSetting (s : SvmState) (o : OpenArgs) (ixPtr : Ptr) : Prop where
-  /-- room on the stack for the 456 bytes the call to Metaplex Core takes, after the 808 an opening
+  /-- room on the stack for the 456 bytes the call to Metaplex Core takes, after the 952 an opening
   takes before it (`OpenSetting.room`) -/
-  room : 1264 ≤ s.stackSp.toNat
+  room : 1408 ≤ s.stackSp.toNat
   /-- the System program's account has no more data than Solana allows (`OpenSetting.sizes` says so
   of the three accounts before it), so that the entry of Core's program, which comes after it, is
   where it should be and does not wrap around `2^64` -/

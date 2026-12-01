@@ -17,6 +17,7 @@ import LeanDrop.VerifyUtf8
 import LeanDrop.VerifyText
 import LeanDrop.VerifyOwn
 import LeanDrop.VerifySends
+import LeanDrop.VerifyAddress
 import LeanDrop.VerifyClaimSends
 -- What each theorem rests on: Lean's own axioms at most, and no `sorryAx` anywhere.
 -- The model (LeanDrop.Math): any sequence of claims on a drop
@@ -135,24 +136,32 @@ import LeanDrop.VerifyClaimSends
 #print axioms LeanDrop.VerifyWrites.claim_was_in_the_window
 -- and that, on a drop with an allowlist, it carried a proof for its buyer
 #print axioms LeanDrop.VerifyWrites.claim_was_allowed
--- The treasury, the creator and the allowlist's root an opening records, and the copying they are
--- read back through
+-- The treasury, the creator, the allowlist's root and the collection's address an opening records,
+-- and the copying they are read back through
 #print axioms LeanDrop.VerifyWrites.memcpyLoop_touch
 #print axioms LeanDrop.VerifyWrites.memcpy_touch
 #print axioms LeanDrop.VerifyWrites.openDrop_records_treasury_and_creator
 #print axioms LeanDrop.VerifyWrites.openDrop_records_root
+#print axioms LeanDrop.VerifyWrites.openDrop_records_collection
 -- The lengths of a drop's two prefixes: an opening leaves them no more than a drop opens with
 -- (LeanDrop.VerifyNames.Lengths), which is what the theorems about a claim's minting go by
 #print axioms LeanDrop.VerifyNames.Lengths.of_frame
 #print axioms LeanDrop.VerifyWrites.openDrop_lengths
--- The collection an opening makes (LeanDrop.VerifyCollection): the authority's address by SHA-256
--- (lean-svm's `Sha256.hash`), what an opening checks of the collection once Metaplex Core has made it,
--- and the bytes handed to Core to make it
+-- The collection an opening makes (LeanDrop.VerifyCollection): an address of the program's by SHA-256
+-- (lean-svm's `Sha256.hash`), for any tag, and so the authority's ("auth") and the collection's
+-- ("coll"); what an opening checks of the collection once Metaplex Core has made it; that the
+-- collection account an opening is given is at the program's address for "coll", the drop's address
+-- and the bump it gave; and the bytes handed to Core to make it
 #print axioms LeanDrop.VerifyCollection.authTag_eq
+#print axioms LeanDrop.VerifyCollection.collTag_eq
 #print axioms LeanDrop.VerifyCollection.pdaMarker_eq
+#print axioms LeanDrop.VerifyCollection.isDropAddress_ok
+#print axioms LeanDrop.VerifyCollection.isDropAddress_frame
+#print axioms LeanDrop.VerifyCollection.isDropAddress_twice_frame
 #print axioms LeanDrop.VerifyCollection.isDropAuthority_ok
 #print axioms LeanDrop.VerifyCollection.isDropAuthority_frame
 #print axioms LeanDrop.VerifyCollection.openDrop_checks_what_it_made
+#print axioms LeanDrop.VerifyCollection.openDrop_checks_its_collection
 #print axioms LeanDrop.VerifyCollection.collectionData_spec
 #print axioms LeanDrop.VerifyCollection.collectionData_run
 #print axioms LeanDrop.VerifyCollection.collectionData_ok
@@ -208,10 +217,12 @@ import LeanDrop.VerifyClaimSends
 -- the treasury's lamports, which uses `claim_is_the_model's` above
 #print axioms LeanDrop.VerifyPayment.claimChecked_unique
 #print axioms LeanDrop.VerifyPayment.claim_collects_what_the_treasury_got
--- and an opening's sweep of its collection's address, which the program signs for
+-- and an opening's sweep of its collection's address, which the program signs for; and that on the
+-- machine an opening runs on, the check of the collection's address assumes only one thing more
 #print axioms LeanDrop.VerifyPayment.systemTransferSigned_call
 #print axioms LeanDrop.VerifyPayment.systemTransferSigned_moves
 #print axioms LeanDrop.VerifyPayment.openDrop_sweeps_the_collection
+#print axioms LeanDrop.VerifyPayment.OpenSetting.collection_setting
 -- Handing the collection back (LeanDrop.VerifyHandBack): what a handing back checked and found, that
 -- its call to Metaplex Core and the rest of it leave the drop's account alone, the lengths of its
 -- prefixes among the rest, and whose the collection is after
@@ -378,8 +389,9 @@ import LeanDrop.VerifyClaimSends
 -- any other program: what a call that was made (`Called`) says of the model of the other programs;
 -- the call an opening's wrapper and a handing back's make, as lean-svm's `sysInvokeSignedC` is given
 -- it; an opening and a handing back end to end, each asking exactly what is stated, of the state it
--- began in; whose the addresses are; the data of an opening's call spelled out; and that neither goes
--- through on a machine where no call to Core is answered
+-- began in; whose the addresses are, an opening's collection being at the address the seeds it sends
+-- derive; the data of an opening's call spelled out; and that neither goes through on a machine where
+-- no call to Core is answered
 #print axioms LeanDrop.VerifySends.Called.answered
 #print axioms LeanDrop.VerifySends.Called.committed
 #print axioms LeanDrop.VerifySends.called_of_sysInvoke
@@ -394,12 +406,25 @@ import LeanDrop.VerifyClaimSends
 #print axioms LeanDrop.VerifySends.openDrop_sends
 #print axioms LeanDrop.VerifySends.handBack_sends
 #print axioms LeanDrop.VerifySends.openDrop_asks_for_its_authority
+#print axioms LeanDrop.VerifySends.openDrop_asks_for_its_collection
 #print axioms LeanDrop.VerifySends.handBack_asks_for_the_recorded_creator
 #print axioms LeanDrop.VerifySends.createCollectionV1_no_creators
 #print axioms LeanDrop.VerifySends.createCollectionV1_creators
 #print axioms LeanDrop.VerifySends.handBackChecked_unique
 #print axioms LeanDrop.VerifySends.openDrop_needs_core
 #print axioms LeanDrop.VerifySends.handBack_needs_core
+-- The collection a drop records is its own (LeanDrop.VerifyAddress): what an opening leaves alone of
+-- the input, the collection account's address and the drop's among it; that the address it records as
+-- its collection's is the program's for "coll", the drop's address and the bump, by SHA-256; and over
+-- a drop's whole life, that this never changes
+#print axioms LeanDrop.VerifyAddress.openDrop_keeps_what_no_callee_may_write
+#print axioms LeanDrop.VerifyAddress.openDrop_keeps_the_collection's_address
+#print axioms LeanDrop.VerifyAddress.openDrop_keeps_the_drop's_address
+#print axioms LeanDrop.VerifyAddress.openDrop_records_its_own_collection
+#print axioms LeanDrop.VerifyAddress.recordedCollection_readBytes
+#print axioms LeanDrop.VerifyAddress.openDrop_leaves_its_own_collection
+#print axioms LeanDrop.VerifyHistory.History.collection
+#print axioms LeanDrop.VerifyHistory.History.own_collection
 -- What a claim asks of Metaplex Core (LeanDrop.VerifyClaimSends), with nothing assumed of Core: the
 -- call its wrapper makes, as lean-svm's `sysInvokeSignedC` is given it; that a transfer writes only
 -- what the runtime lets a called program write, for any System program; a claim around its calls,
