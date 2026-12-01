@@ -204,6 +204,12 @@ abbrev errNotOver : UInt64 := 6005
 abbrev errWalletLimit : UInt64 := 6002
 /-- An opening whose name prefix or URI prefix is not text (well-formed UTF-8): custom error 6007. -/
 abbrev errNotText : UInt64 := 6007
+/-- A claim after which the NFT's account is not the NFT that was asked of Core: custom error 6008. -/
+abbrev errNotMinted : UInt64 := 6008
+/-- What Core keeps first in an asset's account: its kind, 1 for an asset. -/
+abbrev coreKeyAsset : UInt8 := 1
+/-- What Core keeps before an asset's update authority when that is its collection: 2. -/
+abbrev coreAuthorityCollection : UInt8 := 2
 
 /-- How many bytes the UTF-8 character beginning with the byte `b0` takes, `b1`, `b2` and `b3` being
 the three bytes after it; `0` if those bytes begin no character.
@@ -934,6 +940,32 @@ prefix and the number in decimal; the URI its URI prefix, the number and ".json"
   storeU8 e 5 0           -- no plugins
   return 6 + nameTotal + 4 + uriTotal + 1
 
+/-- That the account at `asset` is now the NFT that was asked of Core with the `dataLen` bytes of
+`CreateV1` at `data`: Core's account, holding an asset (1), its owner the address of `buyer`, its update
+authority its collection (2) at the address of `collection`, and then the very name and URI that were
+sent and nothing after them but the byte that says no more follows.
+
+An asset as Core keeps it is `[1, owner, 2, collection, name, uri, 0]`, and what was sent is
+`[0, 0, name, uri, 0]`, the name and URI each a 32-bit length and its bytes in both. So from byte 66 of
+the one and byte 2 of the other they are the same bytes, and the account is 64 bytes longer than the
+instruction's data.
+
+A claim does not take Core's word for the NFT: it reads the account back. Whatever program answers
+at Core's address, a claim that goes through left this. -/
+@[noinline] def checkMinted (asset buyer collection : AccountView) (data dataLen : UInt64) :
+    SolanaM Unit := do
+  SolanaM.require (← isCoreKey (AccountView.ownerPtr asset)) errNotMinted
+  SolanaM.require ((← AccountView.dataLen asset) == dataLen + 64) errNotMinted
+  let a := AccountView.dataPtr asset
+  SolanaM.require ((← loadU8 a 0) == coreKeyAsset) errNotMinted
+  SolanaM.require (← pubkeyEq (a + 1) (AccountView.keyPtr buyer)) errNotMinted
+  SolanaM.require ((← loadU8 a 33) == coreAuthorityCollection) errNotMinted
+  SolanaM.require (← pubkeyEq (a + 34) (AccountView.keyPtr collection)) errNotMinted
+  -- the name and the URI, and the byte after them: sol_memcmp_ writes 0 where they are the same
+  let out ← stackAlloc 8
+  sysMemcmp (a + 66) (data + 2) (dataLen - 2) out
+  SolanaM.require ((← loadU32 out 0) == 0) errNotMinted
+
 /-- The price to the treasury, and NFT `number` from Metaplex Core to the buyer.
 
 Core will not make an asset at an address that holds lamports, and anyone can send lamports to an
@@ -959,6 +991,8 @@ lamports there does not stop a claim; it gives them to the buyer. -/
   storeU64 accs 32 c.buyer
   storeU64 accs 40 c.sysProg
   coreCreateSigned accs data dataLen (AccountView.keyPtr c.drop) bump
+  -- and the NFT is there, as asked: Core is not taken at its word
+  checkMinted c.asset c.buyer c.collection data dataLen
 
 /-- The drop's rule on when it can be claimed from, applied now: the time is Solana's clock's
 (`windowStep`). A drop with no start and no stop does not ask the time. -/

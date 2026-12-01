@@ -308,7 +308,7 @@ accounts its checks found (`ClaimChecked`, which every claim that goes through h
 What is assumed of the machine is what the theorems about one claim assume, and no more:
 
 * `Setting`: no account's data is longer than Solana's 10 MiB, the input is below `2^48`, and the
-  stack is below the input with 1544 bytes to take;
+  stack is below the input with 1552 bytes to take;
 * `SystemModelled`: a call to the System program does what lean-svm's model of it says; or else the
   claim made no such call, the drop being free and the new asset's address holding no lamports. Of
   Metaplex Core nothing is assumed.
@@ -373,7 +373,7 @@ theorem claims_setting_can_hold : ∃ (s : SvmState) (c : ClaimAccounts),
     exact Nat.zero_le _
   · show (0x400000008 : UInt64).toNat ≤ 2 ^ 48
     omega
-  · show 1544 ≤ (0x200001000 : UInt64).toNat
+  · show 1552 ≤ (0x200001000 : UInt64).toNat
     omega
   · show (0x200001000 : UInt64).toNat ≤ (0x400000008 : UInt64).toNat
     omega

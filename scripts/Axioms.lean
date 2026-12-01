@@ -4,6 +4,7 @@ import LeanDrop.VerifyChecks
 import LeanDrop.Bytes
 import LeanDrop.VerifyWrites
 import LeanDrop.VerifyCollection
+import LeanDrop.VerifyMinted
 import LeanDrop.VerifyNames
 import LeanDrop.VerifyReceipts
 import LeanDrop.VerifyWindow
@@ -19,6 +20,7 @@ import LeanDrop.VerifyOwn
 import LeanDrop.VerifySends
 import LeanDrop.VerifyAddress
 import LeanDrop.VerifyClaimSends
+import LeanDrop.VerifyNft
 import LeanDrop.VerifyLife
 -- What each theorem rests on: Lean's own axioms at most, and no `sorryAx` anywhere.
 -- The model (LeanDrop.Math): any sequence of claims on a drop
@@ -124,6 +126,11 @@ import LeanDrop.VerifyLife
 -- here as `_native.bv_decide.ax_*` entries), proven again without it
 #print axioms LeanDrop.Bytes.readU64_writeU64_same
 #print axioms LeanDrop.Bytes.readU64_writeU64_disjoint
+-- and likewise the one direction of lean-svm's lemma about comparing two ranges (`sol_memcmp_`) that
+-- a claim's check of its NFT goes by, "the loop gave 0, so the bytes are the same", and a 32-bit
+-- word read back
+#print axioms LeanDrop.Bytes.readU32_writeU32_same
+#print axioms LeanDrop.Bytes.memcmpLoop_zero
 -- What the instructions write (LeanDrop.VerifyWrites). The two about a claim's counts read back what
 -- the claim wrote by those two and not by lean-svm's, so no entry in this file lists a bv_decide axiom
 #print axioms LeanDrop.VerifyWrites.claim_ok
@@ -175,8 +182,20 @@ import LeanDrop.VerifyLife
 #print axioms LeanDrop.VerifyNames.createData_spec
 #print axioms LeanDrop.VerifyNames.createData_run
 #print axioms LeanDrop.VerifyNames.createData_ok
--- That a claim's calls to other programs leave the drop's account alone (LeanDrop.VerifyFrame)
+-- A claim's check of the NFT, after its call to Metaplex Core (LeanDrop.VerifyMinted): everything
+-- `checkMinted` finds of the state it runs in and all it writes, with nothing assumed; the same in
+-- the lengths of a claim; and that it writes only to the 8 bytes of stack it takes. It calls no one,
+-- and nothing is assumed of Core
+#print axioms LeanDrop.VerifyMinted.checkMinted_run
+#print axioms LeanDrop.VerifyMinted.checkMinted_frame
+#print axioms LeanDrop.VerifyMinted.checkMinted_ok
+-- That a claim's calls to other programs leave the drop's account alone (LeanDrop.VerifyFrame), and
+-- so does the check that follows the call to Core, which writes to the stack below the call's own:
+-- the minting is the call and then that check (`mint_run`)
 #print axioms LeanDrop.VerifyFrame.coreCreateSigned_keeps
+#print axioms LeanDrop.VerifyFrame.coreCreateSigned_took
+#print axioms LeanDrop.VerifyFrame.mint_run
+#print axioms LeanDrop.VerifyFrame.mint_keeps
 #print axioms LeanDrop.VerifyFrame.systemTransfer_run
 #print axioms LeanDrop.VerifyFrame.payAndMint_steps
 #print axioms LeanDrop.VerifyFrame.payAndMint_free_eq_mint
@@ -298,7 +317,9 @@ import LeanDrop.VerifyLife
 #print axioms LeanDrop.VerifyCore.cpiAccountWritable_data
 -- a claim: the call it makes to Core in full, the model's `createAsset` when it goes through, what
 -- lean-svm commits of what it writes, and the claim end to end: whichever account its treasury is
--- (`claim_mints`), and with the treasury not the buyer, who then pays it the price
+-- (`claim_mints`), and with the treasury not the buyer, who then pays it the price. (That the asset's
+-- account is Core's, and what it holds, no longer rests on the model: LeanDrop.VerifyNft, below.
+-- The lamports and the collection's counts still do)
 #print axioms LeanDrop.VerifyFrame.createData_handler
 #print axioms LeanDrop.VerifyCore.coreCreateSigned_call
 #print axioms LeanDrop.VerifyCore.createAsset_zero
@@ -433,7 +454,9 @@ import LeanDrop.VerifyLife
 -- in, with the System program as modelled or called at most once; the collection it names as the
 -- drop recorded it and its data spelled out; that no claim goes through on a machine where no call
 -- to Core is answered; and that such a machine can have lean-svm's System program, on which then no
--- claim goes through
+-- claim goes through. (After its call a claim now also writes the answer of its check of the NFT,
+-- to its own stack: `AfterCore` says so, and `claim_run`, which is about a claim around the whole of
+-- `payAndMint`, says what it writes after that, `AfterMint`)
 #print axioms LeanDrop.VerifyClaimSends.coreCreateSigned_sends
 #print axioms LeanDrop.VerifyClaimSends.systemTransfer_keeps
 #print axioms LeanDrop.VerifyClaimSends.claim_run
@@ -445,6 +468,16 @@ import LeanDrop.VerifyLife
 #print axioms LeanDrop.VerifyClaimSends.onlySystem_modelled
 #print axioms LeanDrop.VerifyClaimSends.onlySystem_refuses_core
 #print axioms LeanDrop.VerifyClaimSends.claim_fails_with_only_system
+-- The NFT a claim leaves, whatever Metaplex Core does (LeanDrop.VerifyNft): a claim reads the asset's
+-- account back after its call and does not go through unless it is the NFT it asked for. So of a
+-- claim that goes through, of either kind, with nothing assumed of Core: the asset's account ends
+-- owned by Core's address, and holding exactly the asset of the buyer, in the collection, with the
+-- drop's name and URI for its next number, all as they were when the claim began; the same with the
+-- collection as the drop recorded it and the buyer the signer. Of the System program: as lean-svm
+-- models it, or not called
+#print axioms LeanDrop.VerifyNft.mint_leaves_the_nft
+#print axioms LeanDrop.VerifyNft.claim_leaves_the_nft
+#print axioms LeanDrop.VerifyNft.claim_leaves_an_nft_of_the_drop
 -- A drop and its collection over a whole life, with Core as modelled at every step
 -- (LeanDrop.VerifyLife): what is read from a collection's data, and that it is what the model reads
 -- in memory; what an opening leaves, and what a claim and a handing back each do to the two
@@ -471,6 +504,8 @@ import LeanDrop.VerifyLife
 #print axioms LeanDrop.VerifyLife.ClaimRun.collection_was_cores
 #print axioms LeanDrop.VerifyLife.ClaimRun.step
 #print axioms LeanDrop.VerifyLife.ClaimRun.makes
+-- (and what `ClaimRun.makes` says of the asset's account, of one claim with nothing assumed of Core)
+#print axioms LeanDrop.VerifyLife.claim_leaves_nftOf
 #print axioms LeanDrop.VerifyLife.HandBackRun.collection_was_cores
 #print axioms LeanDrop.VerifyLife.HandBackRun.step
 #print axioms LeanDrop.VerifyLife.Life.opening

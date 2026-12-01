@@ -29,6 +29,14 @@ call the model may let it through. So what is proven is: on a machine whose othe
 System program as lean-svm models it and Core as `LeanDrop.CoreModel` models it, an instruction that
 ends in `.ok` left exactly this.
 
+Three things said here of a claim no longer rest on the model: that the new asset's account is Core's,
+how long its data is, and what that data is (`Claimed.owner`, `.len` and `.data`, and the same three of
+`Minted`). A claim now reads the account back after its call and does not go through unless they are
+so (`LeanDrop.checkMinted`), and `LeanDrop.VerifyNft.claim_leaves_the_nft` proves the three of a claim
+that goes through, whatever program answers at Core's address. The model is still what the rest is
+known by: the lamports of the asset and of the buyer, the collection's counts, and what the model went
+through on.
+
 ## What lean-svm commits of what a called program writes
 
 `sysInvokeSignedC` asks the machine's handler for a return code and a proposed memory, and when the
@@ -1742,7 +1750,11 @@ def nftUri (s : SvmState) (d : UInt64) : List UInt8 :=
 
 /-- What a claim that goes through leaves, with Core as modelled, when its treasury is not its buyer:
 `s` is the state the claim began in and `s'` the state it ended in. (What a claim whose buyer is the
-treasury leaves is `LeanDrop.VerifyOwn.Claimed`: the same, but that no price is paid.) -/
+treasury leaves is `LeanDrop.VerifyOwn.Claimed`: the same, but that no price is paid.)
+
+`owner`, `len` and `data` now hold without the model: a claim checks them after its call to Core, and
+`LeanDrop.VerifyNft.claim_leaves_the_nft` proves those three, as they are stated here, of any program
+that answers at Core's address. -/
 structure Claimed (r : UInt64) (s s' : SvmState) (c : ClaimAccounts) : Prop where
   /-- What the model's `createAsset` went through on. The asset's address had no data and was the
   System program's; and it held no lamports when Core was called, the claim having sent the buyer
@@ -1755,13 +1767,15 @@ structure Claimed (r : UInt64) (s s' : SvmState) (c : ClaimAccounts) : Prop wher
   /-- Its update authority was the address of the account the claim was given as the drop's
   authority. -/
   authority : SameKey s (AccountView.keyPtr c.auth) (AccountView.dataPtr c.collection + 1)
-  /-- The asset is Core's. -/
+  /-- The asset is Core's. (Without the model too: `LeanDrop.VerifyNft.claim_leaves_the_nft`.) -/
   owner : IsCore s' (AccountView.ownerPtr c.asset)
-  /-- Its data is 75 bytes and its name and its URI. -/
+  /-- Its data is 75 bytes and its name and its URI. (Without the model too:
+  `LeanDrop.VerifyNft.claim_leaves_the_nft`.) -/
   len : (s'.readU64 (c.asset + ABI.accDataLenOffset)).toNat
     = 75 + (nftName s (AccountView.dataPtr c.drop)).length
       + (nftUri s (AccountView.dataPtr c.drop)).length
-  /-- And it is an asset owned by the buyer, in the drop's collection, with that name and URI. -/
+  /-- And it is an asset owned by the buyer, in the drop's collection, with that name and URI.
+  (Without the model too: `LeanDrop.VerifyNft.claim_leaves_the_nft`.) -/
   data : s'.readBytes (AccountView.dataPtr c.asset)
       (75 + (nftName s (AccountView.dataPtr c.drop)).length
         + (nftUri s (AccountView.dataPtr c.drop)).length)
@@ -1813,7 +1827,10 @@ structure Claimed (r : UInt64) (s s' : SvmState) (c : ClaimAccounts) : Prop wher
 /-- What a claim that goes through leaves, with Core as modelled, whichever account its treasury is:
 `s` is the state the claim began in and `s'` the state it ended in. It is `Claimed` with the lamports
 said of each of the two cases: a treasury that is not the buyer is paid the price by the buyer; a
-buyer who is the treasury pays no price. Everything else is said once, of both. -/
+buyer who is the treasury pays no price. Everything else is said once, of both.
+
+As in `Claimed`, `owner`, `len` and `data` now hold without the model
+(`LeanDrop.VerifyNft.claim_leaves_the_nft`). -/
 structure Minted (r : UInt64) (s s' : SvmState) (c : ClaimAccounts) : Prop where
   /-- What the model's `createAsset` went through on. The asset's address had no data and was the
   System program's; and it held no lamports when Core was called, the claim having sent the buyer
@@ -1826,13 +1843,15 @@ structure Minted (r : UInt64) (s s' : SvmState) (c : ClaimAccounts) : Prop where
   /-- Its update authority was the address of the account the claim was given as the drop's
   authority. -/
   authority : SameKey s (AccountView.keyPtr c.auth) (AccountView.dataPtr c.collection + 1)
-  /-- The asset is Core's. -/
+  /-- The asset is Core's. (Without the model too: `LeanDrop.VerifyNft.claim_leaves_the_nft`.) -/
   owner : IsCore s' (AccountView.ownerPtr c.asset)
-  /-- Its data is 75 bytes and its name and its URI. -/
+  /-- Its data is 75 bytes and its name and its URI. (Without the model too:
+  `LeanDrop.VerifyNft.claim_leaves_the_nft`.) -/
   len : (s'.readU64 (c.asset + ABI.accDataLenOffset)).toNat
     = 75 + (nftName s (AccountView.dataPtr c.drop)).length
       + (nftUri s (AccountView.dataPtr c.drop)).length
-  /-- And it is an asset owned by the buyer, in the drop's collection, with that name and URI. -/
+  /-- And it is an asset owned by the buyer, in the drop's collection, with that name and URI.
+  (Without the model too: `LeanDrop.VerifyNft.claim_leaves_the_nft`.) -/
   data : s'.readBytes (AccountView.dataPtr c.asset)
       (75 + (nftName s (AccountView.dataPtr c.drop)).length
         + (nftUri s (AccountView.dataPtr c.drop)).length)
@@ -1947,8 +1966,11 @@ theorem claim_mints (r : UInt64) (a0 : AccountView) (n : UInt64) (progId ixPtr :
   have r10 : t0.readU8 (AccountView.dataPtr c.drop + offUriLen)
       = s.readU8 (AccountView.dataPtr c.drop + offUriLen) := hdrop _ (by omega) (by omega)
   -- minting, up to the call
-  obtain ⟨u, accs, data, dataLen, hcall, hspu, haccs, hupu, r0, r1, r2, r3, r4, r5, hbytes, hhu,
-    hdatapos, hdl⟩ := mint_run hmint (hl.of_frame r9 r10) (by omega) (by omega)
+  obtain ⟨u, v, accs, data, dataLen, hcall, hchk, hspu, haccs, hupu, r0, r1, r2, r3, r4, r5, hbytes,
+    hhu, hdatapos, hdl⟩ := mint_run hmint (hl.of_frame r9 r10) (by omega) (by omega)
+  -- the check after the call writes only to the stack, below where the call's own stack ends
+  obtain ⟨hspv, -⟩ := coreCreateSigned_took hcall (by omega)
+  obtain ⟨hsps, -, hfrs⟩ := VerifyMinted.checkMinted_frame hchk (by omega)
   rw [r9, r10, hnum,
     VerifyNames.readBytes_eq_of_mem_eq (s := t0) (t := s)
       (a := AccountView.dataPtr c.drop + offName) (by omega)
@@ -2014,16 +2036,18 @@ theorem claim_mints (r : UInt64) (a0 : AccountView) (n : UInt64) (progId ixPtr :
     show (UInt64.ofNat _).toNat = _
     rw [UInt64.toNat_ofNat']
     omega
-  -- from the call to the end of the claim, nothing of these changes
-  have hend : ∀ x : UInt64, x.toNat < c.coreProg.toNat + lenOf s c.coreProg + 10336 →
-      (x.toNat < c.drop.toNat + 120 ∨ c.drop.toNat + 136 ≤ x.toNat) → s'.mem x = s3.mem x :=
-    fun x h1 h2 => hafter x h1 (by omega)
+  -- from the call to the end of the claim, nothing of these changes: the check that follows the
+  -- call writes to the stack, and the rest of the claim the drop's two counts and the receipt's
+  have hend : ∀ x : UInt64, c.buyer.toNat ≤ x.toNat →
+      x.toNat < c.coreProg.toNat + lenOf s c.coreProg + 10336 →
+      (x.toNat < c.drop.toNat + 120 ∨ c.drop.toNat + 136 ≤ x.toNat) → s'.mem x = v.mem x :=
+    fun x h0 h1 h2 => (hafter x h1 (by omega)).trans (hfrs x (Or.inr (by omega)))
   have elamA : s'.readU64 (c.asset + ABI.accLamportsOffset)
-      = s3.readU64 (c.asset + ABI.accLamportsOffset) :=
-    lamports_congr (by omega) fun x h1 h2 => hend x (by omega) (by omega)
+      = v.readU64 (c.asset + ABI.accLamportsOffset) :=
+    lamports_congr (by omega) fun x h1 h2 => hend x (by omega) (by omega) (by omega)
   have elamB : s'.readU64 (c.buyer + ABI.accLamportsOffset)
-      = s3.readU64 (c.buyer + ABI.accLamportsOffset) :=
-    lamports_congr (by omega) fun x h1 h2 => hend x (by omega) (by omega)
+      = v.readU64 (c.buyer + ABI.accLamportsOffset) :=
+    lamports_congr (by omega) fun x h1 h2 => hend x (by omega) (by omega) (by omega)
   have ulamB : u.readU64 (c.buyer + ABI.accLamportsOffset)
       = t0.readU64 (c.buyer + ABI.accLamportsOffset) :=
     lamports_congr (by omega) fun x h1 h2 => hupu x (by omega)
@@ -2058,11 +2082,12 @@ theorem claim_mints (r : UInt64) (a0 : AccountView) (n : UInt64) (progId ixPtr :
         (by revert h1 h2; aw))
       (fun x h1 h2 => hpu x (by revert h1; aw) (by revert h1 h2; aw) (by revert h1 h2; aw)
         (by revert h1 h2; aw))).mp wauth
-  · exact isCore_of_bytes (s := s') (t := s3) (p := c.asset + 40) (q := c.asset + 40)
+  · exact isCore_of_bytes (s := s') (t := v) (p := c.asset + 40) (q := c.asset + 40)
       (fun i hi => hend _ (by rw [VerifyNames.toNat_add_ofNat _ _ (by aw)]; aw)
+        (by rw [VerifyNames.toNat_add_ofNat _ _ (by aw)]; aw)
         (by rw [VerifyNames.toNat_add_ofNat _ _ (by aw)]; aw)) mowner
-  · have e : s'.readU64 (c.asset + ABI.accDataLenOffset) = s3.readU64 (c.asset + ABI.accDataLenOffset) :=
-      readU64_congr (by aw) fun x h1 h2 => hend x (by revert h1 h2; aw) (by revert h1 h2; aw)
+  · have e : s'.readU64 (c.asset + ABI.accDataLenOffset) = v.readU64 (c.asset + ABI.accDataLenOffset) :=
+      readU64_congr (by aw) fun x h1 h2 => hend x (by revert h1 h2; aw) (by revert h1 h2; aw) (by revert h1 h2; aw)
     rw [e, mlen, hlen64]
   · have kb : u.readBytes (AccountView.keyPtr c.buyer) 32 = s.readBytes (AccountView.keyPtr c.buyer) 32 :=
       VerifyNames.readBytes_eq_of_mem_eq (a := c.buyer + 8) (by aw) fun x h1 h2 =>
@@ -2074,7 +2099,7 @@ theorem claim_mints (r : UInt64) (a0 : AccountView) (n : UInt64) (progId ixPtr :
     rw [kb, kc] at mdata
     rw [← mdata]
     exact VerifyNames.readBytes_eq_of_mem_eq (a := c.asset + 88) (by aw) fun x h1 h2 =>
-      hend x (by revert h1 h2; aw) (by revert h1 h2; aw)
+      hend x (by revert h1 h2; aw) (by revert h1 h2; aw) (by revert h1 h2; aw)
   · rw [elamA, mlam]
   · -- the treasury is not the buyer, who has paid it the price
     intro hne
@@ -2098,19 +2123,19 @@ theorem claim_mints (r : UInt64) (a0 : AccountView) (n : UInt64) (progId ixPtr :
     have elamT : s'.readU64 (c.treasury + ABI.accLamportsOffset)
         = u.readU64 (c.treasury + ABI.accLamportsOffset) :=
       lamports_congr (by omega) fun x h1 h2 =>
-        (hend x (by omega) (by omega)).trans (mframe x (by omega) (by omega) (by omega) (by omega))
+        (hend x (by omega) (by omega) (by omega)).trans (mframe x (by omega) (by omega) (by omega) (by omega))
     rw [elamT, ulamT]
     exact ht
   · have e1 : s'.readU32 (collCounts s (AccountView.dataPtr c.collection))
-        = s3.readU32 (collCounts s (AccountView.dataPtr c.collection)) :=
-      readU32_congr (by omega) fun x h1 h2 => hend x (by omega) (by omega)
+        = v.readU32 (collCounts s (AccountView.dataPtr c.collection)) :=
+      readU32_congr (by omega) fun x h1 h2 => hend x (by omega) (by omega) (by omega)
     have e2 : u.readU32 (collCounts s (AccountView.dataPtr c.collection))
         = s.readU32 (collCounts s (AccountView.dataPtr c.collection)) :=
       readU32_congr (by omega) fun x h1 h2 => hpu x (by omega) (by omega) (by omega) (by omega)
     rw [e1, mminted, e2]
   · have e1 : s'.readU32 (collCounts s (AccountView.dataPtr c.collection) + 4)
-        = s3.readU32 (collCounts s (AccountView.dataPtr c.collection) + 4) :=
-      readU32_congr (by aw) fun x h1 h2 => hend x (by revert h1 h2; aw) (by revert h1 h2; aw)
+        = v.readU32 (collCounts s (AccountView.dataPtr c.collection) + 4) :=
+      readU32_congr (by aw) fun x h1 h2 => hend x (by revert h1 h2; aw) (by revert h1 h2; aw) (by revert h1 h2; aw)
     have e2 : u.readU32 (collCounts s (AccountView.dataPtr c.collection) + 4)
         = s.readU32 (collCounts s (AccountView.dataPtr c.collection) + 4) :=
       readU32_congr (by aw) fun x h1 h2 =>
@@ -2118,11 +2143,12 @@ theorem claim_mints (r : UInt64) (a0 : AccountView) (n : UInt64) (progId ixPtr :
           (by revert h1 h2; aw)
     rw [e1, mheld, e2]
   · intro x h1 h2 h3
-    exact (hend x (by omega) (by omega)).trans ((mframe x (by omega) (by omega) (by omega) h3).trans
-      (hpu x (by omega) (by omega) (by omega) (by omega)))
+    exact (hend x (by omega) (by omega) (by omega)).trans
+      ((mframe x (by omega) (by omega) (by omega) h3).trans
+        (hpu x (by omega) (by omega) (by omega) (by omega)))
   · intro x h1 h2 h3 h4 h5 h6 h7
-    exact (hafter x h2 h7).trans ((mframe x (by omega) h3 h4 h6).trans
-      (hpu x h1 h4 h5 (by omega)))
+    exact ((hafter x h2 h7).trans (hfrs x (Or.inr (by omega)))).trans
+      ((mframe x (by omega) h3 h4 h6).trans (hpu x h1 h4 h5 (by omega)))
 
 /-- **A claim, end to end, with Core as modelled.** On the machine a claim runs on (`Setting`), on a
 drop whose lengths are a drop's (`Lengths`), with the System program as lean-svm models it and
@@ -2158,7 +2184,11 @@ the more for it. That case is `LeanDrop.VerifyOwn.claim_makes_the_nft`, and the 
 `claim_mints`.
 
 This is about Core *as modelled*, and about a claim that goes through: it says what such a claim
-left, not that a claim goes through. -/
+left, not that a claim goes through. The first of the three points above, but for the lamports, is no
+longer the model's alone: that the asset's account is Core's, how long its data is and what its data is
+(`Claimed.owner`, `.len`, `.data`) are proven of any program at Core's address by
+`LeanDrop.VerifyNft.claim_leaves_the_nft`, with none of `CoreModelled`, `CollectionFits` or the
+condition on the buyer's address. -/
 theorem claim_makes_the_nft (r : UInt64) (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
     (ixLen : UInt64) (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧

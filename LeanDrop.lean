@@ -11,6 +11,7 @@ import LeanDrop.VerifyAllowlist
 import LeanDrop.Bytes
 import LeanDrop.VerifyWrites
 import LeanDrop.VerifyCollection
+import LeanDrop.VerifyMinted
 import LeanDrop.VerifyFrame
 import LeanDrop.VerifyPayment
 import LeanDrop.VerifyHandBack
@@ -21,4 +22,5 @@ import LeanDrop.VerifyOwn
 import LeanDrop.VerifySends
 import LeanDrop.VerifyAddress
 import LeanDrop.VerifyClaimSends
+import LeanDrop.VerifyNft
 import LeanDrop.VerifyLife

@@ -8,7 +8,8 @@ which Core collection the NFTs join. Anyone can then claim: they pay the price, 
 Metaplex Core create the next numbered NFT in the collection, owned by them.
 
 - **Mints real Core NFTs from Lean.** The program calls Metaplex Core's `CreateV1` itself, signing as
-  the collection's authority.
+  the collection's authority, and does not take Core's word for the result: it reads the NFT back and
+  refuses the claim unless it is the one it asked for.
 - **Proven counts.** Lean's kernel checks that, over any sequence of instructions, a drop never mints more than
   its cap, counts exactly price × minted as collected, and numbers its NFTs 1, 2, 3, … with no number
   issued twice.
@@ -26,7 +27,7 @@ Metaplex Core create the next numbered NFT in the collection, owned by them.
   write to.
 - **An allowlist,** if the drop wants one: the root of a Merkle tree of wallets is recorded at the
   opening, and each claim proves its buyer is in the tree. The list itself stays off chain.
-- **Small.** 16 KB of sBPF, no heap allocation. A claim costs about 14,700 compute units, nearly all of it
+- **Small.** 17 KB of sBPF, no heap allocation. A claim costs about 14,900 compute units, nearly all of it
   Metaplex Core's, and about 600 more on a drop with a limit per wallet.
 
 > **Experimental and unaudited.** This is a learning project. lean-svm describes itself as for
@@ -69,6 +70,12 @@ A claim mints NFT number `minted + 1`. Its name is the drop's name prefix follow
 (`"Lean Ape #"` gives `Lean Ape #7`), and its URI is the URI prefix, the number and `.json`
 (`https://example.com/apes/7.json`). The buyer signs with a new keypair for the asset, and pays the price
 to the treasury plus the asset's rent and Core's fee (about 0.0027 SOL in the tests).
+
+After Core has answered, the claim reads the new account back and goes through only if it is Core's,
+holds an asset owned by the buyer in the drop's collection with exactly the name and URI that were
+asked for, and nothing more. Anything else is refused with error 6008 and the whole claim undone: no
+price paid, nothing counted. So what a claim leaves as its NFT does not rest on what Core is taken to
+do: it is proven of whatever program answers at Core's address (`claim_leaves_the_nft`).
 
 Both prefixes must be text, which is to say well-formed UTF-8: `Café №` and `https://例え.jp/🦀/` are
 fine, and an opening with any other bytes is refused with error 6007. Core reads a name and a URI as
@@ -236,7 +243,7 @@ wrapper) are passed as Core's own address, which is how Core reads an absent acc
 
 ## What is proven
 
-Twenty layers, all checked by Lean, with no `sorry` and no axiom of our own. Every theorem rests on
+Twenty-one layers, all checked by Lean, with no `sorry` and no axiom of our own. Every theorem rests on
 Lean's `propext`, `Quot.sound` and `Classical.choice` at most: `make proofs` prints what each rests on
 and fails if any names another axiom ([`scripts/axioms.py`](scripts/axioms.py)), and CI runs it.
 
@@ -244,7 +251,8 @@ That includes what a solver would vouch for. lean-svm proves its two lemmas for 
 write with `bv_decide`, a SAT solver whose certificates Lean checks by running compiled code and not in
 the kernel alone, which shows up as 17 more axioms under anything that uses them. Twelve theorems here
 did. [`LeanDrop/Bytes.lean`](LeanDrop/Bytes.lean) proves the same two statements again without the
-solver, and nothing here uses lean-svm's.
+solver, and likewise what is needed of lean-svm's lemma on comparing bytes (`memcmpLoop_zero`), and
+nothing here uses lean-svm's.
 
 **The model** ([`LeanDrop/Math.lean`](LeanDrop/Math.lean)): a drop as four numbers and a claim as a step
 from one drop to the next. Of a drop from the moment it opens, through any number of claims, whether they
@@ -395,7 +403,7 @@ These assume:
 - that the System program's transfer behaves as lean-svm models it (`SystemModelled`). A claim on a free drop
   with nothing at the new NFT's address makes no such call and needs no such assumption, and `systemModelled_with` shows the assumption leaves Core
   free to do anything;
-- that no account's data is over Solana's limit of 10 MiB, that the stack lies below the input with 1,544
+- that no account's data is over Solana's limit of 10 MiB, that the stack lies below the input with 1,552
   bytes free, and that the input is below 2^48, as on Solana (`Setting`);
 - that the prefix lengths recorded in the drop are in range (`Lengths`), which holds of every drop this
   program opened: see above.
@@ -555,6 +563,27 @@ Solana's rule that only the program owning an account writes its data. Nothing o
 time, so "no claim after a handing back" is proven only for a drop that is sold out.
 
 <a name="if-core-is-as-modelled"></a>
+<a name="the-nft-whatever-core-does"></a>
+**The NFT, whatever Core does** ([`LeanDrop/VerifyMinted.lean`](LeanDrop/VerifyMinted.lean),
+[`LeanDrop/VerifyNft.lean`](LeanDrop/VerifyNft.lean)). A claim reads its NFT back after Core has
+answered (`checkMinted`), so this needs no model of Core at all:
+
+- `checkMinted_run`: if the check passes, the account is Core's, 64 bytes longer than the instruction's
+  data, and holds `[1, buyer, 2, collection]` and then the very bytes of the name and URI that were
+  sent. Nothing is assumed for this.
+- `claim_leaves_the_nft`: of a claim that goes through, of either kind, when it ends: the NFT's account
+  is owned by Core's address, and its data is exactly `[1, buyer, 2, collection, name, uri, 0]`, the
+  buyer and the collection being the claim's own and the name and URI the drop's prefixes and the next
+  number. **For any program answering at Core's address.**
+- `claim_leaves_an_nft_of_the_drop`: with the collection as the one the drop recorded, and the buyer as
+  the wallet that signed.
+
+These assume the layout of memory (`Setting`, `Lengths`) and, for a claim that makes any transfer, the
+System program as lean-svm models it. That last is again lean-svm's memory and not Solana: there, a
+System program that could do anything might enlarge what Core may write until it reached the claim's
+own stack, where the bytes it compares with are kept. Only what Core does with lamports, and with the
+collection's counts, still rests on the model below.
+
 **If Core is as modelled** ([`LeanDrop/VerifyCore.lean`](LeanDrop/VerifyCore.lean)). Every layer above
 takes Metaplex Core to do anything at all. This one takes it to do what
 [`LeanDrop/CoreModel.lean`](LeanDrop/CoreModel.lean) says (`CoreModelled`; see
@@ -563,7 +592,8 @@ then leaves in its accounts, from the program's first step to its last:
 
 - `claim_makes_the_nft`: a claim leaves, at the NFT's address, an account of Core's holding exactly
   `[1, buyer, 2, collection, name, uri, 0]`, the name and the URI being the drop's prefixes and the next
-  number. In it are the rent for those bytes and Core's fee. The buyer, if it is not the treasury, has
+  number (which no longer needs the model: see just above). In it are the rent for those bytes and
+  Core's fee. The buyer, if it is not the treasury, has
   less by the price and by what the NFT's account holds, to the lamport, and the treasury has the price
   more; the collection's two counts are one more each. Every other byte of the accounts the claim names is as it was, apart from the drop's
   own two counts. And for it to have gone through, the NFT's address held nothing and the drop's
@@ -685,8 +715,9 @@ accounts Core is given:
 | seeds | `"auth"`, the drop's address, the bump the drop recorded |
 
 `claim_sends` also says what the claim did before that call (`BeforeCore`: the price paid and the NFT's
-address swept, where the System program is as modelled) and after it (`AfterCore`: it wrote the drop's
-two counts and, on a drop with a limit, the buyer's receipt, and nothing else).
+address swept, where the System program is as modelled) and after it (`AfterCore`: it wrote the answer
+of its check of the NFT on its own stack, the drop's two counts and, on a drop with a limit, the buyer's
+receipt, and nothing else).
 `claim_asks_for_the_recorded_collection`: the collection named is the one the drop recorded.
 
 - `Called`: "sent" means lean-svm's own call went through on that memory and that invocation, so Core
@@ -759,9 +790,10 @@ about Core that nothing here answers.
 
 - That the account checks are enough. Each is proven to do what it says; that no misuse gets past them is
   a claim about every possible misuse, which these theorems do not make. The tests try the ones we know.
-- That the real Metaplex Core is the model of it. What a claim, an opening and a handing back leave in
-  Core's accounts is proven of the model ([above](#if-core-is-as-modelled)), which is our reading of
-  Core. That the real Core does the same is tested: `make diff` compares every account after every
+- That the real Metaplex Core is the model of it. What an opening and a handing back leave in Core's
+  accounts, and what a claim leaves there beyond the NFT itself (lamports, the collection's counts), is
+  proven of the model ([above](#if-core-is-as-modelled)), which is our reading of Core. The NFT a
+  claim leaves is proven of [any Core](#the-nft-whatever-core-does). That the real Core does the same is tested: `make diff` compares every account after every
   instruction that goes through, and the tests read each NFT and each collection back from the real Core.
   Where the real Core refuses a call, nothing is proven of it.
 - That Lean's text is Rust's. The check is proven against Lean's definition of well-formed UTF-8, and
@@ -776,7 +808,7 @@ about Core that nothing here answers.
 ## Tests
 
 `make test` runs `build/lean_drop.so` in [LiteSVM](https://github.com/LiteSVM/litesvm) (Agave's runtime)
-beside the real Metaplex Core program, as it is on mainnet: 222 checks.
+beside the real Metaplex Core program, as it is on mainnet: 227 checks.
 
 The runtime is given the features active on mainnet: LiteSVM's own list of them, made on 2026-10-26, and
 the two activated since, which change how a program's memory is mapped and checked
@@ -850,6 +882,13 @@ version of Agave's crates knows: one newer than those is not seen until the crat
   own for another drop, with an account of the program's at no receipt's address, with a receipt that is
   not writable or of the wrong size, and with a receipt on a drop that has no limit. A receipt whose
   address someone sent a lamport to first is made in three steps and then works.
+- **A claim does not take Core's word**: Core's address is given to a stand-in
+  ([`LeanDrop/StandIn.lean`](LeanDrop/StandIn.lean), built for the tests and never deployed) that says
+  yes to everything and leaves at the NFT's address whatever the test tells it to. With the right NFT
+  the claim goes through. With any of 17 others it is refused with error 6008 and nothing is counted:
+  no account at all, an account that is no asset, another owner, an update authority of its own, no
+  collection or another one, another name, number or URI, a length that does not match, a byte more or
+  fewer, something after the URI.
 - **Who can change a claimed NFT**: nobody, while the collection is the program's. Renaming one is refused for whoever opened the drop and paid
   for its collection, for its owner, and for a stranger. And what Core allows on a collection made with a
   keypair: that key alone renames an NFT in it. What an owner can do is burn their own NFT: the
@@ -1053,6 +1092,9 @@ listed above as not proven and which `make diff` tests.
 - The treasury must be an account that already exists if the price is below an account's minimum rent.
 - What a drop counts as collected includes the price of claims its own treasury made, for which no
   lamports moved.
+- A claim accepts exactly the asset Core makes today, byte for byte. If an upgrade of Core ever kept
+  a new asset differently, even by one more byte, every claim would be refused with error 6008 until
+  this program was changed: it fails closed.
 - All of this is what Metaplex Core does today. Core is an upgradeable program, and what it lets a
   collection's update authority, plugins or address do could change. (`scripts/authority.py` on Core's
   address shows its upgrade authority.)

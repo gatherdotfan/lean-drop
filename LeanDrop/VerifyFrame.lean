@@ -1,5 +1,6 @@
 import LeanDrop.VerifyWrites
 import LeanDrop.VerifyNames
+import LeanDrop.VerifyMinted
 
 /-!
 # The rest of the drop's account, verified
@@ -13,7 +14,9 @@ start and the stop.
 writing them it calls two other programs (`payAndMint`): the System program, at most twice, to pay the
 treasury, unless the treasury is the buyer, and to send the buyer whatever lamports are at the new
 asset's address (the sweep: Metaplex Core will not make an asset at an address that holds any); and
-then Metaplex Core, to create the NFT.
+then Metaplex Core, to create the NFT. After that call it reads the new asset's account back
+(`checkMinted`, verified in `LeanDrop.VerifyMinted`), which calls nothing and writes only its answer,
+to 8 bytes of stack it takes.
 In lean-svm's machine a call may change memory, within the bound the runtime enforces
 (`cpiAddrWritable`): only bytes of the accounts the call was given, and of each only its lamports, its
 owner, the length of its data, and its data with the 10240 bytes it may grow by. The drop's account is
@@ -35,8 +38,13 @@ past the drop's.
 * `coreCreateSigned_keeps`: the call to Metaplex Core changes no byte that is outside its own 576
   bytes of stack and clear of the six accounts it passes. Nothing is assumed of what Core does: the
   theorem is about every `cpiHandler`.
+* `coreCreateSigned_took`: and it leaves the stack pointer 576 lower, so the check that follows it
+  writes below those 576 bytes.
 * `payAndMint_steps`: `payAndMint` is the payment, if there is a price and the treasury is not the
-  buyer; the sweep, if there is anything at the asset's address; and the minting (`mint`).
+  buyer; the sweep, if there is anything at the asset's address; and the minting (`mint`), which ends
+  with the check of what Core made. `mint_run`: the minting is the call to Core (`coreCreateSigned`)
+  and then that check (`checkMinted`), of the asset, the buyer and the collection against the very
+  data the call was made with.
 * `mint_keeps`, `payAndMint_free_keeps_drop`: so a free claim with no lamports at the asset's address,
   which pays nothing, sweeps nothing and makes that one call, keeps all 352 bytes of the drop's data.
 * `systemTransfer_run`: a transfer changes only its own 200 bytes of stack and the lamports of the
@@ -76,7 +84,7 @@ past the drop's.
 
 `ClaimChecked`, which every claim that goes through has passed (`claimAccounts_ok`), and `Setting`:
 no account's data is longer than Solana's 10 MiB; the input is below `2^48` and the stack below the
-input, with 1544 bytes to take. That is all `Setting` says: it is about the machine, and nothing in it
+input, with 1552 bytes to take. That is all `Setting` says: it is about the machine, and nothing in it
 is about what the drop's account holds.
 
 Of the drop, the theorems about a claim's calls take `LeanDrop.VerifyNames.Lengths` of the state the
@@ -111,7 +119,8 @@ They are about lean-svm's model of the runtime's bound on a callee, not about th
 nothing of what the calls do to the other seven accounts, but that the sweep leaves the asset no
 lamports in the program's memory: not that the buyer has them after, nor what Core finds at the
 asset's address on a real validator. (How many lamports the two transfers move, and to whom, is
-`LeanDrop.VerifyPayment`.)
+`LeanDrop.VerifyPayment`. What the asset's account holds when the claim ends, which a claim checks
+after its call, is `LeanDrop.VerifyNft.claim_leaves_the_nft`.)
 
 The theorems about the drop's lengths are each about one instruction that goes through, in lean-svm's
 machine: `Lengths` at its end, given, for a claim or a handing back, `Lengths` at its beginning. They
@@ -129,6 +138,7 @@ namespace LeanDrop.VerifyFrame
 open LeanSVM LeanSVM.CPI LeanDrop.Verify LeanDrop.VerifyChecks LeanDrop.VerifyReceipts
   LeanDrop.VerifyWindow LeanDrop.VerifyAllowlist LeanDrop.VerifyWrites
 open LeanDrop.VerifyNames (Lengths createV1 decimal dotJson)
+open LeanDrop.VerifyMinted (checkMinted_frame)
 
 /-- Address arithmetic: sums of addresses read as natural numbers, then `omega`. -/
 local macro "aw" : tactic =>
@@ -503,7 +513,117 @@ theorem coreCreateSigned_keeps {accs data dataLen dropKey : UInt64} {bump : UInt
   · rw [e4]; exact info_clear I4 hmem R4 c40 (by omega) hx _
   · rw [e5]; exact info_clear I5 hmem R5 c0 (by omega) hx _
 
-/-! ## Minting: the instruction's data, the six accounts, the call -/
+/-- A call leaves the stack pointer and the model of the other programs as they were, whatever it
+answers. -/
+theorem sysInvoke_sp {ix infos n sp sl rc : UInt64} {s s' : SvmState}
+    (h : sysInvokeSignedC ix infos n sp sl s = .ok rc s') :
+    s'.stackSp = s.stackSp ∧ s'.cpiHandler = s.cpiHandler := by
+  unfold sysInvokeSignedC at h
+  split at h
+  · cases h; exact ⟨rfl, rfl⟩
+  · dsimp only at h
+    split at h
+    · cases h; exact ⟨rfl, rfl⟩
+    · cases h; exact ⟨rfl, rfl⟩
+
+/-- The call to Metaplex Core takes 576 bytes of stack and does not give them back, and leaves the
+model of the other programs as it was, whatever Core does. So what a claim does after that call, it
+does with the stack pointer 576 below where the call began. -/
+theorem coreCreateSigned_took {accs data dataLen dropKey : UInt64} {bump : UInt8}
+    {s s' : SvmState} (h : coreCreateSigned accs data dataLen dropKey bump s = .ok () s')
+    (hsp : 576 ≤ s.stackSp.toNat) :
+    s'.stackSp.toNat + 576 = s.stackSp.toNat ∧ s'.cpiHandler = s.cpiHandler := by
+  unfold coreCreateSigned at h
+  obtain ⟨coreProg, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU64_ok h1
+  obtain ⟨asset, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU64_ok h1
+  obtain ⟨collection, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU64_ok h1
+  obtain ⟨auth, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU64_ok h1
+  obtain ⟨buyer, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU64_ok h1
+  obtain ⟨sysProg, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU64_ok h1
+  clear h1
+  obtain ⟨buf, s1, ha, h⟩ := bind_ok h
+  obtain ⟨hb, hsp1, -, hh1⟩ := stackAlloc_ok (k := 576) ha (by decide) rfl hsp
+  clear ha
+  have hlt := s.stackSp.toNat_lt
+  have hB3 : buf.toNat + 576 ≤ 2 ^ 64 := by omega
+  -- the eight account metas
+  obtain ⟨_, t1, m1, h⟩ := bind_ok h
+  obtain ⟨_, t2, m2, h⟩ := bind_ok h
+  obtain ⟨_, t3, m3, h⟩ := bind_ok h
+  obtain ⟨_, t4, m4, h⟩ := bind_ok h
+  obtain ⟨_, t5, m5, h⟩ := bind_ok h
+  obtain ⟨_, t6, m6, h⟩ := bind_ok h
+  obtain ⟨_, t7, m7, h⟩ := bind_ok h
+  obtain ⟨_, t8, m8, h⟩ := bind_ok h
+  have M : Touch s1 t8 buf.toNat (buf.toNat + 576) :=
+    (((((((writeMeta_touch m1 (n := buf.toNat + 40) (by aw) (by omega) (by omega) hB3).trans
+      (writeMeta_touch m2 (n := buf.toNat + 56) (by aw) (by omega) (by omega) hB3)).trans
+      (writeMeta_touch m3 (n := buf.toNat + 72) (by aw) (by omega) (by omega) hB3)).trans
+      (writeMeta_touch m4 (n := buf.toNat + 88) (by aw) (by omega) (by omega) hB3)).trans
+      (writeMeta_touch m5 (n := buf.toNat + 104) (by aw) (by omega) (by omega) hB3)).trans
+      (writeMeta_touch m6 (n := buf.toNat + 120) (by aw) (by omega) (by omega) hB3)).trans
+      (writeMeta_touch m7 (n := buf.toNat + 136) (by aw) (by omega) (by omega) hB3)).trans
+      (writeMeta_touch m8 (n := buf.toNat + 152) (by aw) (by omega) (by omega) hB3)
+  clear m1 m2 m3 m4 m5 m6 m7 m8
+  -- the six account infos
+  obtain ⟨_, u1, i0, h⟩ := bind_ok h
+  obtain ⟨X0, -⟩ := writeAccountInfo_run i0 (n := buf.toNat + 168) (by aw) (by omega)
+  obtain ⟨_, u2, i1, h⟩ := bind_ok h
+  obtain ⟨X1, -⟩ := writeAccountInfo_run i1 (n := buf.toNat + 224) (by aw) (by omega)
+  obtain ⟨_, u3, i2, h⟩ := bind_ok h
+  obtain ⟨X2, -⟩ := writeAccountInfo_run i2 (n := buf.toNat + 280) (by aw) (by omega)
+  obtain ⟨_, u4, i3, h⟩ := bind_ok h
+  obtain ⟨X3, -⟩ := writeAccountInfo_run i3 (n := buf.toNat + 336) (by aw) (by omega)
+  obtain ⟨_, u5, i4, h⟩ := bind_ok h
+  obtain ⟨X4, -⟩ := writeAccountInfo_run i4 (n := buf.toNat + 392) (by aw) (by omega)
+  obtain ⟨_, u6, i5, h⟩ := bind_ok h
+  obtain ⟨X5, -⟩ := writeAccountInfo_run i5 (n := buf.toNat + 448) (by aw) (by omega)
+  clear i0 i1 i2 i3 i4 i5
+  -- the instruction
+  obtain ⟨_, v1, wi, h⟩ := bind_ok h
+  obtain ⟨XI, -, -⟩ := writeInstruction_run wi (n := buf.toNat) rfl (by omega)
+  clear wi
+  -- the signer seeds
+  obtain ⟨_, v2, w1, h⟩ := bind_ok h
+  obtain ⟨_, v3, w2, h⟩ := bind_ok h
+  obtain ⟨_, v4, w3, h⟩ := bind_ok h
+  obtain ⟨_, v5, w4, h⟩ := bind_ok h
+  obtain ⟨_, v6, w5, h⟩ := bind_ok h
+  obtain ⟨_, v7, w6, h⟩ := bind_ok h
+  obtain ⟨_, v8, w7, h⟩ := bind_ok h
+  obtain ⟨_, v9, w8, h⟩ := bind_ok h
+  obtain ⟨_, v10, w9, h⟩ := bind_ok h
+  obtain ⟨_, v11, w10, h⟩ := bind_ok h
+  have XS : Touch v1 v11 (buf.toNat + 504) (buf.toNat + 576) :=
+    (((((((((storeU32_touch w1 (by aw) (by aw) hB3).trans
+      (storeU8_touch w2 (by aw) (by aw))).trans
+      (storeU64_touch w3 (by aw) (by aw) hB3)).trans
+      (storeU64_touch w4 (by aw) (by aw) hB3)).trans
+      (storeU64_touch w5 (by aw) (by aw) hB3)).trans
+      (storeU64_touch w6 (by aw) (by aw) hB3)).trans
+      (storeU64_touch w7 (by aw) (by aw) hB3)).trans
+      (storeU64_touch w8 (by aw) (by aw) hB3)).trans
+      (storeU64_touch w9 (by aw) (by aw) hB3)).trans
+      (storeU64_touch w10 (by aw) (by aw) hB3)
+  clear w1 w2 w3 w4 w5 w6 w7 w8 w9 w10
+  have R : Touch s1 v11 buf.toNat (buf.toNat + 576) :=
+    ((((((((M.trans (X0.mono (by omega) (by omega))).trans (X1.mono (by omega) (by omega))).trans
+      (X2.mono (by omega) (by omega))).trans (X3.mono (by omega) (by omega))).trans
+      (X4.mono (by omega) (by omega))).trans (X5.mono (by omega) (by omega))).trans
+      (XI.mono (by omega) (by omega))).trans (XS.mono (by omega) (by omega)))
+  -- the call
+  obtain ⟨rc, v12, hinv, h⟩ := bind_ok h
+  obtain ⟨-, rfl⟩ := require_ok' h
+  obtain ⟨hsp12, hh12⟩ := sysInvoke_sp hinv
+  exact ⟨by rw [hsp12, R.sp, hsp1]; exact hb, hh12.trans (R.handler.trans hh1)⟩
+
+/-! ## Minting: the instruction's data, the six accounts, the call, the check -/
 
 theorem Clear.of_len {t t' : SvmState} {lo hi lo' hi' : Nat} {A x : UInt64} (h : Clear t lo hi A x)
     (hlen : t'.readU64 (A + ABI.accDataLenOffset) = t.readU64 (A + ABI.accDataLenOffset))
@@ -598,8 +718,9 @@ theorem createData_handler {data d number len : UInt64} {s s' : SvmState}
     storeU32_handler h5, storeU8_handler h4, storeU8_handler h3, e2, e1]
 
 /-- The last of `payAndMint`, once the price is paid and the asset's address swept: the instruction's
-data (`createData`), the six accounts, and the call to Metaplex Core. `payAndMint_eq` is that
-`payAndMint` ends so. -/
+data (`createData`), the six accounts, the call to Metaplex Core, and the check that the asset's
+account is now the NFT that was asked for (`checkMinted`). `payAndMint_eq` is that `payAndMint` ends
+so. -/
 def mint (c : ClaimAccounts) (number : UInt64) : SolanaM Unit := do
   let d := AccountView.dataPtr c.drop
   let bump ← loadU8 d offBump
@@ -613,6 +734,7 @@ def mint (c : ClaimAccounts) (number : UInt64) : SolanaM Unit := do
   storeU64 accs 32 c.buyer
   storeU64 accs 40 c.sysProg
   coreCreateSigned accs data dataLen (AccountView.keyPtr c.drop) bump
+  checkMinted c.asset c.buyer c.collection data dataLen
 
 /-- `payAndMint` is three things one after another: the payment, if there is a price and the treasury
 is not the buyer; the sweep, if there is anything at the asset's address once that is paid; and
@@ -634,8 +756,8 @@ theorem lamports_ok {acc : AccountView} {v : UInt64} {s s' : SvmState}
 /-- A `payAndMint` that goes through, step by step. From `s` to `s1` it paid the treasury; or the
 price is 0, or the treasury is the buyer, who would be paying themselves, and it did nothing. From
 `s1` to `s2` it sent the buyer what was at the asset's address, or there was nothing there and it did
-nothing; and from `s2` it minted. So it calls the System program at most twice, and then Metaplex
-Core once. -/
+nothing; and from `s2` it minted, and checked what was minted (`mint`). So it calls the System program
+at most twice, and then Metaplex Core once. -/
 theorem payAndMint_steps {c : ClaimAccounts} {number price : UInt64} {s s' : SvmState}
     (h : payAndMint c number price s = .ok () s') :
     ∃ s1 s2 : SvmState,
@@ -702,23 +824,26 @@ theorem payAndMint_own_eq_mint {c : ClaimAccounts} {number price : UInt64} {s : 
     payAndMint c number price s = mint c number s :=
   payAndMint_unpaid_eq_mint (by simp [hown]) hnone
 
-/-- Minting, up to the call to Metaplex Core. It takes 296 bytes of stack and writes only there: the
-instruction's data and the addresses of the six accounts, of which the second is the asset's. The
-call is made in `u`, where everything above the stack is as it was, and where the instruction's data
-is Core's `CreateV1` for the name and the URI of NFT `number` of the drop as it is in `t`
-(`LeanDrop.VerifyNames.createData_spec`). The model of the other programs is as it was; the data is
-the 72 bytes above the six addresses, and no more than 216 bytes of it. The stack is the 872 bytes
-below the stack pointer; the drop's data is above it and its two prefixes are no longer than a drop
-opens with (`Lengths`). -/
+/-- Minting, up to the call to Metaplex Core, and what follows the call. It takes 296 bytes of stack
+and writes only there: the instruction's data and the addresses of the six accounts, of which the
+second is the asset's. The call is made in `u`, where everything above the stack is as it was, and
+where the instruction's data is Core's `CreateV1` for the name and the URI of NFT `number` of the drop
+as it is in `t` (`LeanDrop.VerifyNames.createData_spec`). The model of the other programs is as it
+was; the data is the 72 bytes above the six addresses, and no more than 216 bytes of it. The call
+leaves `v`, and from `v` the check of what Core made (`checkMinted`, of the asset, the buyer and the
+collection, against that same data) goes through and leaves `s'`. The stack is the 872 bytes below the
+stack pointer; the drop's data is above it and its two prefixes are no longer than a drop opens with
+(`Lengths`). -/
 theorem mint_run {c : ClaimAccounts} {number : UInt64} {t s' : SvmState}
     (h : mint c number t = .ok () s')
     (hl : Lengths t (AccountView.dataPtr c.drop))
     (hsp : 872 ≤ t.stackSp.toNat)
     (hd : t.stackSp.toNat ≤ (AccountView.dataPtr c.drop).toNat ∧
       (AccountView.dataPtr c.drop).toNat + 352 ≤ 2 ^ 64) :
-    ∃ (u : SvmState) (accs data dataLen : UInt64),
+    ∃ (u v : SvmState) (accs data dataLen : UInt64),
       coreCreateSigned accs data dataLen (AccountView.keyPtr c.drop)
-        (t.readU8 (AccountView.dataPtr c.drop + offBump)) u = .ok () s' ∧
+        (t.readU8 (AccountView.dataPtr c.drop + offBump)) u = .ok () v ∧
+      checkMinted c.asset c.buyer c.collection data dataLen v = .ok () s' ∧
       u.stackSp.toNat + 296 = t.stackSp.toNat ∧ accs.toNat = u.stackSp.toNat ∧
       (∀ y : UInt64, t.stackSp.toNat ≤ y.toNat → u.mem y = t.mem y) ∧
       u.readU64 (accs + 0) = c.coreProg ∧ u.readU64 (accs + 8) = c.asset ∧
@@ -806,18 +931,19 @@ theorem mint_run {c : ClaimAccounts} {number : UInt64} {t s' : SvmState}
     rw [← hbytes]
     exact VerifyNames.readBytes_eq_of_mem_eq (by omega) fun x h1 h2 =>
       (T0.frame x (by omega)).trans (by rw [hmem3])
-  exact ⟨u6, accs, data, dataLen, h, by omega, hsp6.symm, hup, r0, r1, r2, r3, r4, r5, hbytes',
-    T0.handler.trans (hh3.trans (hh2.trans hh1)), by omega, hlen⟩
+  obtain ⟨_, v, hcall, hchk⟩ := bind_ok h
+  exact ⟨u6, v, accs, data, dataLen, hcall, hchk, by omega, hsp6.symm, hup, r0, r1, r2, r3, r4, r5,
+    hbytes', T0.handler.trans (hh3.trans (hh2.trans hh1)), by omega, hlen⟩
 
 /-- **Minting keeps every byte above the stack that is clear of the six accounts Core is given.**
 This is all of `payAndMint` but the payment and the sweep: the instruction's data (`createData`), the
-six accounts, and the call to Metaplex Core, for any model of Core. The stack is the 872 bytes below
-the stack pointer; the drop's data is above it and its two prefixes are no longer than a drop opens
-with. -/
+six accounts, the call to Metaplex Core, for any model of Core, and the check of what Core made, which
+writes only to the stack. The stack is the 880 bytes below the stack pointer; the drop's data is above
+it and its two prefixes are no longer than a drop opens with. -/
 theorem mint_keeps {c : ClaimAccounts} {number : UInt64} {t s' : SvmState}
     (h : mint c number t = .ok () s')
     (hl : Lengths t (AccountView.dataPtr c.drop))
-    (hsp : 872 ≤ t.stackSp.toNat)
+    (hsp : 880 ≤ t.stackSp.toNat)
     (hd : t.stackSp.toNat ≤ (AccountView.dataPtr c.drop).toNat ∧
       (AccountView.dataPtr c.drop).toNat + 352 ≤ 2 ^ 64)
     (x : UInt64) (hx : t.stackSp.toNat ≤ x.toNat)
@@ -831,9 +957,13 @@ theorem mint_keeps {c : ClaimAccounts} {number : UInt64} {t s' : SvmState}
   have k4 := hclear c.buyer (by simp)
   have k5 := hclear c.sysProg (by simp)
   clear hclear
-  obtain ⟨u6, accs, data, dataLen, h, hsp6', hsp6, hup, r0, r1, r2, r3, r4, r5, -⟩ :=
-    mint_run h hl hsp hd
+  obtain ⟨u6, v, accs, data, dataLen, h, hchk, hsp6', hsp6, hup, r0, r1, r2, r3, r4, r5, -⟩ :=
+    mint_run h hl (by omega) hd
   replace hsp6 := hsp6.symm
+  -- the check after the call writes only below where the call's stack ends
+  obtain ⟨hspv, -⟩ := coreCreateSigned_took h (by rw [hsp6]; omega)
+  obtain ⟨hsps, -, hfrs⟩ := checkMinted_frame hchk (by omega)
+  refine (hfrs x (by omega)).trans ?_
   have hlen : ∀ A : UInt64, t.stackSp.toNat ≤ A.toNat + 80 → A.toNat + 88 ≤ 2 ^ 64 →
       u6.readU64 (A + ABI.accDataLenOffset) = t.readU64 (A + ABI.accDataLenOffset) := by
     intro A h1 h2
@@ -913,12 +1043,13 @@ structure Setting (s : SvmState) (c : ClaimAccounts) : Prop where
     (s.readU64 (A + ABI.accDataLenOffset)).toNat ≤ 10485760
   /-- the instruction's input is low in the address space (Solana puts it at `0x400000000`) -/
   low : c.buyer.toNat ≤ 2 ^ 48
-  /-- the stack is below the input (Solana puts it at `0x200000000`), with room for the 1544 bytes
+  /-- the stack is below the input (Solana puts it at `0x200000000`), with room for the 1552 bytes
   a claim takes of it: 40 for the clock, 120 for the check of a proof against the allowlist, 112 for
   the check of a receipt's address, 200 for the payment, 200 for the sweep of the asset's address
   (lean-svm's `systemTransfer` does not give back the stack it takes, so the two transfers take 400
-  between them), 224 and 24 for the instruction's data, 48 and 576 for the call to Metaplex Core -/
-  room : 1544 ≤ s.stackSp.toNat
+  between them), 224 and 24 for the instruction's data, 48 and 576 for the call to Metaplex Core, and
+  8 for the check of what Core made -/
+  room : 1552 ≤ s.stackSp.toNat
   stack : s.stackSp.toNat ≤ c.buyer.toNat
 
 /-- The accounts of a claim one after another, each entry (its 88 bytes of header, its data and the
@@ -1061,7 +1192,7 @@ theorem dataPtr_toNat {A : AccountView} (h : A.toNat + 88 < 2 ^ 64) :
 stack is below them with room. -/
 theorem mint_keeps_drop_of_layout {c : ClaimAccounts} {number : UInt64} {s s' : SvmState}
     (h : mint c number s = .ok () s') (L : Layout s c)
-    (hroom : 872 ≤ s.stackSp.toNat) (hstack : s.stackSp.toNat ≤ c.buyer.toNat)
+    (hroom : 880 ≤ s.stackSp.toNat) (hstack : s.stackSp.toNat ≤ c.buyer.toNat)
     (hl : Lengths s (AccountView.dataPtr c.drop)) :
     ∀ x : UInt64, (AccountView.dataPtr c.drop).toNat ≤ x.toNat →
       x.toNat < (AccountView.dataPtr c.drop).toNat + 352 → s'.mem x = s.mem x := by
@@ -1078,7 +1209,7 @@ theorem mint_keeps_drop_of_layout {c : ClaimAccounts} {number : UInt64} {s s' : 
 accounts are laid out as a claim's are and the stack is below them with room. -/
 theorem payAndMint_free_keeps_drop_of_layout {c : ClaimAccounts} {number : UInt64} {s s' : SvmState}
     (h : payAndMint c number 0 s = .ok () s') (L : Layout s c)
-    (hroom : 872 ≤ s.stackSp.toNat) (hstack : s.stackSp.toNat ≤ c.buyer.toNat)
+    (hroom : 880 ≤ s.stackSp.toNat) (hstack : s.stackSp.toNat ≤ c.buyer.toNat)
     (hl : Lengths s (AccountView.dataPtr c.drop))
     (hnone : s.readU64 (c.asset + ABI.accLamportsOffset) = 0) :
     ∀ x : UInt64, (AccountView.dataPtr c.drop).toNat ≤ x.toNat →
@@ -1526,7 +1657,7 @@ theorem payAndMint_to_mint {c : ClaimAccounts} {number price : UInt64} {s s' : S
 stack is below them with room, and the System program's account is the System program's. -/
 theorem payAndMint_keeps_drop_of_layout {c : ClaimAccounts} {number price : UInt64} {s s' : SvmState}
     (h : payAndMint c number price s = .ok () s') (L : Layout s c)
-    (hroom : 1272 ≤ s.stackSp.toNat) (hstack : s.stackSp.toNat ≤ c.buyer.toNat)
+    (hroom : 1280 ≤ s.stackSp.toNat) (hstack : s.stackSp.toNat ≤ c.buyer.toNat)
     (hl : Lengths s (AccountView.dataPtr c.drop))
     (hsys : IsSystem s (AccountView.keyPtr c.sysProg)) (hmodel : SystemModelled s) :
     ∀ x : UInt64, (AccountView.dataPtr c.drop).toNat ≤ x.toNat →
@@ -1579,12 +1710,13 @@ are laid out as a claim's are, the stack is below them with room, and the System
 the System program's. -/
 theorem payAndMint_sweeps_the_asset_of_layout {c : ClaimAccounts} {number price : UInt64}
     {s s' : SvmState} (h : payAndMint c number price s = .ok () s') (L : Layout s c)
-    (hroom : 1272 ≤ s.stackSp.toNat) (hstack : s.stackSp.toNat ≤ c.buyer.toNat)
+    (hroom : 1280 ≤ s.stackSp.toNat) (hstack : s.stackSp.toNat ≤ c.buyer.toNat)
     (hl : Lengths s (AccountView.dataPtr c.drop))
     (hsys : IsSystem s (AccountView.keyPtr c.sysProg)) (hmodel : SystemModelled s) :
-    ∃ (t : SvmState) (accs data dataLen : UInt64),
+    ∃ (t v : SvmState) (accs data dataLen : UInt64),
       coreCreateSigned accs data dataLen (AccountView.keyPtr c.drop)
-        (s.readU8 (AccountView.dataPtr c.drop + offBump)) t = .ok () s' ∧
+        (s.readU8 (AccountView.dataPtr c.drop + offBump)) t = .ok () v ∧
+      checkMinted c.asset c.buyer c.collection data dataLen v = .ok () s' ∧
       t.readU64 (accs + 8) = c.asset ∧
       t.readU64 (c.asset + ABI.accLamportsOffset) = 0 := by
   obtain ⟨t0, hmint, hsp1, hsp2, hz, hfr⟩ := payAndMint_to_mint h L (by omega) hstack hsys hmodel
@@ -1595,12 +1727,12 @@ theorem payAndMint_sweeps_the_asset_of_layout {c : ClaimAccounts} {number price 
   have hdrop : ∀ k : UInt64, k.toNat < 352 →
       t0.mem (c.drop + 88 + k) = s.mem (c.drop + 88 + k) :=
     fun k hk => hfr _ (by aw) (by aw) (by aw) (by aw)
-  obtain ⟨u, accs, data, dataLen, hcall, -, -, hup, -, r1, -, -, -, -, -⟩ := mint_run hmint
+  obtain ⟨u, v, accs, data, dataLen, hcall, hchk, -, -, hup, -, r1, -, -, -, -, -⟩ := mint_run hmint
     (hl.of_frame (hdrop 9 (by decide)) (hdrop 10 (by decide))) (by omega) (by omega)
   have hbump : t0.readU8 (AccountView.dataPtr c.drop + offBump)
       = s.readU8 (AccountView.dataPtr c.drop + offBump) := hdrop 8 (by decide)
   rw [hbump] at hcall
-  refine ⟨u, accs, data, dataLen, hcall, r1, ?_⟩
+  refine ⟨u, v, accs, data, dataLen, hcall, hchk, r1, ?_⟩
   rw [← hz]
   exact readU64_congr (by show (c.asset + 72).toNat + 8 ≤ _; aw) fun y hy _ =>
     hup y (by revert hy; show (c.asset + 72).toNat ≤ _ → _; aw)
@@ -1615,14 +1747,16 @@ them, are 0: whatever was at that address when the claim began.
 This is about the state `coreCreateSigned` begins in. Before its call it writes only to its own 576
 bytes of stack (`coreCreateSigned_keeps`), which the asset's account is not in. And it is about the
 program's memory in lean-svm's machine, where the System program's transfer writes the payer's new
-lamports back; what Core then does with the account is Core's. -/
+lamports back; what Core then does with the account is Core's. (`v` is the state the call left, and
+`payAndMint` ends, in `s'`, with its check of what Core made, from `v`: `checkMinted`.) -/
 theorem payAndMint_sweeps_the_asset {a0 : AccountView} {progId : Ptr} {c : ClaimAccounts}
     {number price : UInt64} {s s' : SvmState} (h : payAndMint c number price s = .ok () s')
     (hc : ClaimChecked s a0 progId c) (hs : Setting s c)
     (hl : Lengths s (AccountView.dataPtr c.drop)) (hmodel : SystemModelled s) :
-    ∃ (t : SvmState) (accs data dataLen : UInt64),
+    ∃ (t v : SvmState) (accs data dataLen : UInt64),
       coreCreateSigned accs data dataLen (AccountView.keyPtr c.drop)
-        (s.readU8 (AccountView.dataPtr c.drop + offBump)) t = .ok () s' ∧
+        (s.readU8 (AccountView.dataPtr c.drop + offBump)) t = .ok () v ∧
+      checkMinted c.asset c.buyer c.collection data dataLen v = .ok () s' ∧
       t.readU64 (accs + 8) = c.asset ∧
       t.readU64 (c.asset + ABI.accLamportsOffset) = 0 := by
   have h1 := hs.room
@@ -1683,16 +1817,19 @@ theorem payAndMint_nothing_to_sweep {a0 : AccountView} {progId : Ptr} {c : Claim
 /-- The instruction's data Metaplex Core is called with, in any state where the accounts are laid out
 as a claim's are, the stack is below them with room, and the drop's lengths are a drop's. Either the
 System program's account is the System program's and it is as lean-svm models it, or the claim is free
-and there is nothing at the asset's address, which is when `payAndMint` does not call it. -/
+and there is nothing at the asset's address, which is when `payAndMint` does not call it. The call
+leaves `v`, and `payAndMint` ends with its check of what Core made, from `v` to `s'`, against that
+same data. -/
 theorem payAndMint_names_the_nft_of_layout {c : ClaimAccounts} {number price : UInt64}
     {s s' : SvmState} (h : payAndMint c number price s = .ok () s') (L : Layout s c)
-    (hroom : 1272 ≤ s.stackSp.toNat) (hstack : s.stackSp.toNat ≤ c.buyer.toNat)
+    (hroom : 1280 ≤ s.stackSp.toNat) (hstack : s.stackSp.toNat ≤ c.buyer.toNat)
     (hl : Lengths s (AccountView.dataPtr c.drop))
     (hm : (IsSystem s (AccountView.keyPtr c.sysProg) ∧ SystemModelled s) ∨
       (price = 0 ∧ s.readU64 (c.asset + ABI.accLamportsOffset) = 0)) :
-    ∃ (t : SvmState) (accs data dataLen : UInt64),
+    ∃ (t v : SvmState) (accs data dataLen : UInt64),
       coreCreateSigned accs data dataLen (AccountView.keyPtr c.drop)
-        (s.readU8 (AccountView.dataPtr c.drop + offBump)) t = .ok () s' ∧
+        (s.readU8 (AccountView.dataPtr c.drop + offBump)) t = .ok () v ∧
+      checkMinted c.asset c.buyer c.collection data dataLen v = .ok () s' ∧
       t.readBytes data dataLen.toNat = createV1
         (s.readBytes (AccountView.dataPtr c.drop + offName)
           (s.readU8 (AccountView.dataPtr c.drop + offNameLen)).toNat ++ decimal number.toNat)
@@ -1736,11 +1873,11 @@ theorem payAndMint_names_the_nft_of_layout {c : ClaimAccounts} {number price : U
       = s.readU8 (AccountView.dataPtr c.drop + offUriLen) := hdrop _ (by omega) (by omega)
   have r8 : t0.readU8 (AccountView.dataPtr c.drop + offBump)
       = s.readU8 (AccountView.dataPtr c.drop + offBump) := hdrop _ (by omega) (by omega)
-  obtain ⟨u, accs, data, dataLen, hcall, -, -, -, -, -, -, -, -, -, hbytes, -⟩ := mint_run hmint
-    (hl.of_frame r9 r10) (by omega) (by omega)
+  obtain ⟨u, v, accs, data, dataLen, hcall, hchk, -, -, -, -, -, -, -, -, -, hbytes, -⟩ :=
+    mint_run hmint (hl.of_frame r9 r10) (by omega) (by omega)
   rw [r8] at hcall
   rw [r9, r10] at hbytes
-  refine ⟨u, accs, data, dataLen, hcall, ?_⟩
+  refine ⟨u, v, accs, data, dataLen, hcall, hchk, ?_⟩
   rw [hbytes,
     VerifyNames.readBytes_eq_of_mem_eq (s := t0) (t := s)
       (a := AccountView.dataPtr c.drop + offName) (by omega)
@@ -1768,7 +1905,7 @@ theorem claim_around_its_calls (a0 : AccountView) (n : UInt64) (progId ixPtr : P
       payAndMint c number (s.readU64 (AccountView.dataPtr c.drop + offPrice)) t = .ok () s3 ∧
       number.toNat = (s.readU64 (AccountView.dataPtr c.drop + offMinted)).toNat + 1 ∧
       (Setting s c → Lengths s (AccountView.dataPtr c.drop) →
-        Layout t c ∧ 1272 ≤ t.stackSp.toNat ∧ t.stackSp.toNat ≤ c.buyer.toNat ∧
+        Layout t c ∧ 1280 ≤ t.stackSp.toNat ∧ t.stackSp.toNat ≤ c.buyer.toNat ∧
         Lengths t (AccountView.dataPtr c.drop) ∧
         t.cpiHandler = s.cpiHandler ∧
         (∀ y : UInt64, c.buyer.toNat ≤ y.toNat → t.mem y = s.mem y) ∧
@@ -1947,13 +2084,13 @@ theorem claim_sweeps_the_asset (a0 : AccountView) (n : UInt64) (progId ixPtr : P
   have l7 := L.coreProg
   have l8 := L.top
   have hlt := c.auth.toNat_lt
-  obtain ⟨t, accs, data, dataLen, hcall, hacc, hz⟩ :=
+  obtain ⟨t, v, accs, data, dataLen, hcall, -, hacc, hz⟩ :=
     payAndMint_sweeps_the_asset_of_layout hpm Lt hroom hstack hlt'
       (isSystem_of_frame hc.system (by omega) fun y hy _ => hup y (by omega)) (hm.of_handler wh)
   have hbump : t0.readU8 (AccountView.dataPtr c.drop + offBump)
       = s.readU8 (AccountView.dataPtr c.drop + offBump) := hup _ (by show _ ≤ (c.drop + 88 + 8).toNat; aw)
   rw [hbump] at hcall
-  exact ⟨t, s3, accs, data, dataLen, hcall, hacc, hz⟩
+  exact ⟨t, v, accs, data, dataLen, hcall, hacc, hz⟩
 
 /-- In particular the terms of the sale: a claim leaves the drop's cap, its price, its limit per
 wallet, its start and its stop as they were. -/
@@ -2094,7 +2231,7 @@ theorem claim_names_the_nft (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
       rw [← hnone]
       exact readU64_congr (by show (c.asset + 72).toNat + 8 ≤ _; aw) fun y hy _ =>
         hup y (by revert hy; show (c.asset + 72).toNat ≤ _ → _; aw)
-  obtain ⟨t, accs, data, dataLen, hcall, hbytes⟩ :=
+  obtain ⟨t, v, accs, data, dataLen, hcall, -, hbytes⟩ :=
     payAndMint_names_the_nft_of_layout hpm Lt hroom hstack hlt' hm'
   have e9 : (AccountView.dataPtr c.drop + offNameLen).toNat = c.drop.toNat + 97 := by
     show (c.drop + 88 + 9).toNat = _; aw
@@ -2121,7 +2258,7 @@ theorem claim_names_the_nft (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
     VerifyNames.readBytes_eq_of_mem_eq (s := t0) (t := s)
       (a := AccountView.dataPtr c.drop + offUri) (by omega) fun x h1 h2 => hup x (by omega)]
     at hbytes
-  exact ⟨t, s3, accs, data, dataLen, hcall, hbytes⟩
+  exact ⟨t, v, accs, data, dataLen, hcall, hbytes⟩
 
 /-! ## The receipt, on the machine a claim runs on -/
 
