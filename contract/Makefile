@@ -48,7 +48,7 @@ proofs:
 	python3 scripts/axioms.py build/axioms.txt
 
 # The program run as Lean (Model.lean), and the same instructions given to it and to build/lean_drop.so
-diff: build/lean_drop.so tests/fixtures/mpl_core.so
+diff: build/lean_drop.so build/core_stand_in.so tests/fixtures/mpl_core.so
 	$(LAKE) build drop-model
 	cargo run --release --manifest-path tests/Cargo.toml -- diff $(or $(N),3000)
 

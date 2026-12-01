@@ -63,7 +63,7 @@ impl Model {
     /// Runs the program as Lean on `input` at time `now`, on a cluster asking `rent` lamports for a byte
     /// of an account: its return code, and of the account at each offset its owner, lamports, length
     /// and data (up to a cap), in that order.
-    fn run(&mut self, input: &[u8], now: u64, rent: u64, regions: &[(usize, usize)]) -> (u64, Vec<Vec<u8>>) {
+    fn run(&mut self, input: &[u8], now: u64, rent: u64, regions: &[(usize, usize)]) -> (u64, bool, Vec<Vec<u8>>) {
         let mut line = hex(input);
         line.push_str(&format!(" {now} {rent}"));
         for (o, l) in regions {
@@ -76,6 +76,7 @@ impl Model {
         self.stdout.read_line(&mut out).unwrap();
         let mut it = out.split_whitespace();
         let rc: u64 = it.next().expect("the Lean side answered nothing").parse().unwrap();
+        let ready = it.next() == Some("1");
         let all = unhex(it.next().unwrap_or(""));
         // of each account: owner, lamports, length, and min(length, cap) bytes of data
         let mut parts = vec![];
@@ -89,7 +90,7 @@ impl Model {
             parts.push(all[at + 48..at + 48 + n].to_vec());
             at += 48 + n;
         }
-        (rc, parts)
+        (rc, ready, parts)
     }
 }
 
@@ -490,6 +491,9 @@ struct Tally {
     at_call: u32,
     skipped: u32,
     differ: u32,
+    /// claims `claimReady` said would go through, and of those, how many the real chain refused
+    ready: u32,
+    ready_refused: u32,
     first: String,
     codes: std::collections::BTreeMap<String, u32>,
 }
@@ -517,7 +521,10 @@ fn compare(w: &mut World, model: &mut Model, ix: Instruction, what: &str, t: &mu
         }
     }
     let rent = w.c.svm.minimum_balance_for_rent_exemption(0) / 128;
-    let (rc, parts) = model.run(&input, w.c.now(), rent, &regions);
+    let (rc, ready, parts) = model.run(&input, w.c.now(), rent, &regions);
+    if ready {
+        t.ready += 1;
+    }
 
     // the real side
     let mut signer_keys: Vec<Address> = vec![];
@@ -554,6 +561,14 @@ fn compare(w: &mut World, model: &mut Model, ix: Instruction, what: &str, t: &mu
             t.first = format!("{what}: {why}\n      its accounts: {}", described.join(" | "));
         }
     };
+    // a claim `claimReady` calls good must go through on the real chain too: under the two models
+    // that is a theorem (claim_goes_through), and this is the real Core and the real runtime
+    if ready {
+        if let Err((err, _)) = &real {
+            t.ready_refused += 1;
+            differ(t, format!("claimReady said this claim goes through, but the real chain refused it: {err}"));
+        }
+    }
     match real {
         Err((err, logs)) => {
             let called = logs.iter().any(|l| l.contains("invoke [2]"));
@@ -656,7 +671,7 @@ pub fn run(r: &mut Report, drop_so: &[u8], core_so: &[u8], model_path: &Path, ca
             &format!("{name}: the compiled program and the Lean definition agree on every one"),
             t.differ == 0,
             if t.differ == 0 {
-                format!("{} went through with the same result, {} of them with an account named twice, {} refused with the same error, {} failed at or inside a call, which the Lean side had reached, {} not accepted as transactions", t.went, t.twice, t.refused, t.at_call, t.skipped)
+                format!("{} went through with the same result, {} of them with an account named twice, {} refused with the same error, {} failed at or inside a call, which the Lean side had reached, {} not accepted as transactions{}", t.went, t.twice, t.refused, t.at_call, t.skipped, if t.ready > 0 { format!("; {} were called ready by claimReady, and the real chain refused {} of those", t.ready, t.ready_refused) } else { String::new() })
             } else {
                 format!("{} differ; the first: {}", t.differ, t.first)
             },
@@ -666,5 +681,9 @@ pub fn run(r: &mut Report, drop_so: &[u8], core_so: &[u8], model_path: &Path, ca
         // a claim by its drop's own treasury is the one instruction that goes through naming an account twice
         let twice = if name == "claims" { t.twice >= 2 } else { t.twice == 0 };
         r.check(&format!("{name}: enough of each kind were tried to mean something"), t.went >= 20 && t.refused >= 50 && twice, String::new());
+        if name == "claims" {
+            // and enough claims the proof is about, for the test of it to mean something
+            r.check("claims: claimReady called enough of them ready", t.ready >= 20, format!("{} ready", t.ready));
+        }
     }
 }

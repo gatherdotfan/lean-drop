@@ -1,5 +1,6 @@
 import LeanDrop.Program
 import LeanDrop.CoreModel
+import LeanDrop.Ready
 
 /-!
 # The program, run as Lean
@@ -15,7 +16,7 @@ which is a test of what no theorem here covers: that the compiled program does w
 One line in, one line out:
 
     <the input, in hex> <the time, in seconds since 1970> <lamports of rent for a byte> <offset> <cap> …
-    <the return code> <of the account at each offset: its owner, lamports, length and data up to cap, in hex>
+    <the return code> <1 if the instruction is a claim `LeanDrop.Ready.claimReady` says will go through, else 0> <of the account at each offset: its owner, lamports, length and data up to cap, in hex>
 
 Calls to the system program go to lean-svm's model of it, and calls to Metaplex Core to the model of it
 in `LeanDrop.CoreModel`, to be compared with what the real Core did.
@@ -74,12 +75,19 @@ def quickHandler (rentPerByte : UInt64) (mem : UInt64 → UInt8) (inv : CpiInvoc
 that asks `rentPerByte` lamports for a byte of an account; returns its return code and, of the account
 whose entry is at each `offset` of the input, its owner (32 bytes), lamports (8), data length (8) and
 data, as much of it as there is up to `cap` bytes. -/
-def run (input : ByteArray) (now rentPerByte : Nat) (regions : Array (Nat × Nat)) : UInt64 × ByteArray :=
+def run (input : ByteArray) (now rentPerByte : Nat) (regions : Array (Nat × Nat)) : UInt64 × Bool × ByteArray :=
   let size := input.size.toUInt64
   let mem : UInt64 → UInt8 := fun a =>
     let off := a - inputBase
     if off < size then input.get! off.toNat else 0
   let s : SvmState := { mem := mem, cpiHandler := quickHandler rentPerByte.toUInt64, unixTimestamp := now.toUInt64 }
+  -- before it runs: is this a claim that `claimReady` says goes through? (`VerifyReady` proves that
+  -- such a claim goes through under the two models; the test asks the real chain)
+  let ready := match Input.parseIxOnly inputBase s with
+    | .ok (n, a0, ix, progId) _ =>
+      ix.len >= 1 && s.readU8 ix.ptr == 1 && (n == 8 || n == 9) &&
+        LeanDrop.Ready.claimReady rentPerByte.toUInt64 s a0 n progId ix.ptr ix.len
+    | .err _ _ => false
   let (rc, s') := SolanaM.runEntry (LeanDrop.entrypoint inputBase) s
   -- of each account: its owner, its lamports, its length, and that many bytes of data, up to `cap`
   let out := regions.foldl (init := ByteArray.empty) fun out (off, cap) =>
@@ -87,7 +95,7 @@ def run (input : ByteArray) (now rentPerByte : Nat) (regions : Array (Nat × Nat
     let len := (memReadU64 s'.mem (acc + 80)).toNat
     let head := (List.range 48).foldl (init := out) fun out i => out.push (s'.mem (acc + 40 + i.toUInt64))
     (List.range (min len cap)).foldl (init := head) fun out i => out.push (s'.mem (acc + 88 + i.toUInt64))
-  (rc, out)
+  (rc, ready, out)
 
 def hexDigit (b : UInt8) : UInt8 :=
   if b >= 48 && b <= 57 then b - 48 else if b >= 97 && b <= 102 then b - 87 else 0
@@ -137,9 +145,9 @@ partial def loop (stdin stdout : IO.FS.Stream) : IO Unit := do
     while i + 1 < ts.size do
       regions := regions.push (Model.number ts[i]!, Model.number ts[i + 1]!)
       i := i + 2
-    let (rc, out) := Model.run input now rentPerByte regions
+    let (rc, ready, out) := Model.run input now rentPerByte regions
     stdout.putStr (toString rc.toNat)
-    stdout.putStr " "
+    stdout.putStr (if ready then " 1 " else " 0 ")
     stdout.write (Model.hex out)
     stdout.putStr "\n"
     stdout.flush

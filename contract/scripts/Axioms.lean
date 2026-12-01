@@ -22,6 +22,7 @@ import LeanDrop.VerifyAddress
 import LeanDrop.VerifyClaimSends
 import LeanDrop.VerifyNft
 import LeanDrop.VerifyLife
+import LeanDrop.VerifyReady
 -- What each theorem rests on: Lean's own axioms at most, and no `sorryAx` anywhere.
 -- The model (LeanDrop.Math): any sequence of claims on a drop
 #print axioms LeanDrop.Math.claim_sound
@@ -579,3 +580,28 @@ import LeanDrop.VerifyLife
 #print axioms LeanDrop.VerifyLife.opening_can_hold
 #print axioms LeanDrop.VerifyLife.claim_step_can_hold
 #print axioms LeanDrop.VerifyLife.handBack_step_can_hold
+-- That a good claim goes through (LeanDrop.VerifyReady), with the System program as lean-svm models
+-- it and Metaplex Core as modelled: the other direction of everything above. A transfer the System
+-- program's model lets through; the call to Core that its model accepts, under the world's
+-- conditions; the check of the new account, passing on what it is meant to find; minting, and the
+-- payment, the sweep and the minting together; what `LeanDrop.Ready.claimReady` says, as
+-- propositions; a claim of which it is `true` going through, and leaving the NFT; and a state,
+-- written out, of which it is `true`, as Lean's kernel computes it: a claim that goes through
+#print axioms LeanDrop.VerifyReady.systemTransfer_goes
+#print axioms LeanDrop.VerifyReady.coreCreateSigned_at
+#print axioms LeanDrop.VerifyReady.createCall_accepts
+#print axioms LeanDrop.VerifyReady.memcmpLoop_same
+#print axioms LeanDrop.VerifyReady.checkMinted_goes
+#print axioms LeanDrop.VerifyReady.mint_goes
+#print axioms LeanDrop.VerifyReady.payAndMint_goes
+#print axioms LeanDrop.VerifyReady.ready_distinct
+#print axioms LeanDrop.VerifyReady.ready_parts
+#print axioms LeanDrop.VerifyReady.claim_goes_through
+#print axioms LeanDrop.VerifyReady.ready_assumptions
+#print axioms LeanDrop.VerifyReady.good_claim_mints
+#print axioms LeanDrop.VerifyReady.the_good_claim_is_ready
+#print axioms LeanDrop.VerifyReady.claim_ready_can_hold
+#print axioms LeanDrop.VerifyReady.the_good_claim_pays_and_sweeps
+#print axioms LeanDrop.VerifyReady.the_good_claim_goes_through
+#print axioms LeanDrop.VerifyReady.a_claim_goes_through
+#print axioms LeanDrop.VerifyReady.a_claim_mints
