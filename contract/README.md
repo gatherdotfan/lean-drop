@@ -30,9 +30,9 @@ Metaplex Core create the next numbered NFT in the collection, owned by them.
 - **Small.** 17 KB of sBPF, no heap allocation. A claim costs about 14,900 compute units, nearly all of it
   Metaplex Core's, and about 600 more on a drop with a limit per wallet.
 
-> **Experimental and unaudited.** This is a learning project. lean-svm describes itself as for
-> educational and research use only, and this program has been tested locally (below) but never audited
-> and never run on mainnet. Do not put real funds through it.
+> **Experimental and unaudited.** lean-svm describes itself as for educational and research use only,
+> and this program has been tested locally (below) and deployed on [devnet](#on-devnet) but never
+> audited and never run on mainnet. Do not put real funds through it.
 
 ## The program
 
@@ -1019,6 +1019,21 @@ make allowlist LIST=wallets.txt  # a drop's allowlist: its root and its wallets'
 Needs Lean 4.36 through [elan](https://github.com/leanprover/elan) (lean-svm is fetched by Lake), and for
 the tests Rust and Python 3 (`make fixtures` downloads Metaplex Core from a mainnet RPC node). Deploying,
 and `make onchain`, need the Solana CLI 4.x, the first to know sBPF v3.
+
+## On devnet
+
+The program is deployed on Solana **devnet**, for testing, at
+
+    WuQm7Zeh8VFtiW8YDbhhx4Tf4nbeZuAaDcQP4Ss6qVk
+
+It was deployed on 2026-12-01 from commit `22cd495`: 17,672 bytes, sha256
+`bc05395786631038cf53d5c3c04c25c23b3bde449bdc9c7189b977d4f1e85a8a`. With that commit checked out,
+`make onchain PROGRAM=WuQm7Zeh8VFtiW8YDbhhx4Tf4nbeZuAaDcQP4Ss6qVk URL=devnet` answers "the same program".
+
+It is a test deployment and **can be replaced**: its upgrade authority is the wallet that deployed it,
+`Bk9KUk33akWpSNEvvqGcLukZPvsbc3qj7ptCUVPErxWS`, and it will be upgraded as the program changes. What
+runs there at any moment is whatever `make onchain` says it is, on the commit it names, and nothing
+here promises more. It is not on mainnet.
 
 ## Is a deployed program this source, and can it be replaced?
 
