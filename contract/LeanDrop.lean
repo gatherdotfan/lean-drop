@@ -24,3 +24,5 @@ import LeanDrop.VerifyAddress
 import LeanDrop.VerifyClaimSends
 import LeanDrop.VerifyNft
 import LeanDrop.VerifyLife
+import LeanDrop.Ready
+import LeanDrop.VerifyReady

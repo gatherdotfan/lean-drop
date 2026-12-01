@@ -243,7 +243,7 @@ wrapper) are passed as Core's own address, which is how Core reads an absent acc
 
 ## What is proven
 
-Twenty-one layers, all checked by Lean, with no `sorry` and no axiom of our own. Every theorem rests on
+Twenty-two layers, all checked by Lean, with no `sorry` and no axiom of our own. Every theorem rests on
 Lean's `propext`, `Quot.sound` and `Classical.choice` at most: `make proofs` prints what each rests on
 and fails if any names another axiom ([`scripts/axioms.py`](scripts/axioms.py)), and CI runs it.
 
@@ -791,6 +791,46 @@ been burnt. And after a handing back the creator can have Core change anything. 
 instruction of Core's lets someone who is not the update authority touch a collection is a question
 about Core that nothing here answers.
 
+<a name="a-good-claim-goes-through"></a>
+**A good claim goes through** ([`LeanDrop/Ready.lean`](LeanDrop/Ready.lean),
+[`LeanDrop/VerifyReady.lean`](LeanDrop/VerifyReady.lean)). Every layer above says what an instruction
+that went through did. None says that one will go through, so none would catch a way of stopping
+claims, such as the one this program once had: anyone could block a claim by sending a lamport to the
+address of the NFT it was about to make (found by testing; fixed since). This layer is the other
+direction.
+
+`claimReady` is a condition Lean can compute on a claim and the state it starts in. It is the
+claim's own checks passing (the program's own functions, run: its accounts, not sold out, in its
+window, on the allowlist, under the wallet's limit) and then a list of named facts about the world,
+each a small function of its own:
+
+- the buyer holds the price, the new NFT's rent and Core's fee, and nothing overflows;
+- the new NFT's address holds no account yet (lamports sent there do not matter: the claim sweeps them
+  to the buyer);
+- the collection is Core's, is a collection, has the drop's authority as its update authority, has room
+  for its counts, and neither count is full;
+- the transaction marks the accounts a claim writes as writable, and names no account twice where it
+  must not;
+- the memory is laid out as a validator lays it out;
+- and four the models do not need but the real chain does: the new NFT's key signed, the buyer is an
+  ordinary wallet, and neither the buyer nor the treasury is left below the rent-exempt minimum.
+
+- `claim_goes_through`: with the System program as lean-svm models it and Core as modelled, **a claim
+  for which `claimReady` is true goes through.** Nothing else is assumed. It covers every kind of
+  claim: a treasury of its own or the buyer, with or without a limit per wallet, with or without an
+  allowlist. `good_claim_mints` adds what it then leaves (`Minted`).
+- `a_claim_goes_through`, `the_good_claim_goes_through`: and there is one. On a written-out input
+  (a drop with a price, a separate treasury, and lamports someone had sent to the NFT's address, so
+  that all three calls are made), Lean's kernel computes `claimReady` to be true, and so a run of
+  `claim` that goes through is exhibited inside Lean: the first.
+
+So, under the two models, nothing can stop a claim that passes its own rules but one of the listed
+facts being false, and each is the buyer's to make true (their balance, a fresh key for the NFT), the
+transaction's (its flags), or this program's (the collection's state, which only its instructions
+change while the drop runs). That the real Metaplex Core and the real runtime let every such claim
+through is tested and not proven: `make diff` evaluates `claimReady` on every random claim and fails if
+the real chain refuses one it calls good (below).
+
 **Not proven, and tested instead:**
 
 - That only the buyer can make their receipt, and that there is one for a wallet and a drop. That rests on
@@ -931,6 +971,8 @@ flipped, an account named twice, one left out or added, the data changed), gives
 definition, and compares:
 
 - the return code, on every instruction the program accepts or refuses;
+- of every claim, whether `claimReady` called it good, and if it did, that the real chain let it
+  through: the test of [a good claim goes through](#a-good-claim-goes-through) beside the real Core;
 - after one that goes through, **every account the instruction names**: its owner, its lamports, its
   length and every byte of its data. That is the drop, and it is also everything the two other programs
   did: the NFT Core made, the collection and its counts, the collection an opening made with its
@@ -954,6 +996,11 @@ have gone on: the models refuse less than the real programs do (see
 each time it could be: another error code, a count off by one, a letter of the URI, Core's fee off by a
 lamport, the rent off by a byte, a byte of the royalties' registry, the collection's count of NFTs held.
 `make diff N=20000` runs as many as asked for; 3,000 take about half a minute.
+
+Of the claims, 271 in 6,000 instructions were called good by `claimReady`, and the real chain let
+every one of them through; and every claim that went through had been called good. With one of
+`claimReady`'s conditions taken out on purpose (that the buyer can pay the NFT's rent and Core's fee),
+the test failed at once: the real chain refused 12 claims it then called good.
 
 This is a test, not a proof: it says the compiled program did what the Lean says on the instructions
 tried.

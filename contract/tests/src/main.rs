@@ -1732,7 +1732,7 @@ fn checks_the_nft(r: &mut Report, drop_so: &[u8], core_so: &[u8], stand_in_so: &
 
     // from here on, the stand-in answers at Core's address
     c.svm.add_program(CORE, stand_in_so).expect("the stand-in does not load");
-    let mut attempt = |c: &mut Chain, left: Vec<u8>| -> Result<(Address, u64), String> {
+    let attempt = |c: &mut Chain, left: Vec<u8>| -> Result<(Address, u64), String> {
         let lamports = c.svm.minimum_balance_for_rent_exemption(left.len());
         c.svm.set_account(d.collection, Account { lamports, data: left, owner: CORE, ..Default::default() }).unwrap();
         claim(c, &d, &buyer)
