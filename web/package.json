@@ -3,21 +3,33 @@
   "private": true,
   "version": "0.0.0",
   "type": "module",
-  "description": "The Lean Drop launchpad. For now: the client library for the contract and an end-to-end run of it.",
+  "description": "The Lean Drop launchpad: open an NFT drop from one image, on Solana devnet.",
   "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
     "typecheck": "tsc --noEmit",
     "e2e:local": "tsx scripts/e2e.ts local",
     "e2e:devnet": "tsx scripts/e2e.ts devnet"
   },
   "dependencies": {
+    "@fontsource-variable/atkinson-hyperlegible-next": "^5.3.0",
+    "@fontsource-variable/bricolage-grotesque": "^5.3.0",
     "@solana-program/system": "^0.16.0",
     "@solana/kit": "^8.6.0",
     "@solana/kit-plugin-rpc": "^0.23.0",
-    "@solana/kit-plugin-signer": "^0.23.0"
+    "@solana/kit-plugin-signer": "^0.23.0",
+    "@solana/kit-plugin-wallet": "^0.23.0",
+    "@solana/react": "^8.6.0",
+    "next": "^16.4.6",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
   },
   "devDependencies": {
     "@solana/kit-plugin-litesvm": "^0.23.0",
     "@types/node": "^24.0.0",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
     "tsx": "^4.19.0",
     "typescript": "^5.6.0"
   }
