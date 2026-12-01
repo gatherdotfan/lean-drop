@@ -20,8 +20,9 @@ does.
   exactly the one asked for, whatever the program at Metaplex Core's address does.
 
 > **Experimental and unaudited.** lean-svm describes itself as for educational and research use only.
-> This program has been tested but never audited and never run on mainnet. Do not put real funds
-> through it.
+> This program has been tested and is deployed on devnet
+> (`WuQm7Zeh8VFtiW8YDbhhx4Tf4nbeZuAaDcQP4Ss6qVk`), but it has never been audited and never run on
+> mainnet. Do not put real funds through it.
 
 ## Build and check
 

@@ -73,5 +73,6 @@ contract's own tests.
 
 ## What has to exist first
 
-- The contract deployed on devnet, and its address in the app's configuration.
+- The contract deployed on devnet, and its address in the app's configuration. It is, at
+  `WuQm7Zeh8VFtiW8YDbhhx4Tf4nbeZuAaDcQP4Ss6qVk` (see [the contract's README](../contract/README.md#on-devnet)).
 - Metaplex Core on devnet, which is there, at the same address as on mainnet.
