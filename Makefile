@@ -30,6 +30,7 @@ features:
 # A stand-in for Metaplex Core that leaves whatever a test tells it to (LeanDrop/StandIn.lean): for the
 # tests of what a claim does when Core has not made the NFT it was asked for. Never deployed.
 build/core_stand_in.so: LeanDrop/StandIn.lean lakefile.toml lean-toolchain
+	$(LAKE) build LeanDrop.StandIn
 	mkdir -p build
 	$(LAKE) exe lean-svm build LeanDrop.StandIn LeanDrop.StandIn.entrypoint -o build/core_stand_in.so
 
