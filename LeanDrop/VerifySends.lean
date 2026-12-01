@@ -11,8 +11,8 @@ when it comes to its call (`LeanDrop.VerifyCollection.collectionData_spec`,
 `LeanDrop.CoreModel` models it, parts of the `SolInstruction` it lays on its stack
 (`LeanDrop.VerifyCore.CollectionCall`, `UpdateCall`). This file joins the two, for an opening and for a
 handing back, end to end and with nothing assumed of Core or of any other program: an instruction that
-goes through asked Core exactly this. (A claim is not here yet; the definitions and the lemmas about
-the layout of a call are the ones its theorem will use.)
+goes through asked Core exactly this. (A claim's call is in `LeanDrop.VerifyClaimSends`, with the
+definitions and the lemmas about the layout of a call that are here.)
 
 * `Asked`, `asked`: what a call asks of the program called, with nothing in it of where things were
   in the caller's memory. The address of the program called (32 bytes); the accounts the instruction

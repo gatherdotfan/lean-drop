@@ -18,6 +18,7 @@ import LeanDrop.VerifyText
 import LeanDrop.VerifyOwn
 import LeanDrop.VerifySends
 import LeanDrop.VerifyAddress
+import LeanDrop.VerifyClaimSends
 -- What each theorem rests on: Lean's own axioms at most, and no `sorryAx` anywhere.
 -- The model (LeanDrop.Math): any sequence of claims on a drop
 #print axioms LeanDrop.Math.claim_sound
@@ -424,3 +425,22 @@ import LeanDrop.VerifyAddress
 #print axioms LeanDrop.VerifyAddress.openDrop_leaves_its_own_collection
 #print axioms LeanDrop.VerifyHistory.History.collection
 #print axioms LeanDrop.VerifyHistory.History.own_collection
+-- What a claim asks of Metaplex Core (LeanDrop.VerifyClaimSends), with nothing assumed of Core: the
+-- call its wrapper makes, as lean-svm's `sysInvokeSignedC` is given it; that a transfer writes only
+-- what the runtime lets a called program write, for any System program; a claim around its calls,
+-- and up to its minting; a claim end to end, asking exactly what is stated, of the state it began
+-- in, with the System program as modelled or called at most once; the collection it names as the
+-- drop recorded it and its data spelled out; that no claim goes through on a machine where no call
+-- to Core is answered; and that such a machine can have lean-svm's System program, on which then no
+-- claim goes through
+#print axioms LeanDrop.VerifyClaimSends.coreCreateSigned_sends
+#print axioms LeanDrop.VerifyClaimSends.systemTransfer_keeps
+#print axioms LeanDrop.VerifyClaimSends.claim_run
+#print axioms LeanDrop.VerifyClaimSends.payAndMint_before_mint
+#print axioms LeanDrop.VerifyClaimSends.claim_sends
+#print axioms LeanDrop.VerifyClaimSends.createV1_nft
+#print axioms LeanDrop.VerifyClaimSends.claim_asks_for_the_recorded_collection
+#print axioms LeanDrop.VerifyClaimSends.claim_needs_core
+#print axioms LeanDrop.VerifyClaimSends.onlySystem_modelled
+#print axioms LeanDrop.VerifyClaimSends.onlySystem_refuses_core
+#print axioms LeanDrop.VerifyClaimSends.claim_fails_with_only_system

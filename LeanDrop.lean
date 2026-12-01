@@ -20,3 +20,4 @@ import LeanDrop.VerifyText
 import LeanDrop.VerifyOwn
 import LeanDrop.VerifySends
 import LeanDrop.VerifyAddress
+import LeanDrop.VerifyClaimSends

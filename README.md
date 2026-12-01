@@ -236,7 +236,7 @@ wrapper) are passed as Core's own address, which is how Core reads an absent acc
 
 ## What is proven
 
-Eighteen layers, all checked by Lean, with no `sorry` and no axiom of our own. Every theorem rests on
+Nineteen layers, all checked by Lean, with no `sorry` and no axiom of our own. Every theorem rests on
 Lean's `propext`, `Quot.sound` and `Classical.choice` at most: `make proofs` prints what each rests on
 and fails if any names another axiom ([`scripts/axioms.py`](scripts/axioms.py)), and CI runs it.
 
@@ -658,12 +658,13 @@ theorems do, that the data lies after the last account, which is where a validat
 `openDrop_leaves_text_prefixes` gives on such a machine: that is not yet part of what a history is.
 
 <a name="what-the-calls-to-core-ask"></a>
-**What the calls to Core ask** ([`LeanDrop/VerifySends.lean`](LeanDrop/VerifySends.lean)). Other layers
+**What the calls to Core ask** ([`LeanDrop/VerifySends.lean`](LeanDrop/VerifySends.lean),
+[`LeanDrop/VerifyClaimSends.lean`](LeanDrop/VerifyClaimSends.lean)). Other layers
 say what bytes the program has built when it comes to a call, and what a call may leave. This one says
-what was sent. Of an opening and of a handing back that go through, it gives the one call each makes
-to Core as Core reads it (`asked`: the program called, each account named and whether it is writable
+what was sent. Of an opening, a claim and a handing back that go through, it gives the one call each
+makes to Core as Core reads it (`asked`: the program called, each account named and whether it is writable
 and whether it signs, the instruction's data, and the seeds signed with), in terms of the instruction's
-own accounts and data, and with nothing assumed of Core or of the System program:
+own accounts and data, and with nothing assumed of Core:
 
 | | an opening (`openDrop_sends`) | a handing back (`handBack_sends`) |
 |---|---|---|
@@ -672,11 +673,27 @@ own accounts and data, and with nothing assumed of Core or of the System program
 | data | `CreateCollectionV1` of the collection's name, URI, royalty and creators, as the opening was given them | `[16, 0, 0]`: `UpdateCollectionV1`, no new name, no new URI |
 | seeds | `"coll"`, the drop's address, the collection's bump: the seeds of the collection named | `"auth"`, the drop's address, the bump the drop recorded |
 
+And a claim (`claim_sends`), whichever of the two kinds it is, since the treasury is not among the
+accounts Core is given:
+
+| | a claim |
+|---|---|
+| program | Metaplex Core |
+| accounts | the new NFT (writable, signs), the collection (writable), the drop's authority (signs), the buyer as payer (writable, signs), the buyer again as owner, Core for "no update authority of its own", the System program, Core for "no log wrapper" |
+| data | `CreateV1` of the name and the URI: the drop's prefixes, the next number, and `.json` for the URI; no plugins |
+| seeds | `"auth"`, the drop's address, the bump the drop recorded |
+
+`claim_sends` also says what the claim did before that call (`BeforeCore`: the price paid and the NFT's
+address swept, where the System program is as modelled) and after it (`AfterCore`: it wrote the drop's
+two counts and, on a drop with a limit, the buyer's receipt, and nothing else).
+`claim_asks_for_the_recorded_collection`: the collection named is the one the drop recorded.
+
 - `Called`: "sent" means lean-svm's own call went through on that memory and that invocation, so Core
   answered it with success, and what the instruction left is what Core wrote where it may write
   (`Called.answered`, `Called.committed`).
-- `openDrop_needs_core`, `handBack_needs_core`: on a machine where no call to Core succeeds, neither
-  instruction goes through. A program that skipped the call would not have these theorems.
+- `openDrop_needs_core`, `claim_needs_core`, `handBack_needs_core`: on a machine where no call to Core
+  succeeds, none of the three goes through. A program that skipped the call would not have these
+  theorems. `claim_fails_with_only_system`: such a machine exists with the System program as modelled.
 - `openDrop_asks_for_its_authority`: the authority an opening names to Core is the program's address
   for `"auth"` and the drop, as a SHA-256. `openDrop_asks_for_its_collection`: and the collection it
   names is the program's address for the very seeds it signs with, `"coll"` and the drop.
@@ -687,9 +704,13 @@ What these do not say. lean-svm does not model the runtime's check that a progra
 marks as signing, so "signs" above is what the program asks for, not what the runtime grants. That is
 why the opening checks the collection's address itself and does not leave it to the signing. The
 authority account a handing back is given is not checked in that way: Core refuses one that is not the
-collection's update authority. And the claim's call
-is described in the same terms only inside `LeanDrop/VerifyCore.lean` (`coreCreateSigned_call`): its
-statement in this form is still to be written.
+collection's update authority.
+
+Nothing is assumed of the System program for an opening or a handing back. A claim that both pays a
+price and sweeps its NFT's address calls it twice, and for that case alone `claim_sends` takes it to be
+as lean-svm models it: in lean-svm's memory a System program that did anything at all could, in the
+first call, enlarge what it may write in the second, and write over the address the claim goes on to
+call. Solana gives a called program no such reach.
 
 **Not proven, and tested instead:**
 
