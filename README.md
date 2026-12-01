@@ -236,7 +236,7 @@ wrapper) are passed as Core's own address, which is how Core reads an absent acc
 
 ## What is proven
 
-Nineteen layers, all checked by Lean, with no `sorry` and no axiom of our own. Every theorem rests on
+Twenty layers, all checked by Lean, with no `sorry` and no axiom of our own. Every theorem rests on
 Lean's `propext`, `Quot.sound` and `Classical.choice` at most: `make proofs` prints what each rests on
 and fails if any names another axiom ([`scripts/axioms.py`](scripts/axioms.py)), and CI runs it.
 
@@ -655,7 +655,8 @@ drop after. So `openDrop_prefixes_are_text` needs those calls to leave the instr
 program may write the accounts it is given, so the theorem assumes, beyond what the opening's other
 theorems do, that the data lies after the last account, which is where a validator puts it. And
 `History.text` takes the drop's first bytes to have text prefixes, which
-`openDrop_leaves_text_prefixes` gives on such a machine: that is not yet part of what a history is.
+`openDrop_leaves_text_prefixes` gives on such a machine: that is not part of what a history is, and
+is part of what a [life](#a-drop-and-its-collection) is (`Life.text`).
 
 <a name="what-the-calls-to-core-ask"></a>
 **What the calls to Core ask** ([`LeanDrop/VerifySends.lean`](LeanDrop/VerifySends.lean),
@@ -712,6 +713,45 @@ as lean-svm models it: in lean-svm's memory a System program that did anything a
 first call, enlarge what it may write in the second, and write over the address the claim goes on to
 call. Solana gives a called program no such reach.
 
+<a name="a-drop-and-its-collection"></a>
+**A drop and its collection, through their whole life**
+([`LeanDrop/VerifyLife.lean`](LeanDrop/VerifyLife.lean)). [A drop's whole life](#a-drops-whole-life)
+follows the drop's own account and takes Core to do anything at all.
+[If Core is as modelled](#if-core-is-as-modelled) is about one instruction. This joins them: the drop's
+352 bytes and the collection's data together, from an opening through any number of claims and
+handings back that went through, in any order, each on a machine where Core and the System program
+are as modelled (`Life`). At every point of every such life:
+
+- `Life.history`: it is a history, so everything proven of histories holds.
+- `Life.counts`: the collection's own count of NFTs minted, and its count of NFTs held, both equal the
+  number the drop has minted.
+- `Life.collection_fixed`, `Life.name`, `Life.uri`, `Life.plugins`: the collection is byte for byte
+  what the opening made, but for its update authority and those two counts. Its name, its URI and its
+  royalties never change (`OpenRun.stays`: they are the ones the opening was given).
+- `Life.authority_before`, `Life.authority_after`: the collection's update authority is the one the
+  opening gave it, the drop's authority (`OpenRun.authority_is_the_drop's`: the program's address for
+  `"auth"` and the drop), until a handing back, and the creator the drop recorded after one.
+- `Life.nfts`: the NFTs its claims made are as many as the drop has minted, no more than its cap, and
+  the one made by the `i`-th claim is exactly Core's asset `[1, buyer, 2, collection, name, uri, 0]`
+  with the drop's prefixes and the number `i`: 1, 2, 3, … in the order claimed.
+- `Life.text`, `Life.own_collection`: the prefixes are text and the collection recorded is the
+  program's address for `"coll"` and the drop, with nothing assumed of the opening: a life's opening
+  runs on a machine that gives both, where a history's needed them as hypotheses.
+- `opening_can_hold`, `claim_step_can_hold`, `handBack_step_can_hold`: what each kind of step assumes
+  of the machine can hold all at once. (These are not runs that go through: none is exhibited in Lean,
+  which would mean working SHA-256 out in the kernel. `make diff` makes such runs.)
+
+Three things are taken from outside the proofs. That Core is as modelled, which is tested. That the
+drop's account stays as it is between the program's instructions, which is Solana's rule. And that
+the **collection's** account does too, which is not Solana's rule alone: Core owns the collection and
+changes it whenever its own rules let someone ask. So read all of the above as: of a collection that
+nothing but this program's three instructions has changed. Two things can change one otherwise. An
+owner who burns their NFT has Core take one from the count held (the count minted and the drop's
+numbering are untouched: a test does it), so "held equals minted" is of a drop none of whose NFTs has
+been burnt. And after a handing back the creator can have Core change anything. Whether any other
+instruction of Core's lets someone who is not the update authority touch a collection is a question
+about Core that nothing here answers.
+
 **Not proven, and tested instead:**
 
 - That only the buyer can make their receipt, and that there is one for a wallet and a drop. That rests on
@@ -736,7 +776,7 @@ call. Solana gives a called program no such reach.
 ## Tests
 
 `make test` runs `build/lean_drop.so` in [LiteSVM](https://github.com/LiteSVM/litesvm) (Agave's runtime)
-beside the real Metaplex Core program, as it is on mainnet: 220 checks.
+beside the real Metaplex Core program, as it is on mainnet: 222 checks.
 
 The runtime is given the features active on mainnet: LiteSVM's own list of them, made on 2026-10-26, and
 the two activated since, which change how a program's memory is mapped and checked
@@ -812,7 +852,9 @@ version of Agave's crates knows: one newer than those is not seen until the crat
   address someone sent a lamport to first is made in three steps and then works.
 - **Who can change a claimed NFT**: nobody, while the collection is the program's. Renaming one is refused for whoever opened the drop and paid
   for its collection, for its owner, and for a stranger. And what Core allows on a collection made with a
-  keypair: that key alone renames an NFT in it.
+  keypair: that key alone renames an NFT in it. What an owner can do is burn their own NFT: the
+  collection then holds one fewer and has minted as many as before, and the next claim is the next
+  number.
 - **The cap and Core's count**: Core counts a collection's NFTs in 32 bits. With a drop's accounts written
   as they would be at the end of the largest drop there can be, its last NFT, number 4,294,967,295, is
   minted, and the drop is then sold out. With the drop's own cap written one higher, Core refuses the mint.

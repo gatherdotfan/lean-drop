@@ -1852,6 +1852,37 @@ fn after_the_claim(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
     }
     r.check("it is still \"Mine #1\"", read_asset(&c, &asset).map(|a| a.name) == Some("Mine #1".into()), String::new());
 
+    // what an owner can do: burn their own NFT. Core then takes one from the collection's count of
+    // NFTs held, and leaves its count of NFTs minted and the drop's alone: the first is not the drop's
+    // to keep, and the numbering goes on from where it was.
+    let before = collection_counts(&c, &d.collection);
+    let burn = Instruction {
+        program_id: CORE,
+        accounts: vec![
+            AccountMeta::new(asset, false),
+            AccountMeta::new(d.collection, false),
+            AccountMeta::new(buyer.pubkey(), true),
+            AccountMeta::new_readonly(CORE, false),
+            AccountMeta::new_readonly(SYSTEM, false),
+            AccountMeta::new_readonly(CORE, false),
+        ],
+        data: vec![12, 0],
+    };
+    let res = c.send(&[burn], &[&buyer]);
+    let after = collection_counts(&c, &d.collection);
+    r.check(
+        "its owner burns it: the collection holds one fewer, and has still minted as many as the drop",
+        res.is_ok() && before == (1, 1) && after == (1, 0) && counts(&c, &d).0 == 1,
+        res.err().unwrap_or_else(|| format!("minted and held: {before:?}, then {after:?}")),
+    );
+    let res = claim(&mut c, &d, &buyer);
+    let a = res.as_ref().ok().and_then(|(asset, _)| read_asset(&c, asset));
+    r.check(
+        "and the next claim is \"Mine #2\": a burn frees no number",
+        a.map(|a| a.name) == Some("Mine #2".into()) && collection_counts(&c, &d.collection) == (2, 1),
+        res.err().unwrap_or_default(),
+    );
+
     // why: with a collection made by keypair, that key renames what is in it
     let creator = c.funded(SOL);
     let made = Keypair::new();

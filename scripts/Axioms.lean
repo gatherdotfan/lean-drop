@@ -19,6 +19,7 @@ import LeanDrop.VerifyOwn
 import LeanDrop.VerifySends
 import LeanDrop.VerifyAddress
 import LeanDrop.VerifyClaimSends
+import LeanDrop.VerifyLife
 -- What each theorem rests on: Lean's own axioms at most, and no `sorryAx` anywhere.
 -- The model (LeanDrop.Math): any sequence of claims on a drop
 #print axioms LeanDrop.Math.claim_sound
@@ -444,3 +445,60 @@ import LeanDrop.VerifyClaimSends
 #print axioms LeanDrop.VerifyClaimSends.onlySystem_modelled
 #print axioms LeanDrop.VerifyClaimSends.onlySystem_refuses_core
 #print axioms LeanDrop.VerifyClaimSends.claim_fails_with_only_system
+-- A drop and its collection over a whole life, with Core as modelled at every step
+-- (LeanDrop.VerifyLife): what is read from a collection's data, and that it is what the model reads
+-- in memory; what an opening leaves, and what a claim and a handing back each do to the two
+-- accounts; that every life is a history; that the collection's two counts are the drop's count;
+-- that the collection is what the opening made but for its update authority and its counts, its
+-- name, its URI and its royalties among it; whose it is, before a handing back and after; the
+-- prefixes text and the collection the drop's own, with nothing more assumed of the opening; every
+-- NFT, numbered 1, 2, 3, …; and that what each step assumes of the machine can hold at once
+#print axioms LeanDrop.VerifyLife.SameBut.lengths
+#print axioms LeanDrop.VerifyLife.SameBut.fixedPart
+#print axioms LeanDrop.VerifyLife.reads_collectionV1
+#print axioms LeanDrop.VerifyLife.reads_in_memory
+#print axioms LeanDrop.VerifyLife.hasRoom_iff_collectionFits
+#print axioms LeanDrop.VerifyLife.counts_in_memory
+#print axioms LeanDrop.VerifyLife.sameOutside_of_frame
+#print axioms LeanDrop.VerifyLife.OpenRun.opens
+#print axioms LeanDrop.VerifyLife.OpenRun.records_its_own_collection
+#print axioms LeanDrop.VerifyLife.OpenRun.collection
+#print axioms LeanDrop.VerifyLife.OpenRun.collection_with_royalties
+#print axioms LeanDrop.VerifyLife.OpenRun.reads
+#print axioms LeanDrop.VerifyLife.OpenRun.plugins
+#print axioms LeanDrop.VerifyLife.OpenRun.authority_is_the_drop's
+#print axioms LeanDrop.VerifyLife.ClaimRun.mints
+#print axioms LeanDrop.VerifyLife.ClaimRun.collection_was_cores
+#print axioms LeanDrop.VerifyLife.ClaimRun.step
+#print axioms LeanDrop.VerifyLife.ClaimRun.makes
+#print axioms LeanDrop.VerifyLife.HandBackRun.collection_was_cores
+#print axioms LeanDrop.VerifyLife.HandBackRun.step
+#print axioms LeanDrop.VerifyLife.Life.opening
+#print axioms LeanDrop.VerifyLife.Life.invariant
+#print axioms LeanDrop.VerifyLife.Life.history
+#print axioms LeanDrop.VerifyLife.Life.fits
+#print axioms LeanDrop.VerifyLife.Life.room
+#print axioms LeanDrop.VerifyLife.Life.counts
+#print axioms LeanDrop.VerifyLife.Life.counts_within_cap
+#print axioms LeanDrop.VerifyLife.Life.collection
+#print axioms LeanDrop.VerifyLife.Life.collection_fixed
+#print axioms LeanDrop.VerifyLife.Life.is_a_collection
+#print axioms LeanDrop.VerifyLife.Life.collection_length
+#print axioms LeanDrop.VerifyLife.Life.name
+#print axioms LeanDrop.VerifyLife.Life.uri
+#print axioms LeanDrop.VerifyLife.Life.plugins
+#print axioms LeanDrop.VerifyLife.OpenRun.stays
+#print axioms LeanDrop.VerifyLife.Life.authority_before
+#print axioms LeanDrop.VerifyLife.Life.authority_after
+#print axioms LeanDrop.VerifyLife.Life.authority
+#print axioms LeanDrop.VerifyLife.Life.text
+#print axioms LeanDrop.VerifyLife.Life.nfts_are_text
+#print axioms LeanDrop.VerifyLife.Life.names_are_text
+#print axioms LeanDrop.VerifyLife.OpenRun.own_collection
+#print axioms LeanDrop.VerifyLife.Life.own_collection
+#print axioms LeanDrop.VerifyLife.Life.number_made
+#print axioms LeanDrop.VerifyLife.ClaimRun.nft
+#print axioms LeanDrop.VerifyLife.Life.nfts
+#print axioms LeanDrop.VerifyLife.opening_can_hold
+#print axioms LeanDrop.VerifyLife.claim_step_can_hold
+#print axioms LeanDrop.VerifyLife.handBack_step_can_hold
