@@ -11,7 +11,7 @@ import { WaitingArt } from '@/components/Art';
 import { Alert, Check, Copy, Info, Lock } from '@/components/Icons';
 import { Meter } from '@/components/Meter';
 import { Print } from '@/components/Print';
-import { type LoadedDrop, exists, explain, loadDrop, rentFor } from '@/lib/chain';
+import { type LoadedDrop, exists, explain, loadDrop, rentFor, requireBalance } from '@/lib/chain';
 import { PROGRAM, explorer } from '@/lib/config';
 import { shortAddress, sol, when } from '@/lib/format';
 import { RECEIPT_SIZE, claimInstructions, claimable, handBackInstruction, isOver, programError, receiptAddress } from '@/lib/lean-drop';
@@ -148,6 +148,8 @@ export function DropView() {
         receiptExists = await exists(client, await receiptAddress(PROGRAM, address, buyer.address));
         if (!receiptExists) receiptRent = await rentFor(client, RECEIPT_SIZE);
       }
+      // the price, the NFT's rent and Core's fee (about 0.003 SOL), a receipt if one is made
+      await requireBalance(client, buyer.address, fresh.price + 3_200_000n + (receiptRent ?? 0n), 'this mint');
       await client.sendTransaction(await claimInstructions({ program: PROGRAM, drop: address, state: fresh, buyer, asset, receiptExists, receiptRent }));
       setMinted({ number: fresh.minted + 1n, asset: asset.address });
       await refresh();

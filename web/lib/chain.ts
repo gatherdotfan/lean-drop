@@ -3,6 +3,7 @@ import { type Address, type Base58EncodedBytes, fetchEncodedAccount, getBase64En
 import type { AppClient } from '@/app/providers';
 import { CORE, DROP_SIZE, type Collection, type Drop, decodeCollection, decodeDrop } from './lean-drop';
 import { PROGRAM } from './config';
+import { sol } from './format';
 
 export type LoadedDrop = { address: Address; drop: Drop; collection?: Collection };
 
@@ -38,6 +39,23 @@ export async function exists(client: AppClient, address: Address): Promise<boole
   return (await fetchEncodedAccount(client.rpc, address)).exists;
 }
 
+/** What a wallet holds, in lamports. */
+export async function balanceOf(client: AppClient, address: Address): Promise<bigint> {
+  return (await client.rpc.getBalance(address).send()).value;
+}
+
+/** Refuses, before anything is stored or signed, when the wallet holds less than `needed` lamports:
+ * a transaction it cannot pay for fails in simulation with a message that does not say why. */
+export async function requireBalance(client: AppClient, address: Address, needed: bigint, what: string): Promise<void> {
+  const held = await balanceOf(client, address);
+  if (held < needed) {
+    throw new Error(
+      `Your wallet holds ${sol(held)} devnet SOL, and ${what} needs about ${sol(needed)} SOL. ` +
+        'The faucet at faucet.solana.com gives devnet SOL away.',
+    );
+  }
+}
+
 export async function rentFor(client: AppClient, bytes: bigint): Promise<bigint> {
   return await client.rpc.getMinimumBalanceForRentExemption(bytes).send();
 }
@@ -47,7 +65,17 @@ export function explain(e: unknown, programError: (e: unknown) => { message: str
   const known = programError(e);
   if (known) return known.message;
   const text = e instanceof Error ? e.message : String(e);
+  // what the error and everything under it say: a failed simulation's reason is a few causes down
+  const seen = new Set<unknown>();
+  let all = '';
+  for (let cur: unknown = e; cur && typeof cur === 'object' && !seen.has(cur); ) {
+    seen.add(cur);
+    all += ' ' + String((cur as Error).message ?? '') + ' ' + JSON.stringify(cur, (_, v) => (typeof v === 'bigint' ? v.toString() : v));
+    cur = (cur as { cause?: unknown }).cause ?? (cur as { context?: unknown }).context;
+  }
   if (/reject|denied|cancel/i.test(text)) return 'The wallet did not approve it.';
-  if (/insufficient|not enough|0x1\b/i.test(text)) return 'The wallet does not hold enough devnet SOL for this.';
+  if (/insufficient|not enough|InsufficientFunds|no record of a prior credit|AccountNotFound|0x1\b/i.test(all)) {
+    return 'The wallet does not hold enough devnet SOL for this. The faucet at faucet.solana.com gives devnet SOL away.';
+  }
   return text.length > 220 ? `${text.slice(0, 220)}…` : text;
 }
