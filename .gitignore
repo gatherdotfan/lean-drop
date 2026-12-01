@@ -1,5 +1,11 @@
+# the contract: Lake's build, the compiled program, the tests' build and the copy of Metaplex Core
 .lake/
 build/
-tests/target/
-tests/fixtures/*.so
+contract/tests/target/
+contract/tests/fixtures/*.so
+# keys of any kind
 keys/
+# the web app
+node_modules/
+.next/
+.env*.local
