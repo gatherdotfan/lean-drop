@@ -777,12 +777,12 @@ that the two models say what the real System program and the real Core do, on th
 makes.
 
 On 20,000 instructions, tried at ten different times around the drops' starts and stops, the two sides
-agreed on every one: 1,317 went through and left every account the same (374 openings, 706 claims, 237
-handings back) and 17,201 were refused with the same error, some 660 of them claims the allowlist turned
+agreed on every one: 1,319 went through and left every account the same (373 openings, 709 claims, 68
+of them by the drop's own treasury, and 237 handings back) and 17,200 were refused with the same error, some 660 of them claims the allowlist turned
 away and some 100 openings whose prefixes were not text. One opening in three has prefixes of
 characters of several bytes, a third of those with bytes that are no character. One claim in eight is
 made on an address someone has sent lamports to. (The counts move a little
-from run to run: the keys are new each time.) The other 1,482 failed inside the System program or Core
+from run to run: the keys are new each time.) The other 1,481 failed inside the System program or Core
 or at the runtime's checks on a call. There the Lean side must have got as far as the call, and may
 have gone on: the models refuse less than the real programs do (see
 [A model of Metaplex Core](#a-model-of-metaplex-core)). Breaking the Lean side on purpose was caught
