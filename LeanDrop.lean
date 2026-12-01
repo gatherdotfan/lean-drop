@@ -17,3 +17,4 @@ import LeanDrop.VerifyHandBack
 import LeanDrop.VerifyHistory
 import LeanDrop.VerifyCore
 import LeanDrop.VerifyText
+import LeanDrop.VerifySends

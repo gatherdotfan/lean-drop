@@ -15,6 +15,7 @@ import LeanDrop.VerifyHistory
 import LeanDrop.VerifyCore
 import LeanDrop.VerifyUtf8
 import LeanDrop.VerifyText
+import LeanDrop.VerifySends
 -- What each theorem rests on: Lean's own axioms at most, and no `sorryAx` anywhere.
 -- The model (LeanDrop.Math): any sequence of claims on a drop
 #print axioms LeanDrop.Math.claim_sound
@@ -344,3 +345,29 @@ import LeanDrop.VerifyText
 #print axioms LeanDrop.VerifyText.openDrop_leaves_text_prefixes
 #print axioms LeanDrop.VerifyHistory.History.text
 #print axioms LeanDrop.VerifyHistory.History.nfts_are_text
+-- What the program asks of Metaplex Core (LeanDrop.VerifySends), with nothing assumed of Core or of
+-- any other program: what a call that was made (`Called`) says of the model of the other programs;
+-- the call an opening's wrapper and a handing back's make, as lean-svm's `sysInvokeSignedC` is given
+-- it; an opening and a handing back end to end, each asking exactly what is stated, of the state it
+-- began in; whose the addresses are; the data of an opening's call spelled out; and that neither goes
+-- through on a machine where no call to Core is answered
+#print axioms LeanDrop.VerifySends.Called.answered
+#print axioms LeanDrop.VerifySends.Called.committed
+#print axioms LeanDrop.VerifySends.called_of_sysInvoke
+#print axioms LeanDrop.VerifySends.isCore_bytes
+#print axioms LeanDrop.VerifySends.isSystem_bytes
+#print axioms LeanDrop.VerifySends.asked_decode
+#print axioms LeanDrop.VerifySends.signer_seeds
+#print axioms LeanDrop.VerifySends.coreCreateCollectionSigned_sends
+#print axioms LeanDrop.VerifySends.coreUpdateCollectionSigned_sends
+#print axioms LeanDrop.VerifySends.systemTransferSigned_keeps
+#print axioms LeanDrop.VerifySends.openDrop_to_its_call
+#print axioms LeanDrop.VerifySends.openDrop_sends
+#print axioms LeanDrop.VerifySends.handBack_sends
+#print axioms LeanDrop.VerifySends.openDrop_asks_for_its_authority
+#print axioms LeanDrop.VerifySends.handBack_asks_for_the_recorded_creator
+#print axioms LeanDrop.VerifySends.createCollectionV1_no_creators
+#print axioms LeanDrop.VerifySends.createCollectionV1_creators
+#print axioms LeanDrop.VerifySends.handBackChecked_unique
+#print axioms LeanDrop.VerifySends.openDrop_needs_core
+#print axioms LeanDrop.VerifySends.handBack_needs_core

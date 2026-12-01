@@ -222,7 +222,7 @@ wrapper) are passed as Core's own address, which is how Core reads an absent acc
 
 ## What is proven
 
-Fifteen layers, all checked by Lean, with no `sorry` and no axiom of our own. Every theorem rests on
+Sixteen layers, all checked by Lean, with no `sorry` and no axiom of our own. Every theorem rests on
 Lean's `propext`, `Quot.sound` and `Classical.choice` at most: `make proofs` prints what each rests on
 and fails if any names another axiom ([`scripts/axioms.py`](scripts/axioms.py)), and CI runs it.
 
@@ -600,6 +600,37 @@ program may write the accounts it is given, so the theorem assumes, beyond what 
 theorems do, that the data lies after the last account, which is where a validator puts it. And
 `History.text` takes the drop's first bytes to have text prefixes, which
 `openDrop_leaves_text_prefixes` gives on such a machine: that is not yet part of what a history is.
+
+<a name="what-the-calls-to-core-ask"></a>
+**What the calls to Core ask** ([`LeanDrop/VerifySends.lean`](LeanDrop/VerifySends.lean)). Other layers
+say what bytes the program has built when it comes to a call, and what a call may leave. This one says
+what was sent. Of an opening and of a handing back that go through, it gives the one call each makes
+to Core as Core reads it (`asked`: the program called, each account named and whether it is writable
+and whether it signs, the instruction's data, and the seeds signed with), in terms of the instruction's
+own accounts and data, and with nothing assumed of Core or of the System program:
+
+| | an opening (`openDrop_sends`) | a handing back (`handBack_sends`) |
+|---|---|---|
+| program | Metaplex Core | Metaplex Core |
+| accounts | the collection (writable, signs), the drop's authority, the payer (writable, signs), the System program | the collection (writable), the creator (writable, signs), the drop's authority (signs), the creator again as the new update authority, the System program, Core for "no log wrapper" |
+| data | `CreateCollectionV1` of the collection's name, URI, royalty and creators, as the opening was given them | `[16, 0, 0]`: `UpdateCollectionV1`, no new name, no new URI |
+| seeds | `"coll"`, the drop's address, the collection's bump | `"auth"`, the drop's address, the bump the drop recorded |
+
+- `Called`: "sent" means lean-svm's own call went through on that memory and that invocation, so Core
+  answered it with success, and what the instruction left is what Core wrote where it may write
+  (`Called.answered`, `Called.committed`).
+- `openDrop_needs_core`, `handBack_needs_core`: on a machine where no call to Core succeeds, neither
+  instruction goes through. A program that skipped the call would not have these theorems.
+- `openDrop_asks_for_its_authority`: the authority an opening names to Core is the program's address
+  for `"auth"` and the drop, as a SHA-256. `handBack_asks_for_the_recorded_creator`: the collection and
+  the creator a handing back names are the ones the drop recorded.
+
+What these do not say. lean-svm does not model the runtime's check that a program may sign for what it
+marks as signing, so "signs" above is what the program asks for, not what the runtime grants. The
+seeds an opening sends are proven; that the collection it names is at the address those seeds give is
+not, and at this commit the program does not check it (the next change makes it). And the claim's call
+is described in the same terms only inside `LeanDrop/VerifyCore.lean` (`coreCreateSigned_call`): its
+statement in this form is still to be written.
 
 **Not proven, and tested instead:**
 
