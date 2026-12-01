@@ -87,7 +87,11 @@ npm run build
 ```
 
 A wallet set to devnet is needed to create or mint, with a little devnet SOL from
-[the faucet](https://faucet.solana.com).
+[the faucet](https://faucet.solana.com). Before it stores anything on Arweave or asks the wallet to sign,
+the app checks that the wallet holds enough for what it is about to do (a drop's account and
+collection, or a mint's price and NFT), and says how much it holds and how much is needed if it does
+not: a transaction the wallet cannot pay for otherwise fails in simulation with a message that does not
+say why.
 
 ## The client library
 

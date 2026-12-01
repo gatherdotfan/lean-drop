@@ -8,7 +8,7 @@ import { useClient } from '@solana/react';
 import type { AppClient } from '@/app/providers';
 import { Alert, Check, Chevron, Image, Info } from '@/components/Icons';
 import { Print } from '@/components/Print';
-import { explain, rentFor } from '@/lib/chain';
+import { explain, rentFor, requireBalance } from '@/lib/chain';
 import { PROGRAM } from '@/lib/config';
 import { lamportsFromSol, secondsFromLocal, sol, utf8Length } from '@/lib/format';
 import { type Picture, fitPicture } from '@/lib/image';
@@ -81,6 +81,10 @@ export function CreateForm() {
     if (!connected || !picture || !ready) return;
     setFailure('');
     try {
+      // the drop's account, its collection's (about 0.0016 SOL) and the fee: checked before anything is
+      // stored, since what is stored on Arweave stays there
+      const dropRent = await rentFor(client, DROP_SIZE);
+      await requireBalance(client, client.payer.address, dropRent + 2_000_000n, 'creating a drop');
       setStep(0);
       const uploader = await makeUploader();
       const image = await uploader.store(picture.blob, picture.type);
@@ -104,7 +108,7 @@ export function CreateForm() {
         uriPrefix: uriPrefixFor(metadata),
         collectionName: name.trim(),
         collectionUri: metadata.url,
-        dropRent: await rentFor(client, DROP_SIZE),
+        dropRent,
       });
       await client.sendTransaction(instructions);
       setStep(3);
