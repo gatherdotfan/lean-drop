@@ -18,3 +18,4 @@ import LeanDrop.VerifyHistory
 import LeanDrop.VerifyCore
 import LeanDrop.VerifyText
 import LeanDrop.VerifyOwn
+import LeanDrop.VerifySends
