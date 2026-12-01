@@ -74,6 +74,21 @@ jobs:
       - name: The compiled program beside the Lean definition
         if: matrix.name == 'linux'
         run: make diff
+      # the web app's client library, against the program just built and the same Metaplex Core
+      - name: Node, for the client library
+        if: matrix.name == 'linux'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: The client library against the program
+        if: matrix.name == 'linux'
+        working-directory: web
+        run: |
+          npm ci
+          npm run typecheck
+          npm run e2e:local
   reproducible:
     needs: build
     runs-on: ubuntu-latest

@@ -8,7 +8,7 @@ does.
 | | |
 |---|---|
 | [`contract/`](contract) | The program, its proofs, its tests and the tools around them. Start with [contract/README.md](contract/README.md): what the program does, what is proven about it and what is not, how it is tested, how to build it and how to check a deployed copy against this source. |
-| [`web/`](web) | A self-service launchpad on top of the contract: upload one image, get a drop of NFTs and a link to share. Not built yet; [web/README.md](web/README.md) is the agreed specification for its first version. |
+| [`web/`](web) | A self-service launchpad on top of the contract: upload one image, get a drop of NFTs and a link to share. [web/README.md](web/README.md) is the agreed specification for its first version. So far it holds the client library for the contract and an end-to-end run of it, locally and on devnet; the pages are not built yet. |
 
 ## In short
 
