@@ -1,0 +1,24 @@
+{
+  "name": "lean-drop-web",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "The Lean Drop launchpad. For now: the client library for the contract and an end-to-end run of it.",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "e2e:local": "tsx scripts/e2e.ts local",
+    "e2e:devnet": "tsx scripts/e2e.ts devnet"
+  },
+  "dependencies": {
+    "@solana-program/system": "^0.16.0",
+    "@solana/kit": "^8.6.0",
+    "@solana/kit-plugin-rpc": "^0.23.0",
+    "@solana/kit-plugin-signer": "^0.23.0"
+  },
+  "devDependencies": {
+    "@solana/kit-plugin-litesvm": "^0.23.0",
+    "@types/node": "^24.0.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.0"
+  }
+}

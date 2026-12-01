@@ -1,8 +1,9 @@
 # Lean Drop: the web app
 
 A self-service launchpad on top of the [contract](../contract): someone uploads one image, fills in a
-few fields, and gets a drop of NFTs of that image with a link to share. Nothing here is built yet. This
-file is the agreed specification for the first version.
+few fields, and gets a drop of NFTs of that image with a link to share. The pages are not built yet:
+this file is the agreed specification for the first version. What exists is the piece every page will
+sit on, the [client library](#the-client-library), and it has been run against the program on devnet.
 
 ## What the first version is
 
@@ -70,6 +71,35 @@ Next.js and TypeScript, the standard wallet adapters, and `@solana/kit`. The ins
 the account decoder for the contract live in one small module, written from the layout in
 [`contract/LeanDrop/Program.lean`](../contract/LeanDrop/Program.lean) and checked against the
 contract's own tests.
+
+## The client library
+
+[`lib/lean-drop.ts`](lib/lean-drop.ts) is the contract from the client's side, written from the layout
+in the contract's source and depending on `@solana/kit` alone, so it runs in the browser and in Node:
+
+- the instructions: opening a drop (with the creation of its account), claiming (with the creation of
+  the buyer's receipt on a drop with a per-wallet limit), and taking the collection back;
+- the addresses that go with a drop: its authority, its collection, a wallet's receipt;
+- reading a drop's account, an NFT and a collection as Core keeps them;
+- the program's own errors, by number, in plain words.
+
+[`scripts/e2e.ts`](scripts/e2e.ts) runs it against the program itself and checks every result: it
+opens a drop of two with a price, has a buyer and then the drop's own treasury claim, is refused a
+third claim, hands the collection back to its creator and to nobody else, and then opens a free drop
+with one to a wallet, claims once and is refused the second.
+
+```sh
+npm install
+npm run typecheck
+npm run e2e:local     # in LiteSVM, with the contract's build beside the real Metaplex Core
+npm run e2e:devnet    # on devnet, against the deployed program (spends a little devnet SOL)
+```
+
+`e2e:local` needs `contract/build/lean_drop.so` and `contract/tests/fixtures/mpl_core.so`, which
+`make test` in `contract/` makes; CI runs it after the contract's own tests. `e2e:devnet` pays with
+`keys/devnet-deployer.json`, which is not in the repository. It was run on 2026-12-01 against
+`WuQm7Zeh8VFtiW8YDbhhx4Tf4nbeZuAaDcQP4Ss6qVk`: 15 of 15 checks passed, the first drops this program
+opened and the first NFTs it minted on a real cluster.
 
 ## What has to exist first
 
