@@ -2,6 +2,8 @@
 .lake/
 build/
 contract/tests/target/
+# what solana-verify's build leaves (contract/verify/)
+contract/target/
 contract/tests/fixtures/*.so
 # keys of any kind
 keys/

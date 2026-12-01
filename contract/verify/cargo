@@ -1,0 +1,17 @@
+#!/bin/sh
+# solana-verify's two cargo commands, for a program cargo does not build. It runs them in the folder
+# holding contract/Cargo.toml, which is contract/ itself.
+set -eu
+case "${1:-}" in
+  fetch)
+    # nothing to fetch: Lake fetches lean-svm itself, at the pinned commit, when it builds
+    exit 0 ;;
+  build-sbf)
+    make build/lean_drop.so
+    mkdir -p target/deploy
+    cp build/lean_drop.so target/deploy/lean_drop.so
+    sha256sum target/deploy/lean_drop.so ;;
+  *)
+    echo "this image builds Lean Drop with Lean and lean-svm; it has no cargo for: $*" >&2
+    exit 1 ;;
+esac

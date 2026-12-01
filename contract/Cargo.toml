@@ -1,0 +1,17 @@
+# Not how the program is built: it is Lean, and `make` builds it. This file is here for solana-verify,
+# which finds a program by the library name a Cargo.toml gives, `lean_drop`, and builds it in an image
+# whose `cargo` runs `make` (verify/Dockerfile). See "Is a deployed program this source" in README.md.
+[package]
+name = "lean-drop"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "lean_drop"
+path = "verify/lib.rs"
+crate-type = ["cdylib"]
+
+# A workspace of its own, which leaves out the tests (tests/ is a crate apart).
+[workspace]
+exclude = ["tests"]
