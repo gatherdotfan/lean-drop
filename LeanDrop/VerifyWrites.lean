@@ -34,8 +34,9 @@ and one more. That is one step of `LeanDrop.Math.attempt`.
 `LeanDrop.Math.opened` of the cap and price it was given, which is sound, with the limit per wallet,
 the start and the stop it was given; and those two leave some time at which the drop is open.
 `openDrop_run` is the opening step by step, from which those are read: besides the above, the check
-of the authority's address said yes, and what the opening found of the collection in the state its
-call to Metaplex Core left (`LeanDrop.VerifyCollection` says what those amount to).
+of the authority's address said yes, and then the check of the collection's; and what the opening
+found of the collection in the state its call to Metaplex Core left (`LeanDrop.VerifyCollection` says
+what those amount to).
 
 `openDrop_records_treasury_and_creator`: an opening is given the treasury's address and the creator's
 in its data, not as accounts, and an opening that goes through leaves the 32 bytes of each in the
@@ -51,6 +52,12 @@ to write. It is proven of lean-svm's machine, where the data lies after the acco
 `openDrop_records_root`: the same of the root of the allowlist, which an opening is given after those
 two: the drop's 32 bytes at `offRoot` are left holding the 32 bytes at `ixRoot` of the instruction's
 data, of which this takes the first 144.
+
+`openDrop_records_collection`: and the same of the collection, which is an account an opening is
+given: the drop's 32 bytes at `offCollection` are left holding the address of the collection account,
+as that address is in the state the call to Metaplex Core left. (That it is then the address the
+opening checked before its calls, the program's own for the seeds "coll", the drop's address and a
+bump, is `LeanDrop.VerifyAddress.openDrop_records_its_own_collection`.)
 
 `openDrop_lengths`: an opening that goes through leaves in the drop's account, as the lengths of its
 two prefixes, the two lengths it checked, which are no more than 32 and 128
@@ -488,7 +495,9 @@ theorem memcpy_touch {dst src len : UInt64} {s s' : SvmState} {u : Unit}
 /-! ## An opening -/
 
 /-- An opening, step by step. It passed its checks (`OpenChecked`); `isDropAuthority` said yes of the
-authority account's address, the drop's and the bump given; it had Metaplex Core create the collection
+authority account's address, the drop's and the bump given; then, in the state `s1` that check left,
+`isDropAddress` said yes of the collection account's address, for the seeds "coll" (`tagColl`), the
+drop's address and the collection's bump given; it had Metaplex Core create the collection
 (`coreCreateCollectionSigned`, from some state `t0` to a state `t`); in `t`, the state that call left,
 it found the collection to be an account of Core's, with at least 33 bytes of data of which the first
 says it is a collection and the next 32 are the authority account's address, and, when no royalty
@@ -504,13 +513,20 @@ wrap around `2^64` and do not overlap. And it is left holding, at `offRoot`, the
 
 Before those, the two lengths: the drop's account is left holding, at `offNameLen` and at `offUriLen`,
 the lengths of the two prefixes that the opening checked (`o.nameLen` and `o.uriLen`, each as the one
-byte it is). -/
+byte it is).
+
+And last, the collection: the drop's account is left holding, at `offCollection`, the 32 bytes of the
+collection account's address as they are in `t`; and those 32 bytes are, in the state the opening ends
+in, as they are in `t`. That assumes that the drop's 352 bytes and those 32 do not wrap around `2^64`
+and do not overlap. -/
 theorem openDrop_run (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (s s' : SvmState)
     (h : openDrop a0 progId ixPtr ixLen s = .ok () s') :
-    ∃ (o : OpenArgs) (s1 t0 t : SvmState) (accs data dataLen : UInt64),
+    ∃ (o : OpenArgs) (s1 s2 t0 t : SvmState) (accs data dataLen : UInt64),
       OpenChecked s a0 progId ixPtr ixLen o ∧
       isDropAuthority (AccountView.keyPtr o.authority) (AccountView.keyPtr o.drop) progId
         (s.readU8 (ixPtr + 1)) s = .ok true s1 ∧
+      isDropAddress tagColl (AccountView.keyPtr o.collection) (AccountView.keyPtr o.drop) progId
+        (s.readU8 (ixPtr + ixCollBump)) s1 = .ok true s2 ∧
       coreCreateCollectionSigned accs data dataLen (AccountView.keyPtr o.drop)
         (s.readU8 (ixPtr + ixCollBump)) t0 = .ok () t ∧
       IsCore t (AccountView.ownerPtr o.collection) ∧
@@ -541,7 +557,15 @@ theorem openDrop_run (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (s
         (ixPtr.toNat + 144 ≤ (AccountView.dataPtr o.drop).toNat ∨
           (AccountView.dataPtr o.drop).toNat + 352 ≤ ixPtr.toNat) →
         s'.readBytes (AccountView.dataPtr o.drop + offRoot) 32
-          = t.readBytes (ixPtr + ixRoot) 32) := by
+          = t.readBytes (ixPtr + ixRoot) 32) ∧
+      ((AccountView.dataPtr o.drop).toNat + 352 ≤ 2 ^ 64 →
+        (AccountView.keyPtr o.collection).toNat + 32 ≤ 2 ^ 64 →
+        ((AccountView.keyPtr o.collection).toNat + 32 ≤ (AccountView.dataPtr o.drop).toNat ∨
+          (AccountView.dataPtr o.drop).toNat + 352 ≤ (AccountView.keyPtr o.collection).toNat) →
+        s'.readBytes (AccountView.dataPtr o.drop + offCollection) 32
+          = t.readBytes (AccountView.keyPtr o.collection) 32 ∧
+        s'.readBytes (AccountView.keyPtr o.collection) 32
+          = t.readBytes (AccountView.keyPtr o.collection) 32) := by
   unfold openDrop at h
   obtain ⟨o, s1, h1, h⟩ := bind_ok h
   obtain ⟨rfl, ho⟩ := openChecks_ok _ _ _ _ _ _ _ h1
@@ -556,6 +580,11 @@ theorem openDrop_run (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (s
   obtain ⟨_, s2, h2, h⟩ := bind_ok h
   obtain ⟨hyes, rfl⟩ := require_ok' h2
   rw [hyes] at hauth
+  -- and so is the collection
+  obtain ⟨yesc, sc, hcoll, h⟩ := bind_ok h
+  obtain ⟨_, s2, h2, h⟩ := bind_ok h
+  obtain ⟨hyesc, rfl⟩ := require_ok' h2
+  rw [hyesc] at hcoll
   -- anything sent to the collection's address beforehand goes to the payer
   obtain ⟨stray, s2, _, h⟩ := bind_ok h
   obtain ⟨s2, _, h⟩ := when_ok h
@@ -616,7 +645,7 @@ theorem openDrop_run (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (s
   obtain ⟨_, s4, h4, h⟩ := bind_ok h
   obtain ⟨_, s5, h5, h⟩ := bind_ok h
   obtain ⟨_, s6, h6, h⟩ := bind_ok h
-  refine ⟨o, _, t0, t, accs, data, dataLen, ho, hauth, hcall, hck hcb,
+  refine ⟨o, _, _, t0, t, accs, data, dataLen, ho, hauth, hcoll, hcall, hck hcb,
     by simpa using hclen, ?_, hsame hsb, hpl, fun hd288 => ?_, fun hd288 => ?_, ?_⟩
   · have e : o.collection + (ABI.accDataOffset + 0) = AccountView.dataPtr o.collection := by
       show o.collection + (ABI.accDataOffset + 0) = o.collection + ABI.accDataOffset
@@ -794,8 +823,46 @@ theorem openDrop_run (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (s
       rw [e288] at C2
       rw [e320] at CR
       exact ⟨C1, C2, CR⟩
-    clear hc3 hm1 hm2 hb1 hb2 hb3 hL hA hB h3 h4 h5 h6 h
-    refine ⟨fun hd352 hix hdis => ?_, fun hd352 hix hdis => ?_⟩
+    -- and what is written after the copy of the collection's address leaves bytes 80 to 112 alone,
+    -- and everything outside the drop's data: the two prefixes are at 112 to 272, and the rest at 0
+    -- to 48 and 272 to 288
+    have GC : (d.toNat + 352 ≤ 2 ^ 64) → ∀ x : UInt64, (x.toNat < d.toNat ∨
+        (d.toNat + 80 ≤ x.toNat ∧ x.toNat < d.toNat + 112) ∨ d.toNat + 352 ≤ x.toNat) →
+        s'.mem x = c3.mem x := by
+      intro hd352 x hx
+      have e112 : (d + offName).toNat = d.toNat + 112 := by show (d + 112).toNat = _; aw
+      have e144 : (d + offUri).toNat = d.toNat + 144 := by show (d + 144).toNat = _; aw
+      have M1 := memcpy_touch hm1 (by omega)
+      have M2 := memcpy_touch hm2 (by omega)
+      rw [e112] at M1
+      rw [e144] at M2
+      have L1 : Touch c5 s2 d.toNat (d.toNat + 48) :=
+        (((storeU8_touch hb1 (by show _ ≤ (d + 8).toNat; aw) (by show (d + 8).toNat + 1 ≤ _; aw)).trans
+          (storeU8_touch hb2 (by show _ ≤ (d + 9).toNat; aw) (by show (d + 9).toNat + 1 ≤ _; aw))).trans
+          (storeU8_touch hb3 (by show _ ≤ (d + 10).toNat; aw)
+            (by show (d + 10).toNat + 1 ≤ _; aw))).trans
+          (storeU32_touch hL (by show _ ≤ (d + 12).toNat; aw) (by show (d + 12).toNat + 4 ≤ _; aw)
+            (by omega))
+      have H2 : Touch s2 sb (d.toNat + 272) (d.toNat + 288) :=
+        (storeU64_touch hA (by show _ ≤ (d + 272).toNat; aw) (by show (d + 272).toNat + 8 ≤ _; aw)
+          (by omega)).trans
+        (storeU64_touch hB (by show _ ≤ (d + 280).toNat; aw) (by show (d + 280).toNat + 8 ≤ _; aw)
+          (by omega))
+      have L2 : Touch sb s' d.toNat (d.toNat + 48) :=
+        ((((storeU64_touch h3 (by show _ ≤ (d + 0).toNat; aw) (by show (d + 0).toNat + 8 ≤ _; aw)
+          (by omega)).trans
+        (storeU64_touch h4 (by show _ ≤ (d + 16).toNat; aw) (by show (d + 16).toNat + 8 ≤ _; aw)
+          (by omega))).trans
+        (storeU64_touch h5 (by show _ ≤ (d + 24).toNat; aw) (by show (d + 24).toNat + 8 ≤ _; aw)
+          (by omega))).trans
+        (storeU64_touch h6 (by show _ ≤ (d + 32).toNat; aw) (by show (d + 32).toNat + 8 ≤ _; aw)
+          (by omega))).trans
+        (storeU64_touch h (by show _ ≤ (d + 40).toNat; aw) (by show (d + 40).toNat + 8 ≤ _; aw)
+          (by omega))
+      exact (L2.frame x (by omega)).trans <| (H2.frame x (by omega)).trans <|
+        (L1.frame x (by omega)).trans <| (M2.frame x (by omega)).trans (M1.frame x (by omega))
+    clear hm1 hm2 hb1 hb2 hb3 hL hA hB h3 h4 h5 h6 h
+    refine ⟨fun hd352 hix hdis => ?_, fun hd352 hix hdis => ?_, fun hd352 hkey hdis => ?_⟩
     · obtain ⟨C1, C2, CR⟩ := K hd352
       have e48 : (d + offTreasury).toNat = d.toNat + 48 := by show (d + 48).toNat = _; aw
       have e288 : (d + offCreator).toNat = d.toNat + 288 := by show (d + 288).toNat = _; aw
@@ -819,6 +886,20 @@ theorem openDrop_run (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (s
           (BR (by omega) (by omega))).trans
         (VerifyNames.readBytes_eq_of_mem_eq (by omega) fun x h1 h2 =>
           (C2.frame x (by omega)).trans (C1.frame x (by omega)))
+    · -- the collection's address: copied after the other three, which are written to the drop's data
+      obtain ⟨C1, C2, CR⟩ := K hd352
+      have e80 : (d + offCollection).toNat = d.toNat + 80 := by show (d + 80).toNat = _; aw
+      obtain ⟨C3, B3⟩ := pubkeyCopy_run hc3 (by omega)
+      rw [e80] at C3
+      have hpre : cr.readBytes (AccountView.keyPtr o.collection) 32
+          = t.readBytes (AccountView.keyPtr o.collection) 32 :=
+        VerifyNames.readBytes_eq_of_mem_eq hkey fun x h1 h2 =>
+          (CR.frame x (by omega)).trans <| (C2.frame x (by omega)).trans (C1.frame x (by omega))
+      refine ⟨?_, ?_⟩
+      · exact ((VerifyNames.readBytes_eq_of_mem_eq (by omega) fun x h1 h2 =>
+            GC hd352 x (by omega)).trans (B3 hkey (by omega))).trans hpre
+      · exact (VerifyNames.readBytes_eq_of_mem_eq hkey fun x h1 h2 =>
+          (GC hd352 x (by omega)).trans (C3.frame x (by omega))).trans hpre
 
 /-- An opening that goes through passed every check, and left the drop's account marked open, with the
 cap, the price, the limit per wallet, the start and the stop it was given, nothing minted and nothing
@@ -836,7 +917,7 @@ theorem openDrop_ok (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (s 
         s'.readU32 (AccountView.dataPtr o.drop + offLimit) = o.limit.toUInt32 ∧
         s'.readU64 (AccountView.dataPtr o.drop + offStart) = o.start ∧
         s'.readU64 (AccountView.dataPtr o.drop + offStop) = o.stop) := by
-  obtain ⟨o, _, _, _, _, _, _, ho, _, _, _, _, _, _, _, hw, _⟩ :=
+  obtain ⟨o, _, _, _, _, _, _, _, ho, _, _, _, _, _, _, _, _, hw, _⟩ :=
     openDrop_run a0 progId ixPtr ixLen s s' h
   exact ⟨o, ho, hw⟩
 
@@ -867,7 +948,7 @@ theorem openDrop_records_treasury_and_creator (a0 : AccountView) (progId ixPtr :
           = t.readBytes (ixPtr + ixTreasury) 32 ∧
         s'.readBytes (AccountView.dataPtr o.drop + offCreator) 32
           = t.readBytes (ixPtr + ixCreator) 32) := by
-  obtain ⟨o, _, t0, t, accs, data, dataLen, ho, _, hcall, _, _, _, _, _, _, _, hrec, _⟩ :=
+  obtain ⟨o, _, _, t0, t, accs, data, dataLen, ho, _, _, hcall, _, _, _, _, _, _, _, hrec, _⟩ :=
     openDrop_run a0 progId ixPtr ixLen s s' h
   exact ⟨o, t0, t, accs, data, dataLen, ho, hcall, hrec⟩
 
@@ -896,9 +977,46 @@ theorem openDrop_records_root (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : U
           (AccountView.dataPtr o.drop).toNat + 352 ≤ ixPtr.toNat) →
         s'.readBytes (AccountView.dataPtr o.drop + offRoot) 32
           = t.readBytes (ixPtr + ixRoot) 32) := by
-  obtain ⟨o, _, t0, t, accs, data, dataLen, ho, _, hcall, _, _, _, _, _, _, _, _, hroot⟩ :=
+  obtain ⟨o, _, _, t0, t, accs, data, dataLen, ho, _, _, hcall, _, _, _, _, _, _, _, _, hroot, _⟩ :=
     openDrop_run a0 progId ixPtr ixLen s s' h
   exact ⟨o, t0, t, accs, data, dataLen, ho, hcall, hroot⟩
+
+/-- **An opening records the address of the collection account it is given.** The collection is one
+of the accounts an opening is given, and its call to Metaplex Core makes a collection there. An
+opening that goes through leaves the 32 bytes of that account's address in the drop's account, at
+`offCollection`: they are the address in the collection's entry of the instruction's input, as that
+entry is in `t`, the state the call to Metaplex Core left, which is where the opening copies it from;
+and as that entry still is in `s'`, the state the opening ends in. That is the address every claim on
+the drop, and a handing back of it, is then checked against
+(`LeanDrop.VerifyChecks.ClaimChecked.collection_recorded`,
+`LeanDrop.VerifyChecks.HandBackChecked.collection_recorded`).
+
+What is assumed: the drop's 352 bytes of data and the 32 bytes of the collection account's address do
+not wrap around `2^64` and do not overlap, as they do not in an instruction's input, where each
+account has its own entry.
+
+As with the treasury and the creator, nothing is said here of how the address in `t`, or in `s'`,
+relates to the address the opening began with and checked. On lean-svm's machine it is the same:
+`LeanDrop.VerifyAddress.openDrop_records_its_own_collection`. -/
+theorem openDrop_records_collection (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64)
+    (s s' : SvmState) (h : openDrop a0 progId ixPtr ixLen s = .ok () s') :
+    ∃ (o : OpenArgs) (t0 t : SvmState) (accs data dataLen : UInt64),
+      OpenChecked s a0 progId ixPtr ixLen o ∧
+      coreCreateCollectionSigned accs data dataLen (AccountView.keyPtr o.drop)
+        (s.readU8 (ixPtr + ixCollBump)) t0 = .ok () t ∧
+      ((AccountView.dataPtr o.drop).toNat + 352 ≤ 2 ^ 64 →
+        (AccountView.keyPtr o.collection).toNat + 32 ≤ 2 ^ 64 →
+        ((AccountView.keyPtr o.collection).toNat + 32 ≤ (AccountView.dataPtr o.drop).toNat ∨
+          (AccountView.dataPtr o.drop).toNat + 352 ≤ (AccountView.keyPtr o.collection).toNat) →
+        s'.readBytes (AccountView.dataPtr o.drop + offCollection) 32
+          = t.readBytes (AccountView.keyPtr o.collection) 32 ∧
+        s'.readBytes (AccountView.dataPtr o.drop + offCollection) 32
+          = s'.readBytes (AccountView.keyPtr o.collection) 32) := by
+  obtain ⟨o, _, _, t0, t, accs, data, dataLen, ho, _, _, hcall, _, _, _, _, _, _, _, _, _, hcoll⟩ :=
+    openDrop_run a0 progId ixPtr ixLen s s' h
+  refine ⟨o, t0, t, accs, data, dataLen, ho, hcall, fun h1 h2 h3 => ?_⟩
+  obtain ⟨e1, e2⟩ := hcoll h1 h2 h3
+  exact ⟨e1, e1.trans e2.symm⟩
 
 /-- **An opening leaves the drop with lengths a drop opens with.** An opening that goes through
 passed its checks, which refuse a name prefix of more than 32 bytes and a URI prefix of more than 128
@@ -921,7 +1039,7 @@ theorem openDrop_lengths (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64
         (s'.readU8 (AccountView.dataPtr o.drop + offNameLen)).toNat = o.nameLen.toNat ∧
         (s'.readU8 (AccountView.dataPtr o.drop + offUriLen)).toNat = o.uriLen.toNat ∧
         Lengths s' (AccountView.dataPtr o.drop)) := by
-  obtain ⟨o, _, _, _, _, _, _, ho, _, _, _, _, _, _, _, _, hw, _⟩ :=
+  obtain ⟨o, _, _, _, _, _, _, _, ho, _, _, _, _, _, _, _, _, _, hw, _⟩ :=
     openDrop_run a0 progId ixPtr ixLen s s' h
   refine ⟨o, ho, fun hd => ?_⟩
   obtain ⟨hn, hu⟩ := hw hd
