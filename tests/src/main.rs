@@ -1627,6 +1627,86 @@ fn allowlist(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
     let _ = std::fs::remove_file(&file);
 }
 
+/// The wallet a drop pays claims from it.
+fn own_drop(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
+    println!("--- the treasury claims from its own drop");
+    let mut c = Chain::new(drop_so, core_so);
+    let price = SOL / 10;
+    let owner = c.funded(10 * SOL);
+    let other = c.funded(10 * SOL);
+    let (mut d, key) = prepare(&mut c, 5, price, "Own #", "u/");
+    d.treasury = owner.pubkey();
+    open(&mut c, &d, &key).expect("the drop does not open");
+
+    // someone else first, to know what a claim costs beside the price
+    let (before, treasury_before) = (c.balance(&other.pubkey()), c.balance(&owner.pubkey()));
+    let res = claim(&mut c, &d, &other);
+    let beside = res.as_ref().map(|(asset, _)| c.balance(asset)).unwrap_or(0);
+    r.check(
+        "another wallet claims: it pays the price and the NFT's cost, and the treasury has the price",
+        res.is_ok() && before - c.balance(&other.pubkey()) == price + beside && c.balance(&owner.pubkey()) - treasury_before == price,
+        res.as_ref().map(|(_, cu)| format!("{cu} CU")).unwrap_or_else(|e| e.clone()),
+    );
+
+    let before = c.balance(&owner.pubkey());
+    let res = claim(&mut c, &d, &owner);
+    let a = res.as_ref().ok().and_then(|(asset, _)| read_asset(&c, asset));
+    r.check(
+        "the treasury claims from its own drop: the NFT is its own, \"Own #2\"",
+        a.as_ref().map(|a| a.owner == owner.pubkey() && a.name == "Own #2" && a.collection == d.collection) == Some(true),
+        res.as_ref().map(|(_, cu)| format!("{cu} CU")).unwrap_or_else(|e| e.clone()),
+    );
+    r.check(
+        "it is out the NFT's cost and nothing else: the price it would pay is its own",
+        res.is_ok() && before - c.balance(&owner.pubkey()) == beside,
+        format!("{} lamports", before.saturating_sub(c.balance(&owner.pubkey()))),
+    );
+    r.check("the drop counts it as any other claim: two minted, twice the price", counts(&c, &d) == (2, 2 * price), String::new());
+    r.check("and so does the collection", collection_counts(&c, &d.collection) == (2, 2), String::new());
+
+    // the treasury's place can name the buyer and no other account twice
+    let attempt = |c: &mut Chain, who: &Keypair, change: &dyn Fn(&mut Instruction, &Address)| {
+        let asset = Keypair::new();
+        let mut ix = claim_ix(c, &d, &who.pubkey(), &asset.pubkey());
+        change(&mut ix, &asset.pubkey());
+        c.send(&[ix], &[who, &asset])
+    };
+    let res = attempt(&mut c, &other, &|ix, _| ix.accounts[3] = AccountMeta::new(other.pubkey(), false));
+    r.refused_with("a buyer who is not the treasury, named as it", res, "InvalidAccountData");
+    let res = attempt(&mut c, &owner, &|ix, _| ix.accounts[3] = AccountMeta::new(d.key, false));
+    r.refused_with("the drop named as its own treasury", res, "InvalidAccountData");
+    let res = attempt(&mut c, &owner, &|ix, _| ix.accounts[4] = AccountMeta::new(owner.pubkey(), false));
+    r.refused_with("the treasury named as the collection too", res, "InvalidAccountData");
+    let res = attempt(&mut c, &owner, &|ix, a| ix.accounts[3] = AccountMeta::new(*a, false));
+    r.refused_with("the new NFT's address named as the treasury", res, "InvalidAccountData");
+    r.check("none of those minted", counts(&c, &d) == (2, 2 * price), String::new());
+
+    // with a limit per wallet and an allowlist: the receipt and the proof are found as before
+    let (mut d, key) = prepare(&mut c, 5, price, "Mine #", "u/");
+    d.treasury = owner.pubkey();
+    d.limit = 1;
+    d.list = vec![other.pubkey(), owner.pubkey(), Keypair::new().pubkey()];
+    open(&mut c, &d, &key).expect("the drop does not open");
+    let before = c.balance(&owner.pubkey());
+    let res = claim(&mut c, &d, &owner);
+    let receipt = c.balance(&receipt_address(&c, &d, &owner.pubkey()));
+    let nft = res.as_ref().map(|(asset, _)| c.balance(asset)).unwrap_or(0);
+    r.check(
+        "on a drop with a limit and an allowlist, the treasury claims with its receipt and its proof",
+        res.is_ok() && before - c.balance(&owner.pubkey()) == nft + receipt && counts(&c, &d) == (1, price),
+        res.as_ref().map(|(_, cu)| format!("{cu} CU")).unwrap_or_else(|e| e.clone()),
+    );
+    let res = claim(&mut c, &d, &owner);
+    r.refused_with("and once only", res, "Custom(6002)");
+
+    // a free drop
+    let (mut d, key) = prepare(&mut c, 2, 0, "Gift #", "u/");
+    d.treasury = owner.pubkey();
+    open(&mut c, &d, &key).expect("the drop does not open");
+    let res = claim(&mut c, &d, &owner);
+    r.check("and from a free drop of its own", res.is_ok() && counts(&c, &d) == (1, 0), res.err().unwrap_or_default());
+}
+
 /// A limit per wallet.
 fn wallet_limit(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
     println!("--- a limit per wallet: 10 NFTs, 2 to a wallet");
@@ -1945,6 +2025,7 @@ fn main() {
     hand_back(&mut r, &drop_so, &core_so);
     allowlist(&mut r, &drop_so, &core_so);
     sent_beforehand(&mut r, &drop_so, &core_so);
+    own_drop(&mut r, &drop_so, &core_so);
     wallet_limit(&mut r, &drop_so, &core_so);
     after_the_claim(&mut r, &drop_so, &core_so);
     core_counts_in_32_bits(&mut r, &drop_so, &core_so);

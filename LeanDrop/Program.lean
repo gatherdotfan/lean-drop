@@ -45,7 +45,8 @@ Drop account (352 bytes, owned by the program; created by whoever opens the drop
     1 Claim      [1], and on a drop with an allowlist [1, path u32, proof (32 bytes each)…]
                  buyer (W,S), drop (W), authority, treasury (W), collection (W), asset (W,S),
                  system program, Metaplex Core program,
-                 and, on a drop with a limit per wallet, the buyer's receipt (W)
+                 and, on a drop with a limit per wallet, the buyer's receipt (W).
+                 The treasury may be the buyer: it then pays itself, and nothing is moved.
     2 HandBack   [2]
                  creator (W,S), drop (W), authority, collection (W),
                  system program, Metaplex Core program
@@ -887,8 +888,11 @@ structure ClaimAccounts where
   AccountView.requireNonDup buyer
   let drop ← nextDistinct buyer
   let auth ← nextDistinct drop
-  let treasury ← nextDistinct auth
-  let collection ← nextDistinct treasury
+  -- the treasury may be the buyer's own account, named a second time: whoever the drop pays can
+  -- claim from it too. Any other account named twice is refused.
+  let fourth ← AccountView.nextCursor auth
+  let treasury ← AccountView.resolveDup fourth 0 buyer
+  let collection ← nextDistinct fourth
   let asset ← nextDistinct collection
   let sysProg ← nextDistinct asset
   let coreProg ← nextDistinct sysProg
@@ -938,7 +942,8 @@ its collection's: the asset's keypair signs the claim, which is all the system p
 lamports there does not stop a claim; it gives them to the buyer. -/
 @[inline] def payAndMint (c : ClaimAccounts) (number price : UInt64) : SolanaM Unit := do
   let d := AccountView.dataPtr c.drop
-  if price != 0 then
+  -- a buyer who is the drop's treasury pays the price to themselves: nothing to move
+  if price != 0 && c.treasury != c.buyer then
     systemTransfer c.sysProg c.buyer c.treasury price
   let stray ← AccountView.lamports c.asset
   if stray != 0 then
