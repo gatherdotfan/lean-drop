@@ -169,8 +169,11 @@ theorem openDrop_records_prefixes (a0 : AccountView) (progId ixPtr : Ptr) (ixLen
   obtain ⟨rfl, rfl⟩ := loadU8_ok h1
   obtain ⟨royalty, s1, h1, h⟩ := bind_ok h
   obtain ⟨rfl, rfl⟩ := loadU16_ok h1
-  -- the check of the authority's address, the sweep, and the call to Metaplex Core
+  -- the checks of the authority's address and of the collection's, the sweep, and the call to
+  -- Metaplex Core
   obtain ⟨yes, s1, -, h⟩ := bind_ok h
+  obtain ⟨_, s2, -, h⟩ := bind_ok h
+  obtain ⟨yesc, s1, -, h⟩ := bind_ok h
   obtain ⟨_, s2, -, h⟩ := bind_ok h
   obtain ⟨stray, s2, -, h⟩ := bind_ok h
   obtain ⟨s2, -, h⟩ := when_ok h

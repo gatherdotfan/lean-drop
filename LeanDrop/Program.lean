@@ -310,17 +310,18 @@ two strings. Anything after that is plugins. -/
   let uriLen := (← loadU32 d (37 + nameLen)).toUInt64
   SolanaM.require (len == 49 + nameLen + uriLen) Err.invalidAccountData
 
-/-- Is the address at `key` the program at `progId`'s address for the seeds "auth", the address at
-`dropKey` and `bump`? That address is the SHA-256 of the seeds, the program's address and
-"ProgramDerivedAddress", one after the other. (Solana also requires the result not to be a point of
-its curve. Nothing here depends on that: for one that is, the runtime lets no program sign.) -/
-@[noinline] def isDropAuthority (key dropKey progId : Ptr) (bump : UInt8) : SolanaM Bool := do
-  -- "auth" and the bump (8 bytes), the marker (24), the hash (32), and five slices (80)
+/-- Is the address at `key` the program at `progId`'s address for the seeds `tag` (four bytes: "auth"
+or "coll"), the address at `dropKey` and `bump`? That address is the SHA-256 of the seeds, the
+program's address and "ProgramDerivedAddress", one after the other. (Solana also requires the result
+not to be a point of its curve. Nothing here depends on that: for one that is, the runtime lets no
+program sign.) -/
+@[noinline] def isDropAddress (tag : UInt32) (key dropKey progId : Ptr) (bump : UInt8) : SolanaM Bool := do
+  -- the tag and the bump (8 bytes), the marker (24), the hash (32), and five slices (80)
   let buf ← stackAlloc 144
   let marker := buf + 8
   let hash := buf + 32
   let slices := buf + 64
-  storeU32 buf 0 tagAuth
+  storeU32 buf 0 tag
   storeU8 buf 4 bump
   storeU64 marker 0 pdaMarker0
   storeU64 marker 8 pdaMarker1
@@ -339,6 +340,11 @@ its curve. Nothing here depends on that: for one that is, the runtime lets no pr
   let rc ← sha256 slices 5 hash
   SolanaM.require (rc == 0) rc
   pubkeyEq hash key
+
+/-- Is the address at `key` the drop's authority: the program's address for "auth", the drop's address
+and `bump`? -/
+@[inline] def isDropAuthority (key dropKey progId : Ptr) (bump : UInt8) : SolanaM Bool :=
+  isDropAddress tagAuth key dropKey progId bump
 
 /-! ## The arithmetic of each instruction
 
@@ -707,6 +713,13 @@ structure OpenArgs where
   -- the authority named is the drop's own
   SolanaM.require
     (← isDropAuthority (AccountView.keyPtr o.authority) (AccountView.keyPtr o.drop) progId bump)
+    Err.invalidSeeds
+  -- and the collection named is the drop's own too: the program's address for "coll" and the drop.
+  -- Signing for that address is not enough to know it: the runtime lets a program pass on a
+  -- signature the transaction already has, so a collection at a keypair's address, the keypair
+  -- signing, would be made as well, and whoever kept that key could change every NFT in it.
+  SolanaM.require
+    (← isDropAddress tagColl (AccountView.keyPtr o.collection) (AccountView.keyPtr o.drop) progId collBump)
     Err.invalidSeeds
   -- Core will not make a collection at an address that holds lamports, and anyone can send some to
   -- an address. Whatever is at the collection's goes to the payer first: only this program can sign

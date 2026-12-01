@@ -54,8 +54,8 @@ To set a drop up, in one transaction:
 3. Send OpenDrop with the treasury's address, the creator's (or 32 zeros for none), the root of the
    allowlist (or 32 zeros for none), the collection's
    name and URI and, if wanted, royalties: a rate and up to five creators with their shares. The opening
-   has Metaplex Core create the collection, and the payer pays its rent. An opening costs about 8,400
-   compute units, or 16,300 with royalties.
+   has Metaplex Core create the collection, and the payer pays its rent. An opening costs about 8,600
+   compute units, or 16,500 with royalties.
 
 The treasury and the creator are given as addresses in the instruction's data, not as accounts, so
 either can be the wallet that pays for the opening, or the same wallet as the other.
@@ -88,6 +88,15 @@ authority as its update authority. Nobody holds a key for either address: only t
 for them, and it signs for the collection once, to create it, and for the authority only to mint a
 claim's NFT and, once the drop is over, to [hand the collection back](#handing-the-collection-back) to
 the creator the opening named, if it named one.
+
+The opening works both addresses out itself, by SHA-256 as Solana does, and refuses accounts at any
+other (`InvalidSeeds`). Signing with the seeds would not be enough: Solana lets a program pass on a
+signature the transaction already carries, so a collection at an ordinary keypair's address, with the
+keypair signing the transaction, would be made as well, and whoever kept that key could change every
+NFT in it. Until this check was added the program did not make it for the collection: an opening like
+that went through. It was found while proving [what the calls to Core ask](#what-the-calls-to-core-ask),
+which could not be finished for the collection's address, and it is now a test and a theorem
+(`openDrop_checks_its_collection`).
 
 The program makes the collection, and does not take one made by whoever opens the drop, because Core
 lets more than a collection's update authority act on it and on what is in it:
@@ -227,7 +236,7 @@ wrapper) are passed as Core's own address, which is how Core reads an absent acc
 
 ## What is proven
 
-Seventeen layers, all checked by Lean, with no `sorry` and no axiom of our own. Every theorem rests on
+Eighteen layers, all checked by Lean, with no `sorry` and no axiom of our own. Every theorem rests on
 Lean's `propext`, `Quot.sound` and `Classical.choice` at most: `make proofs` prints what each rests on
 and fails if any names another axiom ([`scripts/axioms.py`](scripts/axioms.py)), and CI runs it.
 
@@ -292,8 +301,9 @@ above, joined to the instructions themselves:
 - `openDrop_records_treasury_and_creator`, `openDrop_records_root`: the treasury, the creator and the
   allowlist's root an opening leaves in the drop are
   the 32 bytes each that its instruction data holds for them, as that data is after the call to Core
-  that makes the collection. (That the call leaves the instruction's data alone is not proven for an
-  opening.)
+  that makes the collection. (That the call leaves the instruction's data alone is proven further on:
+  `openDrop_keeps_its_data`.) `openDrop_records_collection`: and the collection it records is the
+  address of the collection account it was given.
 
 These assume only that the first 48 bytes of the drop account's data, or for an opening the first 288,
 do not run off the end of the 64-bit address space.
@@ -304,6 +314,15 @@ lean-svm runs it:
 - `isDropAuthority_ok`: if the check of the authority says yes, the address it was given is the SHA-256
   of `"auth"`, the drop's address, the bump, the program's address and `"ProgramDerivedAddress"`: the
   program's address for those seeds, worked out by hashing as Solana does.
+- `isDropAddress_ok`, `openDrop_checks_its_collection`: the same check with `"coll"` for `"auth"`, and
+  so the collection account of an opening that goes through is at the SHA-256 of `"coll"`, the drop's
+  address, the bump the opening gave, the program's address and `"ProgramDerivedAddress"`.
+  [`LeanDrop/VerifyAddress.lean`](LeanDrop/VerifyAddress.lean) carries that to what the drop records
+  (`openDrop_records_its_own_collection`: the address the drop keeps as its collection is that hash)
+  and through its life (`History.own_collection`: it stays that address, and it is the one every claim
+  and every handing back must be given). What is not said: that the hash is off Solana's curve, which
+  is what makes it an address nobody has a key for. For one on the curve an opening would need that
+  key's signature.
 - `openDrop_checks_what_it_made`: an opening that goes through was given such an authority, called
   Metaplex Core, and in the state that call left found the collection to be an account of Core's, marked
   as a collection, with the authority account's address where Core keeps a collection's update authority,
@@ -563,7 +582,7 @@ then leaves in its accounts, from the program's first step to its last:
   answer different calls, so assuming both assumes nothing contradictory.
 
 These assume of memory what the layers above do, and for an opening a little more (`OpenCallSetting`:
-1,264 bytes of stack free, the System program's account no larger than 10 MiB, the instruction's data
+1,408 bytes of stack free, the System program's account no larger than 10 MiB, the instruction's data
 after the accounts). They also assume two things that are always so on Solana and that lean-svm's
 memory does not rule out:
 
@@ -651,7 +670,7 @@ own accounts and data, and with nothing assumed of Core or of the System program
 | program | Metaplex Core | Metaplex Core |
 | accounts | the collection (writable, signs), the drop's authority, the payer (writable, signs), the System program | the collection (writable), the creator (writable, signs), the drop's authority (signs), the creator again as the new update authority, the System program, Core for "no log wrapper" |
 | data | `CreateCollectionV1` of the collection's name, URI, royalty and creators, as the opening was given them | `[16, 0, 0]`: `UpdateCollectionV1`, no new name, no new URI |
-| seeds | `"coll"`, the drop's address, the collection's bump | `"auth"`, the drop's address, the bump the drop recorded |
+| seeds | `"coll"`, the drop's address, the collection's bump: the seeds of the collection named | `"auth"`, the drop's address, the bump the drop recorded |
 
 - `Called`: "sent" means lean-svm's own call went through on that memory and that invocation, so Core
   answered it with success, and what the instruction left is what Core wrote where it may write
@@ -659,13 +678,16 @@ own accounts and data, and with nothing assumed of Core or of the System program
 - `openDrop_needs_core`, `handBack_needs_core`: on a machine where no call to Core succeeds, neither
   instruction goes through. A program that skipped the call would not have these theorems.
 - `openDrop_asks_for_its_authority`: the authority an opening names to Core is the program's address
-  for `"auth"` and the drop, as a SHA-256. `handBack_asks_for_the_recorded_creator`: the collection and
-  the creator a handing back names are the ones the drop recorded.
+  for `"auth"` and the drop, as a SHA-256. `openDrop_asks_for_its_collection`: and the collection it
+  names is the program's address for the very seeds it signs with, `"coll"` and the drop.
+  `handBack_asks_for_the_recorded_creator`: the collection and the creator a handing back names are
+  the ones the drop recorded.
 
 What these do not say. lean-svm does not model the runtime's check that a program may sign for what it
-marks as signing, so "signs" above is what the program asks for, not what the runtime grants. The
-seeds an opening sends are proven; that the collection it names is at the address those seeds give is
-not, and at this commit the program does not check it (the next change makes it). And the claim's call
+marks as signing, so "signs" above is what the program asks for, not what the runtime grants. That is
+why the opening checks the collection's address itself and does not leave it to the signing. The
+authority account a handing back is given is not checked in that way: Core refuses one that is not the
+collection's update authority. And the claim's call
 is described in the same terms only inside `LeanDrop/VerifyCore.lean` (`coreCreateSigned_call`): its
 statement in this form is still to be written.
 
@@ -693,7 +715,7 @@ statement in this form is still to be written.
 ## Tests
 
 `make test` runs `build/lean_drop.so` in [LiteSVM](https://github.com/LiteSVM/litesvm) (Agave's runtime)
-beside the real Metaplex Core program, as it is on mainnet: 219 checks.
+beside the real Metaplex Core program, as it is on mainnet: 220 checks.
 
 The runtime is given the features active on mainnet: LiteSVM's own list of them, made on 2026-10-26, and
 the two activated since, which change how a program's memory is mapped and checked
@@ -723,7 +745,8 @@ version of Agave's crates knows: one newer than those is not seen until the crat
 - **The collection**: the opening made it, Core's, at the program's address, with the name and URI
   given, the drop's authority as its update authority, empty and with no plugins. Refused: an opening that
   names the creator, or another drop's authority, as the update authority; one on a collection made
-  beforehand, on another drop's collection, or with the wrong bump. An opening whose collection's address
+  beforehand, on another drop's collection, or with the wrong bump; and one whose collection is at a
+  keypair's address with the keypair signing the transaction, which the runtime would let through. An opening whose collection's address
   someone sent a lamport to, or 5 SOL, goes through, and the payer has what was sent. With royalties of 5% to two
   creators the collection has one plugin, `Royalties`, with no authority, and a claim on it goes through;
   shares that do not add up to 100, or six creators, are refused. And what Core allows on a collection
@@ -808,12 +831,13 @@ that the two models say what the real System program and the real Core do, on th
 makes.
 
 On 20,000 instructions, tried at ten different times around the drops' starts and stops, the two sides
-agreed on every one: 1,319 went through and left every account the same (373 openings, 709 claims, 68
-of them by the drop's own treasury, and 237 handings back) and 17,200 were refused with the same error, some 660 of them claims the allowlist turned
-away and some 100 openings whose prefixes were not text. One opening in three has prefixes of
+agreed on every one: 1,318 went through and left every account the same (372 openings, 709 claims, 68
+of them by the drop's own treasury, and 237 handings back) and 17,359 were refused with the same
+error, some 660 of them claims the allowlist turned away and some 100 openings whose prefixes were not
+text. One opening in three has prefixes of
 characters of several bytes, a third of those with bytes that are no character. One claim in eight is
 made on an address someone has sent lamports to. (The counts move a little
-from run to run: the keys are new each time.) The other 1,481 failed inside the System program or Core
+from run to run: the keys are new each time.) The other 1,323 failed inside the System program or Core
 or at the runtime's checks on a call. There the Lean side must have got as far as the call, and may
 have gone on: the models refuse less than the real programs do (see
 [A model of Metaplex Core](#a-model-of-metaplex-core)). Breaking the Lean side on purpose was caught

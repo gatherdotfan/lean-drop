@@ -1001,13 +1001,31 @@ structure OpenSetting (s : SvmState) (o : OpenArgs) (ixPtr : Ptr) : Prop where
   is the instruction's data, which is in it -/
   low : o.drop.toNat ≤ 2 ^ 48
   data_low : ixPtr.toNat ≤ 2 ^ 48
-  /-- the stack is below the input (Solana puts it at `0x200000000`), with room for the 808 bytes an
+  /-- the stack is below the input (Solana puts it at `0x200000000`), with room for the 952 bytes an
   opening takes of it before it calls Metaplex Core: 144 for the check of the authority's address,
-  272 for the sweep of the collection's address, 352 for the instruction's data and 40 for the five
-  accounts -/
-  room : 808 ≤ s.stackSp.toNat
+  144 for the check of the collection's, 272 for the sweep of the collection's address, 352 for the
+  instruction's data and 40 for the five accounts -/
+  room : 952 ≤ s.stackSp.toNat
   stack : s.stackSp.toNat ≤ o.drop.toNat
   data_above : s.stackSp.toNat ≤ ixPtr.toNat
+
+/-- On the machine an opening runs on, what the check of the collection's address assumes
+(`LeanDrop.VerifyCollection.CollectionSetting`) comes to one thing more: that the program's own
+address is in none of the 288 bytes of stack the two checks of an address take. The collection's
+entry and the drop's are in the input, which is above the stack. -/
+theorem OpenSetting.collection_setting {s : SvmState} {a0 : AccountView} {progId ixPtr : Ptr} {ixLen : UInt64}
+    {o : OpenArgs} (hs : OpenSetting s o ixPtr) (ho : OpenChecked s a0 progId ixPtr ixLen o)
+    (hprog : OffStackOf s 288 progId 32) : VerifyCollection.CollectionSetting s o progId := by
+  have z0 : lenOf s o.drop = 352 := by rw [ho.size]; rfl
+  have hlow := hs.low
+  have hroom := hs.room
+  have hstack := hs.stack
+  have b1 := follows_bounds ho.collection.1 ho.drop.2 (by omega)
+  have ed : (AccountView.keyPtr o.drop).toNat = o.drop.toNat + 8 := by
+    show (o.drop + 8).toNat = _; aw
+  have ec : (AccountView.keyPtr o.collection).toNat = o.collection.toNat + 8 := by
+    show (o.collection + 8).toNat = _; aw
+  exact ⟨by omega, ⟨by omega, Or.inr (by omega)⟩, ⟨by omega, Or.inr (by omega)⟩, hprog⟩
 
 /-- **An opening calls Metaplex Core with no lamports at the collection's address, and the payer has
 them.** Core will not make a collection at an address that holds lamports, and anyone can send
@@ -1052,8 +1070,11 @@ theorem openDrop_sweeps_the_collection (a0 : AccountView) (progId ixPtr : Ptr) (
   obtain ⟨rfl, rfl⟩ := loadU8_ok h1
   obtain ⟨royalty, s1, h1, h⟩ := bind_ok h
   obtain ⟨rfl, rfl⟩ := loadU16_ok h1
-  -- the check of the authority's address
-  obtain ⟨yes, s1, hauth, h⟩ := bind_ok h
+  -- the check of the authority's address, and of the collection's
+  obtain ⟨yes, sA, hauth, h⟩ := bind_ok h
+  obtain ⟨_, s2, h2, h⟩ := bind_ok h
+  obtain ⟨-, rfl⟩ := require_ok' h2
+  obtain ⟨yesc, s1, hcoll, h⟩ := bind_ok h
   obtain ⟨_, s2, h2, h⟩ := bind_ok h
   obtain ⟨-, rfl⟩ := require_ok' h2
   -- the sweep
@@ -1084,13 +1105,13 @@ theorem openDrop_sweeps_the_collection (a0 : AccountView) (progId ixPtr : Ptr) (
   have b2 := follows_bounds ho.authority.1 ho.collection.2 (by omega)
   have b3 := follows_bounds ho.payer.1 ho.authority.2 (by omega)
   have b4 := follows_bounds ho.sysProg.1 ho.payer.2 (by omega)
-  -- the check of the authority's address writes only to the stack
-  obtain ⟨asp, ah, afr⟩ := VerifyCollection.isDropAuthority_frame hauth (by omega)
+  -- the checks of the authority's address and of the collection's write only to the stack
+  obtain ⟨asp, ah, afr⟩ := VerifyCollection.isDropAddress_twice_frame hauth hcoll (by omega)
   have hlam1 : ∀ A : UInt64, s.stackSp.toNat ≤ A.toNat → A.toNat + 80 ≤ 2 ^ 64 →
       s1.readU64 (A + ABI.accLamportsOffset) = s.readU64 (A + ABI.accLamportsOffset) :=
     fun A h1 h2 => lamports_congr h2 fun y hy _ => afr y (by omega)
   -- the sweep, if there is anything to sweep
-  have P : s2.stackSp.toNat ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ s2.stackSp.toNat + 416 ∧
+  have P : s2.stackSp.toNat ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ s2.stackSp.toNat + 560 ∧
       s2.readU64 (o.collection + ABI.accLamportsOffset) = 0 ∧
       (s2.readU64 (o.payer + ABI.accLamportsOffset)).toNat
         = (s.readU64 (o.payer + ABI.accLamportsOffset)).toNat

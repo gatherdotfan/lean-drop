@@ -5,36 +5,50 @@ import LeanDrop.VerifyWrites
 
 An opening has Metaplex Core create the drop's collection, with the drop's authority as its update
 authority, and then looks at what Core made. `LeanDrop.Program` checks that the authority account an
-opening is given is the drop's own with `isDropAuthority`, and writes what it asks Core for with
-`collectionData`. These theorems are about those two functions and about `openDrop` themselves, as
-lean-svm runs them over its machine state `SvmState`.
+opening is given is the drop's own, and that the collection account is, with `isDropAddress` (for
+the authority, as `isDropAuthority`), and writes what it asks Core for with `collectionData`. These
+theorems are about those functions and about `openDrop` themselves, as lean-svm runs them over its
+machine state `SvmState`.
 
-* `isDropAuthority_ok`: if `isDropAuthority key dropKey progId bump` says yes, the 32 bytes at `key`
-  are the SHA-256 of "auth", the 32 bytes at `dropKey`, `bump`, the 32 bytes at `progId` and
-  "ProgramDerivedAddress", one after the other (`authTag`, `pdaMarker`). That is the address Solana
-  derives for the program at `progId` from the seeds "auth", the drop's address and the bump. The
+* `isDropAddress_ok`: if `isDropAddress tag key dropKey progId bump` says yes, the 32 bytes at `key`
+  are the SHA-256 of the four bytes of `tag`, the 32 bytes at `dropKey`, `bump`, the 32 bytes at
+  `progId` and "ProgramDerivedAddress", one after the other (`pdaMarker`). That is the address Solana
+  derives for the program at `progId` from the seeds `tag`, the drop's address and the bump. The
   SHA-256 is lean-svm's `LeanSVM.Sha256.hash`, which its `sol_sha256` is defined by.
-  `isDropAuthority_frame`: whatever it says, it changes only the 144 bytes of stack it takes.
+  `isDropAddress_frame`: whatever it says, it changes only the 144 bytes of stack it takes.
+* `isDropAuthority_ok`, `isDropAuthority_frame`: that, of `isDropAuthority`, whose tag is "auth"
+  (`authTag`).
 * `openDrop_checks_what_it_made`: an opening that goes through passed its checks; the authority
   account it was given is at that address, for the drop it opens and the bump in its data; and in the
   state its call to Core left, the collection is an account of Core's, a collection, with that
   account's address where Core keeps a collection's update authority, and, if no royalty creators
   were asked for, with no plugins (`LeanDrop.VerifyChecks.Plain`).
+* `openDrop_checks_its_collection`: and the collection account it was given is at the program's
+  address for the seeds "coll" (`collTag`), the address of the drop it opens, and the collection's
+  bump in its data. Those are the seeds the opening then signs its call to Core with. Signing with
+  them does not by itself show the account to be at that address: Solana lets a program pass on a
+  signature the transaction already has, so an opening that did not make this check would also go
+  through for a collection at a keypair's address, the keypair signing.
 * `createCollectionV1` is the specification of what Core is asked for. `collectionData_spec`: the
   bytes `collectionData` leaves at `data`, and the length it returns, are exactly
   `createCollectionV1` of the name, the URI and the creators it is given and of the royalty; nothing
   outside the 352 bytes at `data` changes. `collectionData_ok`: it always runs.
 
-The address is checked by hashing, in a buffer on the stack. So the theorems about it assume that what
-is hashed (the drop's address, the program's) and what it is compared with (the authority account's)
-are not in the 144 bytes of stack the check takes, and that none of them wraps around `2^64`:
-`OffStackOf s 144`, gathered in `AuthoritySetting`. Solana puts the stack at `0x200000000` and
-everything an instruction is given at `0x400000000`.
+An address is checked by hashing, in a buffer on the stack. So the theorems about it assume that what
+is hashed (the drop's address, the program's) and what it is compared with (the authority account's,
+the collection account's) are not in the 144 bytes of stack the check takes, and that none of them
+wraps around `2^64`: `OffStackOf s 144`, gathered in `AuthoritySetting`. The collection's address is
+checked second, in the 144 bytes below those; so of the state an opening begins in, what that check
+assumes is `OffStackOf s 288`, gathered in `CollectionSetting`. Solana puts the stack at `0x200000000`
+and everything an instruction is given at `0x400000000`.
 
 ## What these do not say
 
-That Solana requires a program's address not to be a point of its curve, which `isDropAuthority` does
-not check and nothing here needs: for one that is, the runtime lets no program sign.
+That Solana requires a program's address not to be a point of its curve, which `isDropAddress` does
+not check and nothing here needs: for one that is, the runtime lets no program sign. (An opening
+whose collection's address, derived from the seeds, is such a point would then go through only with
+a signature for that address in the transaction: with the private key of a point that is an output
+of SHA-256.)
 
 What Metaplex Core does. lean-svm models a call to another program as any change at all to what the
 call may write, so of the state after the call these theorems say what the opening then read in it and
@@ -67,6 +81,9 @@ local macro "aw" : tactic =>
 /-- "auth", the first seed of a drop's authority. -/
 def authTag : List UInt8 := [0x61, 0x75, 0x74, 0x68]
 
+/-- "coll", the first seed of a drop's collection. -/
+def collTag : List UInt8 := [0x63, 0x6f, 0x6c, 0x6c]
+
 /-- "ProgramDerivedAddress", which Solana hashes last into a program's address. -/
 def pdaMarker : List UInt8 :=
   [0x50, 0x72, 0x6f, 0x67, 0x72, 0x61, 0x6d, 0x44, 0x65, 0x72, 0x69, 0x76, 0x65, 0x64, 0x41, 0x64,
@@ -74,6 +91,8 @@ def pdaMarker : List UInt8 :=
 
 /-- They are those strings, as Lean itself encodes them. -/
 theorem authTag_eq : authTag = "auth".toUTF8.data.toList := by decide
+
+theorem collTag_eq : collTag = "coll".toUTF8.data.toList := by decide
 
 theorem pdaMarker_eq : pdaMarker = "ProgramDerivedAddress".toUTF8.data.toList := by decide
 
@@ -103,31 +122,35 @@ theorem storeU64_wrote {p off v : UInt64} {u : Unit} {s s' : SvmState}
 /-- What `isDropAuthority` writes for its first seed is "auth". -/
 theorem u32Bytes_auth : u32Bytes tagAuth = authTag := by decide
 
+/-- What the program writes for the first seed of a collection is "coll". -/
+theorem u32Bytes_coll : u32Bytes tagColl = collTag := by decide
+
 /-- And its four writes of the marker are "ProgramDerivedAddress". -/
 theorem marker_bytes :
     [] ++ u64Bytes pdaMarker0 ++ u64Bytes pdaMarker1 ++ u32Bytes pdaMarker2 ++ [pdaMarker3]
       = pdaMarker := by decide
 
-/-! ## `isDropAuthority` -/
+/-! ## `isDropAddress` -/
 
-/-- Everything `isDropAuthority` does: it takes 144 bytes of stack and changes nothing else; and if it
-says yes, the address at `key` is the hash. -/
-theorem isDropAuthority_run {key dropKey progId : Ptr} {bump : UInt8} {b : Bool} {s s' : SvmState}
-    (h : isDropAuthority key dropKey progId bump s = .ok b s') (hsp : 144 ≤ s.stackSp.toNat) :
+/-- Everything `isDropAddress` does, whatever the tag: it takes 144 bytes of stack and changes nothing
+else; and if it says yes, the address at `key` is the hash. -/
+theorem isDropAddress_run {tag : UInt32} {key dropKey progId : Ptr} {bump : UInt8} {b : Bool}
+    {s s' : SvmState}
+    (h : isDropAddress tag key dropKey progId bump s = .ok b s') (hsp : 144 ≤ s.stackSp.toNat) :
     (s'.stackSp.toNat + 144 = s.stackSp.toNat ∧ s'.cpiHandler = s.cpiHandler ∧
       ∀ x : UInt64, (x.toNat < s.stackSp.toNat - 144 ∨ s.stackSp.toNat ≤ x.toNat) →
         s'.mem x = s.mem x) ∧
     (OffStackOf s 144 key 32 → OffStackOf s 144 dropKey 32 → OffStackOf s 144 progId 32 → b = true →
       s.readBytes key 32 =
-        Sha256.hash (authTag ++ s.readBytes dropKey 32 ++ [bump] ++ s.readBytes progId 32
+        Sha256.hash (u32Bytes tag ++ s.readBytes dropKey 32 ++ [bump] ++ s.readBytes progId 32
           ++ pdaMarker)) := by
-  unfold isDropAuthority at h
+  unfold isDropAddress at h
   obtain ⟨buf, s1, ha, h⟩ := bind_ok h
   obtain ⟨hb, hsp1, hmem1, hh1⟩ := stackAlloc_ok (k := 144) ha (by decide) rfl hsp
   clear ha
   have hlt := s.stackSp.toNat_lt
   have hB : buf.toNat + 144 ≤ 2 ^ 64 := by omega
-  -- "auth" and the bump
+  -- the tag and the bump
   obtain ⟨_, a1, w0, h⟩ := bind_ok h
   obtain ⟨_, a2, w1, h⟩ := bind_ok h
   -- the marker
@@ -198,7 +221,6 @@ theorem isDropAuthority_run {key dropKey progId : Ptr} {bump : UInt8} {b : Bool}
     (by simp only [List.nil_append, List.length_append, u64Bytes_length, u32Bytes_length]; aw)
     (by simp [u64Bytes_length, u32Bytes_length])
   rw [marker_bytes] at M
-  rw [u32Bytes_auth] at W0
   have X0 : Touch s1 a1 buf.toNat (buf.toNat + 4) := storeU32_touch w0 (by aw) (by aw) (by omega)
   have X1 : Touch a1 a2 (buf.toNat + 4) (buf.toNat + 5) := storeU8_touch w1 (by aw) (by aw)
   have X2 : Touch a2 a3 (buf.toNat + 8) (buf.toNat + 16) := storeU64_touch w2 (by aw) (by aw) (by omega)
@@ -238,7 +260,7 @@ theorem isDropAuthority_run {key dropKey progId : Ptr} {bump : UInt8} {b : Bool}
   -- what was hashed
   have hpre : ∀ x : UInt64, (x.toNat < buf.toNat ∨ buf.toNat + 144 ≤ x.toNat) → t10.mem x = s.mem x :=
     fun x hx => (Y0.frame x hx).trans (by rw [hmem1])
-  have hauthb : t10.readBytes buf 4 = authTag := by
+  have hauthb : t10.readBytes buf 4 = u32Bytes tag := by
     have e := W0.bytes
     rw [UInt64.add_zero] at e
     exact (readBytes_eq_of_mem_eq (by omega) fun x h1 h2 => Y1.frame x (by omega)).trans e
@@ -263,7 +285,7 @@ theorem isDropAuthority_run {key dropKey progId : Ptr} {bump : UInt8} {b : Bool}
   have n1 : (1 : UInt64).toNat = 1 := rfl
   have n21 : (21 : UInt64).toNat = 21 := rfl
   have hmsg : t10.readSliceVec (buf + 64) (5 : UInt64).toNat
-      = authTag ++ s.readBytes dropKey 32 ++ [bump] ++ s.readBytes progId 32 ++ pdaMarker := by
+      = u32Bytes tag ++ s.readBytes dropKey 32 ++ [bump] ++ s.readBytes progId 32 ++ pdaMarker := by
     rw [c0] at r0
     show t10.readSliceVec (buf + 64) 5 = _
     simp only [SvmState.readSliceVec, c1, c2, c3, c4, c5, c6, c7, r0, r1, r2, r3, r4, r5, r6, r7, r8,
@@ -272,6 +294,76 @@ theorem isDropAuthority_run {key dropKey progId : Ptr} {bump : UInt8} {b : Bool}
   rw [hmsg] at hdigest
   rw [← hdigest, sameKey_bytes (hsame hyes)]
   exact (readBytes_eq_of_mem_eq hk1 fun x h1 h2 => F x (by omega)).symm
+
+/-- **`isDropAddress` changes only its own stack**: the 144 bytes below the stack pointer, whatever
+it is asked and whatever it answers. -/
+theorem isDropAddress_frame {tag : UInt32} {key dropKey progId : Ptr} {bump : UInt8} {b : Bool}
+    {s s' : SvmState}
+    (h : isDropAddress tag key dropKey progId bump s = .ok b s') (hsp : 144 ≤ s.stackSp.toNat) :
+    s'.stackSp.toNat + 144 = s.stackSp.toNat ∧ s'.cpiHandler = s.cpiHandler ∧
+    (∀ x : UInt64, (x.toNat < s.stackSp.toNat - 144 ∨ s.stackSp.toNat ≤ x.toNat) →
+      s'.mem x = s.mem x) :=
+  (isDropAddress_run h hsp).1
+
+/-- **`isDropAddress`.** If it says yes, the 32 bytes at `key` are the SHA-256 of the four bytes of
+`tag` (as the program writes them: the low byte first), the 32 bytes at `dropKey`, the byte `bump`,
+the 32 bytes at `progId` and "ProgramDerivedAddress", one after the other: the address Solana derives
+for the program at `progId` from the seeds `tag`, the address at `dropKey` and `bump`. Only the 144
+bytes of stack it takes change, the stack pointer goes down by 144, and the model of the other
+programs is as it was.
+
+The program calls it with two tags: `tagAuth`, whose bytes are "auth" (`u32Bytes_auth`), for a drop's
+authority, and `tagColl`, whose bytes are "coll" (`u32Bytes_coll`), for its collection.
+
+The hypotheses: there are 144 bytes of stack to take, and the three regions do not wrap around `2^64`
+and are outside those 144 bytes (`OffStackOf s 144`). -/
+theorem isDropAddress_ok {tag : UInt32} {key dropKey progId : Ptr} {bump : UInt8} {b : Bool}
+    {s s' : SvmState}
+    (h : isDropAddress tag key dropKey progId bump s = .ok b s') (hsp : 144 ≤ s.stackSp.toNat)
+    (hkey : OffStackOf s 144 key 32) (hdrop : OffStackOf s 144 dropKey 32)
+    (hprog : OffStackOf s 144 progId 32) (hb : b = true) :
+    s.readBytes key 32 =
+      Sha256.hash (u32Bytes tag ++ s.readBytes dropKey 32 ++ [bump] ++ s.readBytes progId 32
+        ++ pdaMarker) ∧
+    s'.stackSp.toNat + 144 = s.stackSp.toNat ∧ s'.cpiHandler = s.cpiHandler ∧
+    (∀ x : UInt64, (x.toNat < s.stackSp.toNat - 144 ∨ s.stackSp.toNat ≤ x.toNat) →
+      s'.mem x = s.mem x) := by
+  obtain ⟨T, hhash⟩ := isDropAddress_run h hsp
+  exact ⟨hhash hkey hdrop hprog hb, T⟩
+
+/-- **Two checks of an address, one after the other, change only the 288 bytes of stack they take**:
+the second takes the 144 bytes below the first's. An opening makes two, of its authority's address and
+then of its collection's. -/
+theorem isDropAddress_twice_frame {tag tag' : UInt32} {key key' dropKey dropKey' progId progId' : Ptr}
+    {bump bump' : UInt8} {b b' : Bool} {s s1 s2 : SvmState}
+    (h : isDropAddress tag key dropKey progId bump s = .ok b s1)
+    (h' : isDropAddress tag' key' dropKey' progId' bump' s1 = .ok b' s2)
+    (hsp : 288 ≤ s.stackSp.toNat) :
+    s2.stackSp.toNat + 288 = s.stackSp.toNat ∧ s2.cpiHandler = s.cpiHandler ∧
+    (∀ x : UInt64, (x.toNat < s.stackSp.toNat - 288 ∨ s.stackSp.toNat ≤ x.toNat) →
+      s2.mem x = s.mem x) := by
+  obtain ⟨a1, a2, a3⟩ := isDropAddress_frame h (by omega)
+  obtain ⟨b1, b2, b3⟩ := isDropAddress_frame h' (by omega)
+  exact ⟨by omega, b2.trans a2, fun x hx => (b3 x (by omega)).trans (a3 x (by omega))⟩
+
+/-! ## `isDropAuthority`
+
+`isDropAuthority` is `isDropAddress` with the tag "auth". -/
+
+/-- Everything `isDropAuthority` does: it takes 144 bytes of stack and changes nothing else; and if it
+says yes, the address at `key` is the hash. -/
+theorem isDropAuthority_run {key dropKey progId : Ptr} {bump : UInt8} {b : Bool} {s s' : SvmState}
+    (h : isDropAuthority key dropKey progId bump s = .ok b s') (hsp : 144 ≤ s.stackSp.toNat) :
+    (s'.stackSp.toNat + 144 = s.stackSp.toNat ∧ s'.cpiHandler = s.cpiHandler ∧
+      ∀ x : UInt64, (x.toNat < s.stackSp.toNat - 144 ∨ s.stackSp.toNat ≤ x.toNat) →
+        s'.mem x = s.mem x) ∧
+    (OffStackOf s 144 key 32 → OffStackOf s 144 dropKey 32 → OffStackOf s 144 progId 32 → b = true →
+      s.readBytes key 32 =
+        Sha256.hash (authTag ++ s.readBytes dropKey 32 ++ [bump] ++ s.readBytes progId 32
+          ++ pdaMarker)) := by
+  have k := isDropAddress_run (tag := tagAuth) h hsp
+  rw [u32Bytes_auth] at k
+  exact k
 
 /-- **`isDropAuthority` changes only its own stack**: the 144 bytes below the stack pointer, whatever
 it is asked and whatever it answers. -/
@@ -346,10 +438,66 @@ theorem openDrop_checks_what_it_made (a0 : AccountView) (progId ixPtr : Ptr) (ix
         t.readU8 (AccountView.dataPtr o.collection) = coreKeyCollection ∧
         SameKey t (AccountView.dataPtr o.collection + 1) (AccountView.keyPtr o.authority) ∧
         (o.creators = 0 → Plain t o.collection) := by
-  obtain ⟨o, s1, t0, t, accs, data, dataLen, ho, hauth, hcall, hcore, hlen, hkind, hsame, hplain, -, -⟩ :=
-    openDrop_run a0 progId ixPtr ixLen s s' h
+  obtain ⟨o, s1, s2, t0, t, accs, data, dataLen, ho, hauth, -, hcall, hcore, hlen, hkind, hsame, hplain,
+    -, -⟩ := openDrop_run a0 progId ixPtr ixLen s s' h
   exact ⟨o, ho, fun hs => (isDropAuthority_run hauth hs.room).2 hs.authority hs.drop hs.program rfl,
     t0, t, accs, data, dataLen, hcall, hcore, hlen, hkind, hsame, hplain⟩
+
+/-! ## The collection an opening is given is the drop's own -/
+
+/-- What is assumed of the machine an opening runs on, for the check of the collection's address. It
+is made after the check of the authority's, which took 144 bytes of stack, and takes the 144 below
+them: so there are 288 bytes of stack to take, and the addresses that are hashed and compared (the
+collection account's, the drop's and the program's) are in none of them. Solana puts the stack at
+`0x200000000` and everything an instruction is given at `0x400000000`. -/
+structure CollectionSetting (s : SvmState) (o : OpenArgs) (progId : Ptr) : Prop where
+  room : 288 ≤ s.stackSp.toNat
+  collection : OffStackOf s 288 (AccountView.keyPtr o.collection) 32
+  drop : OffStackOf s 288 (AccountView.keyPtr o.drop) 32
+  program : OffStackOf s 288 progId 32
+
+/-- **An opening checks its collection's address.** An opening that goes through at a state `s`
+passed its checks (`OpenChecked`), and the address of the collection account it was given, in `s`, is
+the SHA-256 of "coll", the drop's address, the byte at `ixCollBump` of the instruction's data, the
+program's address and "ProgramDerivedAddress": the program's address for the seeds "coll", the drop's
+address and that bump, which is the drop's own collection. (`CollectionSetting` is what this assumes
+of where things are.) Solana lets the program, and no key, sign for that address, if it is not a
+point of its curve; that it is not is not checked, and nothing here needs it (see "What these do not
+say" above).
+
+Those are the seeds the opening then signs its call to Metaplex Core with
+(`LeanDrop.VerifySends.openDrop_asks_for_its_collection`). The signing alone would not show this: an
+account that signed the transaction itself is signed for in the call as well, whatever seeds are
+given.
+
+This is about the collection account's address as it is in `s`, the state the opening began in. The
+address the drop records as its collection's is copied after the call to Core
+(`LeanDrop.VerifyWrites.openDrop_records_collection`); that it is this one is
+`LeanDrop.VerifyAddress.openDrop_records_its_own_collection`. -/
+theorem openDrop_checks_its_collection (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64)
+    (s s' : SvmState) (h : openDrop a0 progId ixPtr ixLen s = .ok () s') :
+    ∃ o : OpenArgs, OpenChecked s a0 progId ixPtr ixLen o ∧
+      (CollectionSetting s o progId →
+        s.readBytes (AccountView.keyPtr o.collection) 32 =
+          Sha256.hash (collTag ++ s.readBytes (AccountView.keyPtr o.drop) 32
+            ++ [s.readU8 (ixPtr + ixCollBump)] ++ s.readBytes progId 32 ++ pdaMarker)) := by
+  obtain ⟨o, s1, s2, t0, t, accs, data, dataLen, ho, hauth, hcoll, -⟩ :=
+    openDrop_run a0 progId ixPtr ixLen s s' h
+  refine ⟨o, ho, fun hs => ?_⟩
+  have hroom := hs.room
+  -- the check of the authority's address took the 144 bytes of stack above the ones this check takes
+  obtain ⟨asp, -, afr⟩ := isDropAuthority_frame hauth (by omega)
+  have m : ∀ {p : Ptr}, OffStackOf s 288 p 32 →
+      OffStackOf s1 144 p 32 ∧ s1.readBytes p 32 = s.readBytes p 32 := by
+    intro p hp
+    obtain ⟨h1, h2⟩ := hp
+    exact ⟨⟨h1, by omega⟩, readBytes_eq_of_mem_eq h1 fun x x1 x2 => afr x (by omega)⟩
+  obtain ⟨ck, ce⟩ := m hs.collection
+  obtain ⟨dk, de⟩ := m hs.drop
+  obtain ⟨pk, pe⟩ := m hs.program
+  have k := (isDropAddress_run hcoll (by omega)).2 ck dk pk rfl
+  rw [u32Bytes_coll, ce, de, pe] at k
+  exact k
 
 /-! ## The data of Core's `CreateCollectionV1` -/
 
