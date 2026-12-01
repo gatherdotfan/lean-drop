@@ -227,7 +227,7 @@ wrapper) are passed as Core's own address, which is how Core reads an absent acc
 
 ## What is proven
 
-Fifteen layers, all checked by Lean, with no `sorry` and no axiom of our own. Every theorem rests on
+Sixteen layers, all checked by Lean, with no `sorry` and no axiom of our own. Every theorem rests on
 Lean's `propext`, `Quot.sound` and `Classical.choice` at most: `make proofs` prints what each rests on
 and fails if any names another axiom ([`scripts/axioms.py`](scripts/axioms.py)), and CI runs it.
 
@@ -266,7 +266,8 @@ theorems are about those functions as lean-svm runs them, with 64-bit words, not
 with checks that only read: `claimAccounts` and `openChecks`. Of those functions as lean-svm runs them:
 
 - `claimAccounts_ok`: a claim's checks change nothing, and if they pass then its eight accounts are the
-  instruction's first eight, each a full entry (none is named twice); the buyer signed; the drop is
+  instruction's first eight, each a full entry, none named twice, but for the treasury, which is either
+  a full entry too or the buyer named again; the buyer signed; the drop is
   writable, this program's, of a drop's size and opened; the two programs are the System program and
   Metaplex Core; and the treasury and the collection are the ones the drop recorded when it opened.
 - `openChecks_ok`: likewise for an opening. Its six accounts are the instruction's first six, each a
@@ -386,13 +387,16 @@ lean-svm's model of the System program's transfer (`SystemModelled`), and with n
 - `systemTransfer_moves`: a transfer that goes through takes exactly the amount from the one account
   and adds exactly it to the other. The one had at least that much and the other does not pass 2^64:
   the model refuses a transfer otherwise, it does not wrap.
-- `claim_moves_the_lamports`: of a claim that goes through. When it comes to call Core, the treasury
+- `claim_moves_the_lamports`: of a claim that goes through, by a buyer who is not the drop's treasury.
+  When it comes to call Core, the treasury
   has exactly the drop's recorded price more than when the claim began; the buyer has that price less,
   and whatever was at the new NFT's address more; that address holds nothing; and no other account's
   bytes have changed. And **at the end of the claim the treasury still has exactly the price more**,
   whatever Core did, since Core is not handed the treasury.
-- `claim_collects_what_the_treasury_got`: so what a claim adds to the drop's count of SOL collected is
-  what it added to the treasury: both are the recorded price.
+- `claim_collects_what_the_treasury_got`: so what such a claim adds to the drop's count of SOL
+  collected is what it added to the treasury: both are the recorded price. (A claim by the treasury
+  itself adds the price to the count and moves nothing: see
+  [The treasury's own claims](#the-treasurys-own-claims).)
 - `openDrop_sweeps_the_collection`: of an opening. When it comes to call Core, the collection's address
   holds nothing and the payer has what was there.
 
@@ -540,9 +544,9 @@ then leaves in its accounts, from the program's first step to its last:
 
 - `claim_makes_the_nft`: a claim leaves, at the NFT's address, an account of Core's holding exactly
   `[1, buyer, 2, collection, name, uri, 0]`, the name and the URI being the drop's prefixes and the next
-  number. In it are the rent for those bytes and Core's fee. The buyer has less by the price and by what
-  the NFT's account holds, to the lamport; the treasury has the price more; the collection's two counts
-  are one more each. Every other byte of the accounts the claim names is as it was, apart from the drop's
+  number. In it are the rent for those bytes and Core's fee. The buyer, if it is not the treasury, has
+  less by the price and by what the NFT's account holds, to the lamport, and the treasury has the price
+  more; the collection's two counts are one more each. Every other byte of the accounts the claim names is as it was, apart from the drop's
   own two counts. And for it to have gone through, the NFT's address held nothing and the drop's
   authority was the collection's update authority.
 - `claim_counts_with_the_collection`: the drop's count and the collection's go up together, so if they
@@ -579,6 +583,34 @@ where the authority should be, which Core reads as "no authority given", once th
 the collection. On Solana that would be Core's program account named twice, which the program refuses
 (tested); lean-svm's memory allows it. It changes nothing, and the theorem says which of the two cases
 held.
+
+<a name="the-treasurys-own-claims"></a>
+**The treasury's own claims** ([`LeanDrop/VerifyOwn.lean`](LeanDrop/VerifyOwn.lean)). A claim's fourth
+account, the treasury, may be the buyer named a second time, which Solana hands a program as eight
+bytes saying "the same as the first" (`ClaimChecked` has both cases). Everything proven of the drop's
+own account holds of such a claim as it stands: what it writes, the counts, the numbers, the window,
+the allowlist, the limit, and every theorem of a drop's whole life, whose histories now include these
+claims. What differs is the money:
+
+- `claim_by_the_recorded_treasury`: the buyer of such a claim is the treasury the drop recorded, and
+  signed.
+- `claim_moves_nothing`: with nothing at the new NFT's address, the claim reaches its call to Core
+  without having changed one byte of any account: no price is taken. This needs no model of the System
+  program, which is not called.
+- `claim_moves_the_lamports` (this file's): otherwise, when it comes to call Core, the buyer holds what
+  it held and what was at the NFT's address, and nothing else has changed.
+- `claim_makes_the_nft` (this file's): with Core as modelled, the NFT is made as for any claim, and the
+  buyer ends with what it had, plus what was at the NFT's address, less what the NFT's account now
+  holds. There is no price in that sum.
+- `claim_counts_the_price`: the drop still counts one more minted and the price more collected. So
+  what a drop counts as collected is the price times the claims, not lamports that moved.
+- `checked_setting_can_hold`: the assumptions of these can all hold at once, shown on a written-out
+  input with seven full accounts and the eight bytes of the repeat.
+
+The four theorems above that are about a price reaching the treasury (`claim_moves_the_lamports`,
+`claim_collects_what_the_treasury_got` and `payAndMint_moves` in `VerifyPayment.lean`,
+`claim_makes_the_nft` in `VerifyCore.lean`) now say "if the buyer is not the treasury": of the
+treasury's own claim their conclusions are false, since nobody's lamports go up by the price.
 
 <a name="prefixes-are-text"></a>
 **Prefixes are text** ([`LeanDrop/VerifyUtf8.lean`](LeanDrop/VerifyUtf8.lean),
@@ -630,7 +662,7 @@ theorems do, that the data lies after the last account, which is where a validat
 ## Tests
 
 `make test` runs `build/lean_drop.so` in [LiteSVM](https://github.com/LiteSVM/litesvm) (Agave's runtime)
-beside the real Metaplex Core program, as it is on mainnet: 206 checks.
+beside the real Metaplex Core program, as it is on mainnet: 219 checks.
 
 The runtime is given the features active on mainnet: LiteSVM's own list of them, made on 2026-10-26, and
 the two activated since, which change how a program's memory is mapped and checked
@@ -692,6 +724,11 @@ version of Agave's crates knows: one newer than those is not seen until the crat
 - **Lamports sent to a new NFT's address beforehand**: on a drop with a price and on a free one, a claim
   whose new address someone sent a lamport to, or 5 SOL, goes through, and its buyer ends with exactly
   what was sent more than after a claim nobody interfered with.
+- **The treasury claims from its own drop**: it gets the NFT and is out the NFT's rent and Core's fee
+  and nothing else, where another wallet is out the price as well; the drop and the collection count
+  the claim like any other. Refused: a buyer who is not the treasury named in its place, and the drop,
+  the collection or the new NFT named twice. On a drop with a limit and an allowlist the treasury claims
+  with its receipt and its proof, once. And from a free drop.
 - **A limit per wallet**: a drop of ten with two to a wallet. A wallet's first claim makes its receipt, its
   second goes through, its third is refused and costs nothing, and another wallet is not held to its
   count. Refused: a claim before the receipt exists, without it, with another wallet's, with the wallet's

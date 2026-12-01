@@ -13,6 +13,13 @@ pass then every one of the conditions listed in `ClaimChecked`, `OpenChecked` an
 held of the accounts the instruction was given. An instruction goes on to do anything only after its
 checks pass, so a claim, an opening or a handing back that goes through had all of them.
 
+One account of a claim may be named twice: the treasury may be the buyer, who then pays the price to
+no one. Solana writes an account that an instruction names a second time not as an entry of its own
+but as 8 bytes, the first of them the place of its first naming (`Repeats`). `ClaimChecked` says which
+of the two the fourth entry of a claim was, and where the collection's entry begins in each case.
+`ClaimChecked.paid` is the first case, of a claim whose treasury is not its buyer, and
+`LeanDrop.VerifyFrame.own_iff_repeats` that the treasury is the buyer exactly in the second.
+
 `checkPlain_ok`: the check an opening makes of the collection it has had Metaplex Core create, when no
 royalties were asked for, changes nothing, and a collection that passes it is `Plain`: it has no
 plugins. (An opening makes that check after its call to Core, not among `openChecks`:
@@ -34,6 +41,13 @@ def Full (s : SvmState) (acc : AccountView) : Prop := s.mem acc = ABI.nonDupMark
 
 /-- `next` is the entry that follows `acc` in the instruction's input. -/
 def Follows (s : SvmState) (acc next : AccountView) : Prop := AccountView.nextCursor acc s = .ok next s
+
+/-- `acc` is not a full entry but a reference back to the instruction's account number `i`, counting
+from 0, which was named before it: the 8 bytes Solana writes for an account that an instruction names
+again, of which the first is `i`. (And `i` is not 255, which is the mark of a full entry and is no
+account's number.) -/
+def Repeats (s : SvmState) (acc : AccountView) (i : UInt8) : Prop :=
+  s.mem acc = i ∧ i ≠ ABI.nonDupMarker
 
 /-- The addresses at `p` and `q` are the same: their four 64-bit words are. -/
 def SameKey (s : SvmState) (p q : Ptr) : Prop :=
@@ -166,6 +180,37 @@ theorem nextDistinct_ok {acc next : AccountView} {s s' : SvmState}
   obtain ⟨rfl, rfl⟩ := pure_ok' k2
   exact ⟨rfl, h1, hfull⟩
 
+/-- The entry after a reference back begins 8 bytes on. -/
+theorem follows_repeat {s : SvmState} {acc : AccountView} {i : UInt8} (h : Repeats s acc i) :
+    Follows s acc (acc + 8) := by
+  unfold Follows
+  rw [AccountView.nextCursor_exact, ite_eq_right (by rw [h.1]; exact h.2)]
+
+/-- What follows an entry is one thing. -/
+theorem Follows.unique {s : SvmState} {p q q' : AccountView} (f : Follows s p q)
+    (f' : Follows s p q') : q = q' := by
+  unfold Follows at f f'
+  rw [f] at f'
+  injection f'
+
+/-- An entry that may be a reference back to account number `i`, which is `prev`: it is a full entry
+and is itself the account, or it is that reference and the account is `prev`. -/
+theorem resolveDup_ok {acc prev res : AccountView} {i : UInt8} {err : UInt64} {s s' : SvmState}
+    (h : AccountView.resolveDup acc i prev err s = .ok res s') :
+    s = s' ∧ ((Full s acc ∧ res = acc) ∨ (Repeats s acc i ∧ res = prev)) := by
+  obtain ⟨hs, hcase⟩ := (AccountView.resolveDup_ok_iff _ _ _ _ _ _ _).mp h
+  refine ⟨hs.symm, ?_⟩
+  rcases hcase with ⟨hf, hr⟩ | ⟨hne, hi, hr⟩
+  · exact Or.inl ⟨hf, hr⟩
+  · exact Or.inr ⟨⟨hi, by rw [← hi]; exact hne⟩, hr⟩
+
+theorem nextCursor_ok {acc next : AccountView} {s s' : SvmState}
+    (h : AccountView.nextCursor acc s = .ok next s') : s = s' ∧ Follows s acc next := by
+  have hc := AccountView.nextCursor_exact acc s
+  have hs1 : s = s' := by rw [hc] at h; cases h; rfl
+  subst hs1
+  exact ⟨rfl, h⟩
+
 theorem checkDrop_ok {drop : AccountView} {progId : Ptr} {s s' : SvmState}
     (h : checkDrop drop progId s = .ok () s') : s = s' ∧ OpenDrop s drop progId := by
   unfold checkDrop at h
@@ -199,13 +244,22 @@ theorem requireRecorded_ok {drop acc : AccountView} {off : UInt64} {s s' : SvmSt
 
 /-- Everything a claim's accounts were checked for. -/
 structure ClaimChecked (s : SvmState) (a0 : AccountView) (progId : Ptr) (c : ClaimAccounts) : Prop where
-  /-- the eight accounts are the instruction's first eight, in order, each a full entry: none is named
-  twice -/
+  /-- the first three accounts are the instruction's first three, in order, each a full entry -/
   buyer : c.buyer = a0 ∧ Full s c.buyer
   drop : Follows s c.buyer c.drop ∧ Full s c.drop
   auth : Follows s c.drop c.auth ∧ Full s c.auth
-  treasury : Follows s c.auth c.treasury ∧ Full s c.treasury
-  collection : Follows s c.treasury c.collection ∧ Full s c.collection
+  /-- The fourth entry names the treasury, in one of two ways. Either it is the treasury's own, a
+  full entry, and the collection's entry is the one that follows it. Or it is a reference back to the
+  instruction's first account (`Repeats`, of account 0), which is the buyer: then the treasury is the
+  buyer, named a second time, and the collection's entry begins 8 bytes after that reference. A
+  reference back to any other account is refused, and so is one in any other place: no other account
+  of a claim is named twice. -/
+  treasury :
+    (Follows s c.auth c.treasury ∧ Full s c.treasury ∧ Follows s c.treasury c.collection) ∨
+    (c.treasury = c.buyer ∧ ∃ fourth : AccountView,
+      Follows s c.auth fourth ∧ Repeats s fourth 0 ∧ c.collection = fourth + 8)
+  /-- the other four are the entries after the fourth, in order, each a full entry -/
+  collection : Full s c.collection
   asset : Follows s c.collection c.asset ∧ Full s c.asset
   sysProg : Follows s c.asset c.sysProg ∧ Full s c.sysProg
   coreProg : Follows s c.sysProg c.coreProg ∧ Full s c.coreProg
@@ -216,9 +270,30 @@ structure ClaimChecked (s : SvmState) (a0 : AccountView) (progId : Ptr) (c : Cla
   /-- the two programs are the system program and Metaplex Core -/
   system : IsSystem s (AccountView.keyPtr c.sysProg)
   core : IsCore s (AccountView.keyPtr c.coreProg)
-  /-- the treasury and the collection are the ones the drop recorded when it opened -/
+  /-- the treasury and the collection are the ones the drop recorded when it opened. (When the
+  treasury is the buyer, this is that the buyer's address is the one recorded.) -/
   treasury_recorded : SameKey s (AccountView.dataPtr c.drop + offTreasury) (AccountView.keyPtr c.treasury)
   collection_recorded : SameKey s (AccountView.dataPtr c.drop + offCollection) (AccountView.keyPtr c.collection)
+
+/-- A claim whose treasury is not the buyer was given the treasury as its fourth account, a full
+entry of its own, with the collection's entry after it: all eight of its accounts are full entries,
+one after another, and none is named twice. -/
+theorem ClaimChecked.paid {s : SvmState} {a0 : AccountView} {progId : Ptr} {c : ClaimAccounts}
+    (hc : ClaimChecked s a0 progId c) (hne : c.treasury ≠ c.buyer) :
+    Follows s c.auth c.treasury ∧ Full s c.treasury ∧ Follows s c.treasury c.collection := by
+  rcases hc.treasury with h | ⟨h, -⟩
+  · exact h
+  · exact absurd h hne
+
+/-- In the second case the collection's entry is the one that follows the reference back, as in the
+first it is the one that follows the treasury's. -/
+theorem ClaimChecked.fourth {s : SvmState} {a0 : AccountView} {progId : Ptr} {c : ClaimAccounts}
+    (hc : ClaimChecked s a0 progId c) :
+    ∃ fourth : AccountView, Follows s c.auth fourth ∧ Follows s fourth c.collection ∧
+      ((Full s fourth ∧ c.treasury = fourth) ∨ (Repeats s fourth 0 ∧ c.treasury = c.buyer)) := by
+  rcases hc.treasury with ⟨h1, h2, h3⟩ | ⟨h, fourth, h1, h2, h3⟩
+  · exact ⟨c.treasury, h1, h3, Or.inl ⟨h2, rfl⟩⟩
+  · exact ⟨fourth, h1, by rw [h3]; exact follows_repeat h2, Or.inr ⟨h2, h⟩⟩
 
 theorem claimAccounts_ok (a0 : AccountView) (progId : Ptr) (s s' : SvmState) (c : ClaimAccounts)
     (h : claimAccounts a0 progId s = .ok c s') : s = s' ∧ ClaimChecked s a0 progId c := by
@@ -229,8 +304,10 @@ theorem claimAccounts_ok (a0 : AccountView) (progId : Ptr) (s s' : SvmState) (c 
   obtain ⟨rfl, hdrop⟩ := nextDistinct_ok h1
   obtain ⟨auth, s1, h1, h⟩ := bind_ok h
   obtain ⟨rfl, hauth⟩ := nextDistinct_ok h1
+  obtain ⟨fourth, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, hfourth⟩ := nextCursor_ok h1
   obtain ⟨treasury, s1, h1, h⟩ := bind_ok h
-  obtain ⟨rfl, htreasury⟩ := nextDistinct_ok h1
+  obtain ⟨rfl, htreasury⟩ := resolveDup_ok h1
   obtain ⟨collection, s1, h1, h⟩ := bind_ok h
   obtain ⟨rfl, hcollection⟩ := nextDistinct_ok h1
   obtain ⟨asset, s1, h1, h⟩ := bind_ok h
@@ -256,7 +333,13 @@ theorem claimAccounts_ok (a0 : AccountView) (progId : Ptr) (s s' : SvmState) (c 
   obtain ⟨_, s1, h1, h⟩ := bind_ok h
   obtain ⟨rfl, hcr⟩ := requireRecorded_ok h1
   obtain ⟨rfl, rfl⟩ := pure_ok' h
-  exact ⟨rfl, ⟨⟨rfl, hbuyer⟩, hdrop, hauth, htreasury, hcollection, hasset, hsys, hcore,
+  have hfour : (Follows s auth treasury ∧ Full s treasury ∧ Follows s treasury collection) ∨
+      (treasury = a0 ∧ ∃ fourth : AccountView,
+        Follows s auth fourth ∧ Repeats s fourth 0 ∧ collection = fourth + 8) := by
+    rcases htreasury with ⟨hfull, rfl⟩ | ⟨hrep, rfl⟩
+    · exact Or.inl ⟨hfourth, hfull, hcollection.1⟩
+    · exact Or.inr ⟨rfl, fourth, hfourth, hrep, hcollection.1.unique (follows_repeat hrep)⟩
+  exact ⟨rfl, ⟨⟨rfl, hbuyer⟩, hdrop, hauth, hfour, hcollection.2, hasset, hsys, hcore,
     by simpa [Signed] using hsig, hopen, hsysk, hck hcb, htr, hcr⟩⟩
 
 /-! ## The checks of a handing back -/

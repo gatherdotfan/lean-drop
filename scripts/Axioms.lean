@@ -15,6 +15,7 @@ import LeanDrop.VerifyHistory
 import LeanDrop.VerifyCore
 import LeanDrop.VerifyUtf8
 import LeanDrop.VerifyText
+import LeanDrop.VerifyOwn
 -- What each theorem rests on: Lean's own axioms at most, and no `sorryAx` anywhere.
 -- The model (LeanDrop.Math): any sequence of claims on a drop
 #print axioms LeanDrop.Math.claim_sound
@@ -65,6 +66,11 @@ import LeanDrop.VerifyText
 #print axioms LeanDrop.VerifyChecks.claimAccounts_ok
 #print axioms LeanDrop.VerifyChecks.openChecks_ok
 #print axioms LeanDrop.VerifyChecks.handBackAccounts_ok
+-- the one account a claim may name twice, its treasury as its buyer: what lean-svm's `resolveDup`
+-- returns, and the two cases of a claim's fourth entry
+#print axioms LeanDrop.VerifyChecks.resolveDup_ok
+#print axioms LeanDrop.VerifyChecks.ClaimChecked.paid
+#print axioms LeanDrop.VerifyChecks.ClaimChecked.fourth
 -- The limit per wallet (LeanDrop.VerifyReceipts): the seed in hexadecimal, the receipt's address by SHA-256
 -- (lean-svm's `Sha256.hash`), the checks of a receipt, and the rule as a claim applies it
 #print axioms LeanDrop.VerifyReceipts.hex_injective
@@ -176,22 +182,28 @@ import LeanDrop.VerifyText
 #print axioms LeanDrop.VerifyFrame.payAndMint_sweeps_the_asset
 #print axioms LeanDrop.VerifyFrame.claim_sweeps_the_asset
 #print axioms LeanDrop.VerifyFrame.payAndMint_nothing_to_sweep
+-- and with the treasury the buyer and none there, no call to the System program at all; that the
+-- treasury is the buyer exactly when the fourth entry of the input is a reference back to the first
+#print axioms LeanDrop.VerifyFrame.payAndMint_own_eq_mint
+#print axioms LeanDrop.VerifyFrame.own_iff_repeats
 -- and that a claim keeps the lengths of the drop's prefixes as an opening left them, and asks Metaplex
 -- Core for the name and the URI those prefixes and the NFT's number make
 #print axioms LeanDrop.VerifyFrame.claim_keeps_lengths
 #print axioms LeanDrop.VerifyFrame.claim_names_the_nft
 -- How many lamports the calls to the System program move, and to whom (LeanDrop.VerifyPayment), by
--- lean-svm's model of its Transfer: reading back a word a callee wrote, one transfer, and what a claim's
--- payment and sweep leave the treasury, the buyer and the new asset's address with when Metaplex Core
--- is called, and the treasury with when the claim ends
+-- lean-svm's model of its Transfer: reading back a word a callee wrote, one transfer, what the payment
+-- (made only to a treasury that is not the buyer) and the sweep have moved when the minting begins,
+-- and, of a claim whose treasury is not its buyer, what they leave the treasury, the buyer and the new
+-- asset's address with when Metaplex Core is called, and the treasury with when the claim ends
 #print axioms LeanDrop.VerifyPayment.memReadU64_memWriteU64
 #print axioms LeanDrop.VerifyPayment.defaultCpiHandler_transfer_moves
 #print axioms LeanDrop.VerifyPayment.transfer_commit
 #print axioms LeanDrop.VerifyPayment.systemTransfer_moves
+#print axioms LeanDrop.VerifyPayment.payAndMint_moves_to_mint
 #print axioms LeanDrop.VerifyPayment.payAndMint_moves
 #print axioms LeanDrop.VerifyPayment.claim_moves_the_lamports
--- that what a claim adds to the drop's `collected` is what it adds to the treasury's lamports, which
--- uses `claim_is_the_model's` above
+-- that what a claim whose treasury is not its buyer adds to the drop's `collected` is what it adds to
+-- the treasury's lamports, which uses `claim_is_the_model's` above
 #print axioms LeanDrop.VerifyPayment.claimChecked_unique
 #print axioms LeanDrop.VerifyPayment.claim_collects_what_the_treasury_got
 -- and an opening's sweep of its collection's address, which the program signs for
@@ -271,12 +283,14 @@ import LeanDrop.VerifyText
 #print axioms LeanDrop.VerifyCore.cpiAccountWritable_len
 #print axioms LeanDrop.VerifyCore.cpiAccountWritable_data
 -- a claim: the call it makes to Core in full, the model's `createAsset` when it goes through, what
--- lean-svm commits of what it writes, and the claim end to end
+-- lean-svm commits of what it writes, and the claim end to end: whichever account its treasury is
+-- (`claim_mints`), and with the treasury not the buyer, who then pays it the price
 #print axioms LeanDrop.VerifyFrame.createData_handler
 #print axioms LeanDrop.VerifyCore.coreCreateSigned_call
 #print axioms LeanDrop.VerifyCore.createAsset_zero
 #print axioms LeanDrop.VerifyCore.asset_commit
 #print axioms LeanDrop.VerifyCore.coreCreateSigned_made
+#print axioms LeanDrop.VerifyCore.claim_mints
 #print axioms LeanDrop.VerifyCore.claim_makes_the_nft
 -- that the drop's count and the collection's go up together, which uses `claim_is_the_model's` above
 #print axioms LeanDrop.VerifyCore.claim_counts_with_the_collection
@@ -344,3 +358,17 @@ import LeanDrop.VerifyText
 #print axioms LeanDrop.VerifyText.openDrop_leaves_text_prefixes
 #print axioms LeanDrop.VerifyHistory.History.text
 #print axioms LeanDrop.VerifyHistory.History.nfts_are_text
+-- A claim by the drop's own treasury (LeanDrop.VerifyOwn), which names the buyer's account a second
+-- time as the treasury's and pays the price to no one: its buyer is the treasury the drop recorded;
+-- what it moves, which is the sweep and no price, and nothing at all with no lamports at the new
+-- asset's address; with Core as modelled, the NFT it leaves and what its buyer is left with; that the
+-- drop counts it as any claim (through `claim_is_the_model's`); that it is a step of a drop's life;
+-- and that a state of the machine meets everything these assume, computed by the kernel (`decide`)
+#print axioms LeanDrop.VerifyOwn.claim_by_the_recorded_treasury
+#print axioms LeanDrop.VerifyOwn.claim_moves_the_lamports
+#print axioms LeanDrop.VerifyOwn.claim_moves_nothing
+#print axioms LeanDrop.VerifyCore.Minted.own
+#print axioms LeanDrop.VerifyOwn.claim_makes_the_nft
+#print axioms LeanDrop.VerifyOwn.claim_counts_the_price
+#print axioms LeanDrop.VerifyOwn.claim_is_a_step
+#print axioms LeanDrop.VerifyOwn.checked_setting_can_hold
