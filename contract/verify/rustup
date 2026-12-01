@@ -1,0 +1,4 @@
+#!/bin/sh
+# solana-verify asks the build image which Rust toolchain it has. This one has none: it builds with
+# the Lean toolchain the contract names.
+echo "lean-$(cat /build/lean-toolchain 2>/dev/null | sed 's|.*:||') (Lean Drop is built by Lean and lean-svm, not by Rust)"
