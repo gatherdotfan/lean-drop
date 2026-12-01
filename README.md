@@ -54,8 +54,8 @@ To set a drop up, in one transaction:
 3. Send OpenDrop with the treasury's address, the creator's (or 32 zeros for none), the root of the
    allowlist (or 32 zeros for none), the collection's
    name and URI and, if wanted, royalties: a rate and up to five creators with their shares. The opening
-   has Metaplex Core create the collection, and the payer pays its rent. An opening costs about 8,400
-   compute units, or 16,300 with royalties.
+   has Metaplex Core create the collection, and the payer pays its rent. An opening costs about 8,600
+   compute units, or 16,500 with royalties.
 
 The treasury and the creator are given as addresses in the instruction's data, not as accounts, so
 either can be the wallet that pays for the opening, or the same wallet as the other.
@@ -715,7 +715,7 @@ statement in this form is still to be written.
 ## Tests
 
 `make test` runs `build/lean_drop.so` in [LiteSVM](https://github.com/LiteSVM/litesvm) (Agave's runtime)
-beside the real Metaplex Core program, as it is on mainnet: 219 checks.
+beside the real Metaplex Core program, as it is on mainnet: 220 checks.
 
 The runtime is given the features active on mainnet: LiteSVM's own list of them, made on 2026-10-26, and
 the two activated since, which change how a program's memory is mapped and checked
@@ -831,12 +831,13 @@ that the two models say what the real System program and the real Core do, on th
 makes.
 
 On 20,000 instructions, tried at ten different times around the drops' starts and stops, the two sides
-agreed on every one: 1,319 went through and left every account the same (373 openings, 709 claims, 68
-of them by the drop's own treasury, and 237 handings back) and 17,200 were refused with the same error, some 660 of them claims the allowlist turned
-away and some 100 openings whose prefixes were not text. One opening in three has prefixes of
+agreed on every one: 1,318 went through and left every account the same (372 openings, 709 claims, 68
+of them by the drop's own treasury, and 237 handings back) and 17,359 were refused with the same
+error, some 660 of them claims the allowlist turned away and some 100 openings whose prefixes were not
+text. One opening in three has prefixes of
 characters of several bytes, a third of those with bytes that are no character. One claim in eight is
 made on an address someone has sent lamports to. (The counts move a little
-from run to run: the keys are new each time.) The other 1,481 failed inside the System program or Core
+from run to run: the keys are new each time.) The other 1,323 failed inside the System program or Core
 or at the runtime's checks on a call. There the Lean side must have got as far as the call, and may
 have gone on: the models refuse less than the real programs do (see
 [A model of Metaplex Core](#a-model-of-metaplex-core)). Breaking the Lean side on purpose was caught
