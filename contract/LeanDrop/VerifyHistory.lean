@@ -12,8 +12,8 @@ on it.
 
 ## What a drop is here, and what a history is
 
-A drop's content is the 352 bytes of its account's data, as a list of bytes: what
-`s.readBytes (AccountView.dataPtr drop) 352` gives in a state `s`. `cap`, `price`, `minted` and
+A drop's content is the 560 bytes of its account's data, as a list of bytes: what
+`s.readBytes (AccountView.dataPtr drop) 560` gives in a state `s`. `cap`, `price`, `minted` and
 `collected` read the four counts from it as numbers, and `terms` is everything else in it: every byte
 but the sixteen of `minted` and `collected`.
 
@@ -27,7 +27,7 @@ A step is a relation between a drop's bytes before an instruction and after it:
 
 Each says that there is a state of lean-svm's machine in which the program's own function (`openDrop`,
 `claim`, `handBack`) ran and ended in `.ok`, with the checks it passed and with what the theorems about
-that one instruction assume of the machine, by name: for an opening, that the drop's 352 bytes do not
+that one instruction assume of the machine, by name: for an opening, that the drop's 560 bytes do not
 run off the end of the address space; for a claim, `Setting`, and `SystemModelled` unless the claim
 makes no call to the System program; for a handing back, `HandBackSetting`. Those assumptions can
 hold together (`claims_setting_can_hold`, `handsBack_setting_can_hold`).
@@ -51,7 +51,7 @@ Three things go with it, and are worth saying out loud.
 * The steps are the instructions that were given this account as their drop. Another instruction
   naming it in some other place cannot change its data: on Solana only the owning program writes an
   account's data, and this program writes a drop's data only as a drop. (The one other account whose
-  data it writes is a claim's receipt, which it checks to be 8 bytes long, and a drop is 352.) And a
+  data it writes is a claim's receipt, which it checks to be 8 bytes long, and a drop is 560.) And a
   drop that has opened cannot be opened again: `History.opened_once`.
 * A history is a chain of contents, not of addresses: nothing here says that the steps were on the
   same account. A real drop's life is such a chain, and what is proven is proven of every such chain.
@@ -187,24 +187,24 @@ theorem u64At_readBytes (s : SvmState) (d : UInt64) (n off : Nat) (h : off + 8 �
     e1, e2, e3, e4, e5, e6, e7, readU64_toNat, readU32_toNat, readU32_toNat]
 
 theorem cap_readBytes (s : SvmState) (d : UInt64) :
-    cap (s.readBytes d 352) = (s.readU64 (d + offCap)).toNat := u64At_readBytes s d 352 16 (by omega)
+    cap (s.readBytes d 560) = (s.readU64 (d + offCap)).toNat := u64At_readBytes s d 560 16 (by omega)
 
 theorem price_readBytes (s : SvmState) (d : UInt64) :
-    price (s.readBytes d 352) = (s.readU64 (d + offPrice)).toNat :=
-  u64At_readBytes s d 352 24 (by omega)
+    price (s.readBytes d 560) = (s.readU64 (d + offPrice)).toNat :=
+  u64At_readBytes s d 560 24 (by omega)
 
 theorem minted_readBytes (s : SvmState) (d : UInt64) :
-    minted (s.readBytes d 352) = (s.readU64 (d + offMinted)).toNat :=
-  u64At_readBytes s d 352 32 (by omega)
+    minted (s.readBytes d 560) = (s.readU64 (d + offMinted)).toNat :=
+  u64At_readBytes s d 560 32 (by omega)
 
 theorem collected_readBytes (s : SvmState) (d : UInt64) :
-    collected (s.readBytes d 352) = (s.readU64 (d + offCollected)).toNat :=
-  u64At_readBytes s d 352 40 (by omega)
+    collected (s.readBytes d 560) = (s.readU64 (d + offCollected)).toNat :=
+  u64At_readBytes s d 560 40 (by omega)
 
 /-- `Fits` of a drop's bytes is `LeanDrop.VerifyNames.Lengths` of the state they were read in. -/
-theorem fits_readBytes (s : SvmState) (d : UInt64) : Fits (s.readBytes d 352) ↔ Lengths s d := by
-  have e9 := byteAt_readBytes s d 352 9 (by omega)
-  have e10 := byteAt_readBytes s d 352 10 (by omega)
+theorem fits_readBytes (s : SvmState) (d : UInt64) : Fits (s.readBytes d 560) ↔ Lengths s d := by
+  have e9 := byteAt_readBytes s d 560 9 (by omega)
+  have e10 := byteAt_readBytes s d 560 10 (by omega)
   constructor
   · rintro ⟨h1, h2⟩
     rw [e9] at h1
@@ -227,14 +227,14 @@ theorem drop_readBytes (s : SvmState) (d : UInt64) {m n : Nat} (h : m ≤ n) :
 
 /-- Two states that agree on a drop's data outside `minted` and `collected` hold drops with the same
 terms. -/
-theorem terms_eq_of_mem {s t : SvmState} {d : UInt64} (hd : d.toNat + 352 ≤ 2 ^ 64)
-    (h : ∀ x : UInt64, d.toNat ≤ x.toNat → x.toNat < d.toNat + 352 →
+theorem terms_eq_of_mem {s t : SvmState} {d : UInt64} (hd : d.toNat + 560 ≤ 2 ^ 64)
+    (h : ∀ x : UInt64, d.toNat ≤ x.toNat → x.toNat < d.toNat + 560 →
       (x.toNat < d.toNat + 32 ∨ d.toNat + 48 ≤ x.toNat) → t.mem x = s.mem x) :
-    terms (t.readBytes d 352) = terms (s.readBytes d 352) := by
+    terms (t.readBytes d 560) = terms (s.readBytes d 560) := by
   have e48 : (d + UInt64.ofNat 48).toNat = d.toNat + 48 := toNat_add_ofNat _ _ (by omega)
   have h1 : t.readBytes d 32 = s.readBytes d 32 :=
     readBytes_eq_of_mem_eq (by omega) fun x x1 x2 => h x x1 (by omega) (Or.inl x2)
-  have h2 : t.readBytes (d + UInt64.ofNat 48) (352 - 48) = s.readBytes (d + UInt64.ofNat 48) (352 - 48) :=
+  have h2 : t.readBytes (d + UInt64.ofNat 48) (560 - 48) = s.readBytes (d + UInt64.ofNat 48) (560 - 48) :=
     readBytes_eq_of_mem_eq (by omega) fun x x1 x2 => h x (by omega) (by omega) (Or.inr (by omega))
   unfold terms
   rw [take_readBytes t d (by omega), take_readBytes s d (by omega), drop_readBytes t d (by omega),
@@ -287,28 +287,29 @@ theorem fits_of_terms {b b' : List UInt8} (h : terms b = terms b') (hf : Fits b'
 /-- **An opening went through, and left `after` in the drop's account.** There is a state `s` of
 lean-svm's machine in which `openDrop` ran and ended in `.ok`, in a state `s'`; `o` is what its checks
 found (`OpenChecked`, which every opening that goes through has passed: `openChecks_ok`), so `o.drop`
-is the account it was given as its drop, the instruction's first; and `after` is the 352 bytes of that
+is the account it was given as its drop, the instruction's first; and `after` is the 560 bytes of that
 account's data in `s'`.
 
-What is assumed of the machine is one thing: that those 352 bytes do not run off the end of the 64-bit
+What is assumed of the machine is one thing: that those 560 bytes do not run off the end of the 64-bit
 address space, as no account's can. (`openDrop_ok` and `openDrop_lengths` ask it of the first 288.) -/
 def Opens (after : List UInt8) : Prop :=
   ∃ (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (s s' : SvmState) (o : OpenArgs),
     openDrop a0 progId ixPtr ixLen s = .ok () s' ∧
     OpenChecked s a0 progId ixPtr ixLen o ∧
-    (AccountView.dataPtr o.drop).toNat + 352 ≤ 2 ^ 64 ∧
-    after = s'.readBytes (AccountView.dataPtr o.drop) 352
+    (AccountView.dataPtr o.drop).toNat + 560 ≤ 2 ^ 64 ∧
+    after = s'.readBytes (AccountView.dataPtr o.drop) 560
 
 /-- **A claim went through, on a drop that held `before`, and left it holding `after`.** There is a
 state `s` of lean-svm's machine in which `claim` ran and ended in `.ok`, in a state `s'`; `c` is the
 accounts its checks found (`ClaimChecked`, which every claim that goes through has passed:
-`claimAccounts_ok`), so `c.drop` is the account it was given as its drop, the instruction's second;
-`before` is the 352 bytes of that account's data in `s`, and `after` those bytes in `s'`.
+`claimAccounts_ok`), so `c.drop` is the account it was given as its drop, the instruction's second,
+and `sp` the drop's other treasuries as its checks found them (`SplitChecked`);
+`before` is the 560 bytes of that account's data in `s`, and `after` those bytes in `s'`.
 
 What is assumed of the machine is what the theorems about one claim assume, and no more:
 
 * `Setting`: no account's data is longer than Solana's 10 MiB, the input is below `2^48`, and the
-  stack is below the input with 1552 bytes to take;
+  stack is below the input with 2152 bytes to take;
 * `SystemModelled`: a call to the System program does what lean-svm's model of it says; or else the
   claim made no such call, the drop being free and the new asset's address holding no lamports. Of
   Metaplex Core nothing is assumed.
@@ -316,26 +317,27 @@ What is assumed of the machine is what the theorems about one claim assume, and 
 Nothing is assumed of what the drop holds. In particular `LeanDrop.VerifyNames.Lengths`, which those
 theorems take of the state a claim begins in, is not here: `History.fits` derives it.
 
-Nor is anything asked of which account the treasury is. `ClaimChecked` is of both kinds of claim, the
-one whose treasury is an account of its own and is paid the price, and the one whose treasury is its
-buyer, who pays no one; so both are steps, and a history is any mix of them
-(`LeanDrop.VerifyOwn.claim_is_a_step`). -/
+Nor is anything asked of which account the treasuries are. `ClaimChecked` and `SplitChecked` are of
+every kind of claim, whose treasuries are accounts of their own and are paid their shares of the
+price, or one of which is the buyer, who pays itself nothing; so all are steps, and a history is any
+mix of them (`LeanDrop.VerifyOwn.claim_is_a_step`). -/
 def Claims (before after : List UInt8) : Prop :=
   ∃ (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : UInt64) (s s' : SvmState)
-    (c : ClaimAccounts),
+    (c : ClaimAccounts) (sp : Splits),
     claim a0 n progId ixPtr ixLen s = .ok () s' ∧
     ClaimChecked s a0 progId c ∧
-    Setting s c ∧
+    SplitChecked s c sp ∧
+    Setting s c sp ∧
     (SystemModelled s ∨ (s.readU64 (AccountView.dataPtr c.drop + offPrice) = 0 ∧
       s.readU64 (c.asset + ABI.accLamportsOffset) = 0)) ∧
-    before = s.readBytes (AccountView.dataPtr c.drop) 352 ∧
-    after = s'.readBytes (AccountView.dataPtr c.drop) 352
+    before = s.readBytes (AccountView.dataPtr c.drop) 560 ∧
+    after = s'.readBytes (AccountView.dataPtr c.drop) 560
 
 /-- **A handing back went through, on a drop that held `before`, and left it holding `after`.** There
 is a state `s` of lean-svm's machine in which `handBack` ran and ended in `.ok`, in a state `s'`; `h`
 is the accounts its checks found (`HandBackChecked`, which every handing back that goes through has
 passed: `handBackAccounts_ok`), so `h.drop` is the account it was given as its drop, the instruction's
-second; `before` is the 352 bytes of that account's data in `s`, and `after` those bytes in `s'`.
+second; `before` is the 560 bytes of that account's data in `s`, and `after` those bytes in `s'`.
 
 What is assumed of the machine is `HandBackSetting`: no account's data is longer than Solana's 10 MiB,
 the input is below `2^48`, and the stack is below the input with 576 bytes to take. Of Metaplex Core
@@ -345,8 +347,8 @@ def HandsBack (before after : List UInt8) : Prop :=
     handBack a0 progId s = .ok () s' ∧
     HandBackChecked s a0 progId h ∧
     HandBackSetting s h ∧
-    before = s.readBytes (AccountView.dataPtr h.drop) 352 ∧
-    after = s'.readBytes (AccountView.dataPtr h.drop) 352
+    before = s.readBytes (AccountView.dataPtr h.drop) 560 ∧
+    after = s'.readBytes (AccountView.dataPtr h.drop) 560
 
 /-! ## What is assumed of the machine can be so
 
@@ -368,19 +370,20 @@ no step of a history assumes and the theorems about a claim with Metaplex Core a
 this state it says little: the memory is all zeros, so no entry of the input is a full one, and it
 holds for want of two (`distinctAccounts_of_none`). `LeanDrop.VerifyOwn.checked_setting_can_hold` is
 the state to look at for it: a whole input, with seven full entries holding seven addresses. -/
-theorem claims_setting_can_hold : ∃ (s : SvmState) (c : ClaimAccounts),
-    Setting s c ∧ SystemModelled s ∧ DistinctAccounts s c.buyer 8 := by
+theorem claims_setting_can_hold : ∃ (s : SvmState) (c : ClaimAccounts) (sp : Splits),
+    Setting s c sp ∧ SystemModelled s ∧ DistinctAccounts s c.buyer 12 := by
   have ea : (0x400000008 : UInt64).toNat = 17179869192 := rfl
   have esp : (0x200001000 : UInt64).toNat = 8589938688 := rfl
   refine ⟨{ mem := fun _ => 0 },
     ⟨0x400000008, 0x400000008, 0x400000008, 0x400000008, 0x400000008, 0x400000008, 0x400000008,
-      0x400000008⟩, ⟨fun A _ => ?_, ?_, ?_, ?_⟩, fun _ _ _ _ _ _ => rfl,
+      0x400000008⟩, ⟨0x400000008, 0x400000008, 0x400000008⟩, ⟨fun A _ => ?_, ?_, ?_, ?_⟩,
+    fun _ _ _ _ _ _ => rfl,
     distinctAccounts_of_none fun _ (hp : (0 : UInt8) = ABI.nonDupMarker) => absurd hp (by decide)⟩
   · rw [readU64_of_no_memory]
     exact Nat.zero_le _
   · show (0x400000008 : UInt64).toNat ≤ 2 ^ 48
     omega
-  · show 1552 ≤ (0x200001000 : UInt64).toNat
+  · show 2152 ≤ (0x200001000 : UInt64).toNat
     omega
   · show (0x200001000 : UInt64).toNat ≤ (0x400000008 : UInt64).toNat
     omega
@@ -429,11 +432,12 @@ theorem handBackChecked_unique {s : SvmState} {a0 : AccountView} {progId : Ptr}
   subst ez
   rfl
 
-/-- The drop's data, in a claim's input, is 352 bytes that do not run off the end. -/
+/-- The drop's data, in a claim's input, is 560 bytes that do not run off the end. -/
 theorem claim_drop_in_range {s : SvmState} {a0 : AccountView} {progId : Ptr} {c : ClaimAccounts}
-    (hc : ClaimChecked s a0 progId c) (hs : Setting s c) :
-    (AccountView.dataPtr c.drop).toNat + 352 < 2 ^ 64 := by
-  have L := layout hc hs
+    {sp : Splits} (hc : ClaimChecked s a0 progId c) (hsp : SplitChecked s c sp)
+    (hs : Setting s c sp) :
+    (AccountView.dataPtr c.drop).toNat + 560 < 2 ^ 64 := by
+  have L := layout hc hsp hs
   have l2 := L.auth
   have hlt := c.auth.toNat_lt
   have hd := dataPtr_toNat (A := c.drop) (by omega)
@@ -455,9 +459,9 @@ theorem Opens.spec {b : List UInt8} (h : Opens b) :
   rw [e2] at hl
   obtain ⟨hmagic, hcap, hprice, hminted, hcollected, -⟩ := hw (by omega)
   obtain ⟨-, -, hlen⟩ := hl (by omega)
-  have hm0 : u64At (s'.readBytes (AccountView.dataPtr o.drop) 352) 0
+  have hm0 : u64At (s'.readBytes (AccountView.dataPtr o.drop) 560) 0
       = (s'.readU64 (AccountView.dataPtr o.drop + offMagic)).toNat :=
-    u64At_readBytes s' _ 352 0 (by omega)
+    u64At_readBytes s' _ 560 0 (by omega)
   rw [minted_readBytes, collected_readBytes, cap_readBytes, price_readBytes, hm0, hmagic, hcap,
     hprice, hminted, hcollected]
   exact ⟨rfl, rfl, ho1.some, ho1.cap_fits, ho1.sale_fits, rfl, (fits_readBytes s' _).mpr hlen⟩
@@ -467,10 +471,10 @@ the price more as collected, as numbers with no largest one: nothing wrapped. Th
 `LeanDrop.VerifyWrites.claim_is_the_model's` said of the bytes. -/
 theorem Claims.counts {b b' : List UInt8} (h : Claims b b') :
     minted b' = minted b + 1 ∧ minted b' ≤ cap b ∧ collected b' = collected b + price b := by
-  obtain ⟨a0, n, progId, ixPtr, ixLen, s, s', c, hrun, hc, hs, -, rfl, rfl⟩ := h
+  obtain ⟨a0, n, progId, ixPtr, ixLen, s, s', c, sp, hrun, hc, hsp, hs, -, rfl, rfl⟩ := h
   obtain ⟨c', hc', hm⟩ := claim_is_the_model's a0 n progId ixPtr ixLen s s' hrun
   obtain rfl := claimChecked_unique hc hc'
-  have hd := claim_drop_in_range hc hs
+  have hd := claim_drop_in_range hc hsp hs
   obtain ⟨-, h1, h2, h3⟩ := hm (by omega)
   rw [minted_readBytes, minted_readBytes, collected_readBytes, collected_readBytes, cap_readBytes,
     price_readBytes]
@@ -485,11 +489,11 @@ theorem Claims.not_sold_out {b b' : List UInt8} (h : Claims b b') : minted b < c
 `minted` and `collected`: the terms after are the terms before. This is
 `LeanDrop.VerifyFrame.claim_keeps_the_rest` said of the bytes. -/
 theorem Claims.terms {b b' : List UInt8} (h : Claims b b') (hf : Fits b) : terms b' = terms b := by
-  obtain ⟨a0, n, progId, ixPtr, ixLen, s, s', c, hrun, hc, hs, hm, rfl, rfl⟩ := h
+  obtain ⟨a0, n, progId, ixPtr, ixLen, s, s', c, sp, hrun, hc, hsp, hs, hm, rfl, rfl⟩ := h
   obtain ⟨c', hc', hkeep⟩ := claim_keeps_the_rest a0 n progId ixPtr ixLen s s' hrun
   obtain rfl := claimChecked_unique hc hc'
-  have hd := claim_drop_in_range hc hs
-  exact terms_eq_of_mem (by omega) (hkeep hs ((fits_readBytes s _).mp hf) hm)
+  have hd := claim_drop_in_range hc hsp hs
+  exact terms_eq_of_mem (by omega) (hkeep sp hsp hs ((fits_readBytes s _).mp hf) hm)
 
 /-- **A handing back changes nothing of the drop.** This is
 `LeanDrop.VerifyHandBack.handBack_keeps_the_drop` said of the bytes. -/
@@ -568,11 +572,21 @@ theorem History.byte {b0 b : List UInt8} (h : History b0 b) (i : Nat) (hi : i < 
 magic `(b.drop 0).take 8`, the bump, the two lengths and the limit per wallet `(b.drop 8).take 8`, the
 treasury `(b.drop 48).take 32`, the collection `(b.drop 80).take 32`, the name prefix
 `(b.drop 112).take 32`, the URI prefix `(b.drop 144).take 128`, the start and the stop
-`(b.drop 272).take 16`, the creator `(b.drop 288).take 32` and the allowlist's root
-`(b.drop 320).take 32`. -/
+`(b.drop 272).take 16`, the creator `(b.drop 288).take 32`, the allowlist's root
+`(b.drop 320).take 32`, and the other treasuries, their shares and how many there are
+`(b.drop 352).take 101`. -/
 theorem History.slice {b0 b : List UInt8} (h : History b0 b) (off len : Nat)
     (hr : off + len ≤ 32 ∨ 48 ≤ off) : (b.drop off).take len = (b0.drop off).take len :=
   slice_of_terms h.terms off len hr
+
+/-- **The split never changes.** The drop's second, third and fourth treasuries, the four shares and
+the count of treasuries, bytes 352 to 453 of its data, are after any sequence of claims and handings
+back those the opening left: `History.slice`, at the 101 bytes an opening copies there. (What they are
+after the opening, a split the drop can pay, is `LeanDrop.VerifyText.openDrop_records_a_split`; and
+the first treasury, at bytes 48 to 80, is the opening's too.) -/
+theorem History.split {b0 b : List UInt8} (h : History b0 b) :
+    (b.drop 352).take 101 = (b0.drop 352).take 101 ∧ (b.drop 48).take 32 = (b0.drop 48).take 32 :=
+  ⟨h.slice 352 101 (Or.inr (by decide)), h.slice 48 32 (Or.inr (by decide))⟩
 
 /-- The cap and the price are those of the opening. -/
 theorem History.cap_and_price {b0 b : List UInt8} (h : History b0 b) :
@@ -587,11 +601,11 @@ back, which is what `History` lists. -/
 theorem History.opened_once {b0 b : List UInt8} (h : History b0 b)
     {a0 : AccountView} {progId ixPtr : Ptr} {ixLen : UInt64} {s : SvmState} {o : OpenArgs}
     (ho : OpenChecked s a0 progId ixPtr ixLen o) :
-    s.readBytes (AccountView.dataPtr o.drop) 352 ≠ b := by
+    s.readBytes (AccountView.dataPtr o.drop) 560 ≠ b := by
   intro hb
   have hm : u64At b 0 = magic.toNat :=
     (u64At_of_terms h.terms 0 (by omega)).trans h.opening.spec.2.2.2.2.2.1
-  rw [← hb, u64At_readBytes s _ 352 0 (by omega)] at hm
+  rw [← hb, u64At_readBytes s _ 560 0 (by omega)] at hm
   have hf : s.readU64 (AccountView.dataPtr o.drop + UInt64.ofNat 0) = 0 := ho.fresh
   rw [hf] at hm
   have e0 : (0 : UInt64).toNat = 0 := rfl
@@ -735,7 +749,7 @@ theorem History.numbered {b0 b : List UInt8} {ns : List Nat} (ho : Opens b0) (hs
 
 /-- **Once a drop has minted its cap, its account never changes again.** Whatever claims and handings
 back go through on it from then on, there is no claim among them (`Claims.not_sold_out`), and a
-handing back changes nothing: all 352 bytes are as they were, `minted` and `collected` among them. -/
+handing back changes nothing: all 560 bytes are as they were, `minted` and `collected` among them. -/
 theorem Steps.sold_out {b b' : List UInt8} {ns : List Nat} (h : Steps b ns b')
     (hsold : minted b = cap b) : b' = b ∧ ns = [] := by
   induction h with
@@ -779,7 +793,8 @@ program's address `progId` (`parseIxOnly_ok` says what they are); the data has a
 by that first byte
 
 * 0, with six accounts: `openDrop a0 progId ix.ptr ix.len` ran from `s` and ended in `.ok`, in `s'`;
-* 1, with eight accounts or nine: `claim a0 n progId ix.ptr ix.len` did;
+* 1, with eight accounts to twelve: `claim a0 n progId ix.ptr ix.len` did (how many of those it
+  takes is the drop's to say: `LeanDrop.VerifyReceipts.walletRule_ok`);
 * 2, with six accounts: `handBack a0 progId` did.
 
 There is no fourth: any other first byte, and any other number of accounts, is refused. -/
@@ -788,7 +803,7 @@ theorem entrypoint_ok (input : Ptr) (s s' : SvmState) (h : entrypoint input s = 
       Input.parseIxOnly input s = .ok (n, a0, ix, progId) s ∧
       1 ≤ ix.len.toNat ∧
       ((s.readU8 ix.ptr = 0 ∧ n = 6 ∧ openDrop a0 progId ix.ptr ix.len s = .ok () s') ∨
-       (s.readU8 ix.ptr = 1 ∧ (n = 8 ∨ n = 9) ∧ claim a0 n progId ix.ptr ix.len s = .ok () s') ∨
+       (s.readU8 ix.ptr = 1 ∧ (8 ≤ n ∧ n ≤ 12) ∧ claim a0 n progId ix.ptr ix.len s = .ok () s') ∨
        (s.readU8 ix.ptr = 2 ∧ n = 6 ∧ handBack a0 progId s = .ok () s')) := by
   unfold entrypoint at h
   obtain ⟨r, s1, hparse, h⟩ := bind_ok h
@@ -826,11 +841,11 @@ theorem entrypoint_ok (input : Ptr) (s s' : SvmState) (h : entrypoint input s = 
 /-- **And so it takes one of the three steps.** A run of `entrypoint` that goes through, from `s` to
 `s'`, did one of these, by the first byte of the instruction's data:
 
-* it opened a drop: its checks found `o`, and, the 352 bytes of `o.drop`'s data not running off the
+* it opened a drop: its checks found `o`, and, the 560 bytes of `o.drop`'s data not running off the
   end of the address space, `Opens` holds of those bytes in `s'`;
-* it claimed: its checks found `c`, and, on the machine a claim runs on (`Setting`, and
-  `SystemModelled` or a claim that makes no call to the System program), `Claims` holds of the bytes
-  of `c.drop`'s data in `s` and in `s'`;
+* it claimed: its checks found `c`, and the drop's other treasuries `sp` (`SplitChecked`), and, on
+  the machine a claim runs on (`Setting`, and `SystemModelled` or a claim that makes no call to the
+  System program), `Claims` holds of the bytes of `c.drop`'s data in `s` and in `s'`;
 * it handed back: its checks found `b`, and, on the machine a handing back runs on
   (`HandBackSetting`), `HandsBack` holds of the bytes of `b.drop`'s data in `s` and in `s'`.
 
@@ -840,18 +855,18 @@ theorem entrypoint_step (input : Ptr) (s s' : SvmState) (h : entrypoint input s 
     ∃ (n : UInt64) (a0 : AccountView) (ix : LeanSVM.ByteSlice) (progId : Ptr),
       Input.parseIxOnly input s = .ok (n, a0, ix, progId) s ∧
       ((s.readU8 ix.ptr = 0 ∧ ∃ o : OpenArgs, OpenChecked s a0 progId ix.ptr ix.len o ∧
-          ((AccountView.dataPtr o.drop).toNat + 352 ≤ 2 ^ 64 →
-            Opens (s'.readBytes (AccountView.dataPtr o.drop) 352))) ∨
+          ((AccountView.dataPtr o.drop).toNat + 560 ≤ 2 ^ 64 →
+            Opens (s'.readBytes (AccountView.dataPtr o.drop) 560))) ∨
        (s.readU8 ix.ptr = 1 ∧ ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧
-          (Setting s c →
+          ∀ sp : Splits, SplitChecked s c sp → (Setting s c sp →
             (SystemModelled s ∨ (s.readU64 (AccountView.dataPtr c.drop + offPrice) = 0 ∧
               s.readU64 (c.asset + ABI.accLamportsOffset) = 0)) →
-            Claims (s.readBytes (AccountView.dataPtr c.drop) 352)
-              (s'.readBytes (AccountView.dataPtr c.drop) 352))) ∨
+            Claims (s.readBytes (AccountView.dataPtr c.drop) 560)
+              (s'.readBytes (AccountView.dataPtr c.drop) 560))) ∨
        (s.readU8 ix.ptr = 2 ∧ ∃ b : HandBackAccounts, HandBackChecked s a0 progId b ∧
           (HandBackSetting s b →
-            HandsBack (s.readBytes (AccountView.dataPtr b.drop) 352)
-              (s'.readBytes (AccountView.dataPtr b.drop) 352)))) := by
+            HandsBack (s.readBytes (AccountView.dataPtr b.drop) 560)
+              (s'.readBytes (AccountView.dataPtr b.drop) 560)))) := by
   obtain ⟨n, a0, ix, progId, hparse, -, hrun⟩ := entrypoint_ok input s s' h
   refine ⟨n, a0, ix, progId, hparse, ?_⟩
   rcases hrun with ⟨hop, -, hrun⟩ | ⟨hop, -, hrun⟩ | ⟨hop, -, hrun⟩
@@ -859,8 +874,8 @@ theorem entrypoint_step (input : Ptr) (s s' : SvmState) (h : entrypoint input s 
     exact Or.inl ⟨hop, o, ho, fun hd =>
       ⟨a0, progId, ix.ptr, ix.len, s, s', o, hrun, ho, hd, rfl⟩⟩
   · obtain ⟨c, hc, -⟩ := claim_was_in_the_window a0 n progId ix.ptr ix.len s s' hrun
-    exact Or.inr (Or.inl ⟨hop, c, hc, fun hs hm =>
-      ⟨a0, n, progId, ix.ptr, ix.len, s, s', c, hrun, hc, hs, hm, rfl, rfl⟩⟩)
+    exact Or.inr (Or.inl ⟨hop, c, hc, fun sp hsp hs hm =>
+      ⟨a0, n, progId, ix.ptr, ix.len, s, s', c, sp, hrun, hc, hsp, hs, hm, rfl, rfl⟩⟩)
   · obtain ⟨b, hb, -⟩ := handBack_ok a0 progId s s' hrun
     exact Or.inr (Or.inr ⟨hop, b, hb, fun hs =>
       ⟨a0, progId, s, s', b, hrun, hb, hs, rfl, rfl⟩⟩)

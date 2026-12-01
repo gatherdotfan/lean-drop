@@ -38,6 +38,13 @@ import LeanDrop.VerifyReady
 #print axioms LeanDrop.Math.attempts_within_limit
 #print axioms LeanDrop.Math.never_over_limit
 #print axioms LeanDrop.Math.attempts_from_zero
+-- The model of a price split among a drop's treasuries: each but the first its share rounded down,
+-- the first the rest, adding up to the price; the rest within the count less one of the first's own
+-- share rounded down; and nothing for a treasury the drop does not have
+#print axioms LeanDrop.Math.cuts_le
+#print axioms LeanDrop.Math.split_adds_up
+#print axioms LeanDrop.Math.rest_bounds
+#print axioms LeanDrop.Math.unused_cuts
 -- The model of a drop's time to start and time to stop
 #print axioms LeanDrop.Math.open_at_some_time
 #print axioms LeanDrop.Math.open_only_if
@@ -69,6 +76,13 @@ import LeanDrop.VerifyReady
 #print axioms LeanDrop.Verify.handBackStep_succeeds_iff
 #print axioms LeanDrop.Verify.over_mints_no_more
 #print axioms LeanDrop.Verify.over_no_claim_passes
+-- a share of the price, as the program works it out without overflow, is the model's; the check of
+-- an opening's split, and what it accepts; and the amounts a split makes, as numbers
+#print axioms LeanDrop.Verify.shareOf_toNat
+#print axioms LeanDrop.Verify.shareOf_le
+#print axioms LeanDrop.Verify.splitStep_ok
+#print axioms LeanDrop.Verify.splitStep_succeeds
+#print axioms LeanDrop.Verify.split_amounts
 -- The account checks (LeanDrop.VerifyChecks), as lean-svm runs them
 #print axioms LeanDrop.VerifyChecks.claimAccounts_ok
 #print axioms LeanDrop.VerifyChecks.openChecks_ok
@@ -78,6 +92,14 @@ import LeanDrop.VerifyReady
 #print axioms LeanDrop.VerifyChecks.resolveDup_ok
 #print axioms LeanDrop.VerifyChecks.ClaimChecked.paid
 #print axioms LeanDrop.VerifyChecks.ClaimChecked.fourth
+-- a claim's other treasuries, each the next entry or a reference back to the buyer, and each the one
+-- the drop recorded (`splitAccounts`); an opening's check of its split; and what a claim pays by a
+-- split the drop can pay (`DropSplit`)
+#print axioms LeanDrop.VerifyChecks.pubkeyEq_iff
+#print axioms LeanDrop.VerifyChecks.nextTreasury_ok
+#print axioms LeanDrop.VerifyChecks.splitAccounts_ok
+#print axioms LeanDrop.VerifyChecks.checkSplit_ok
+#print axioms LeanDrop.VerifyChecks.DropSplit.amounts
 -- No two full entries of an instruction's input hold the same address (`DistinctAccounts`, a
 -- definition: Solana's layout of an instruction's accounts, which lean-svm's memory does not enforce,
 -- assumed only where Metaplex Core is taken to be as modelled). What follows from it and each
@@ -110,6 +132,7 @@ import LeanDrop.VerifyReady
 #print axioms LeanDrop.VerifyReceipts.isReceiptKey_ok
 #print axioms LeanDrop.VerifyReceipts.isReceiptKey_frame
 #print axioms LeanDrop.VerifyReceipts.receiptCount_ok
+#print axioms LeanDrop.VerifyReceipts.walletRule_run
 #print axioms LeanDrop.VerifyReceipts.walletRule_ok
 #print axioms LeanDrop.VerifyReceipts.walletRule_frame
 -- The time (LeanDrop.VerifyWindow): asking Solana's clock, and the rule as a claim applies it
@@ -169,13 +192,15 @@ import LeanDrop.VerifyReady
 #print axioms LeanDrop.VerifyWrites.claim_was_in_the_window
 -- and that, on a drop with an allowlist, it carried a proof for its buyer
 #print axioms LeanDrop.VerifyWrites.claim_was_allowed
--- The treasury, the creator, the allowlist's root and the collection's address an opening records,
--- and the copying they are read back through
+-- The treasury, the creator, the allowlist's root, the collection's address and the split (the other
+-- three treasuries, the four shares and their count) an opening records, and the copying they are
+-- read back through
 #print axioms LeanDrop.VerifyWrites.memcpyLoop_touch
 #print axioms LeanDrop.VerifyWrites.memcpy_touch
 #print axioms LeanDrop.VerifyWrites.openDrop_records_treasury_and_creator
 #print axioms LeanDrop.VerifyWrites.openDrop_records_root
 #print axioms LeanDrop.VerifyWrites.openDrop_records_collection
+#print axioms LeanDrop.VerifyWrites.openDrop_records_the_split
 -- The lengths of a drop's two prefixes: an opening leaves them no more than a drop opens with
 -- (LeanDrop.VerifyNames.Lengths), which is what the theorems about a claim's minting go by
 #print axioms LeanDrop.VerifyNames.Lengths.of_frame
@@ -216,13 +241,33 @@ import LeanDrop.VerifyReady
 #print axioms LeanDrop.VerifyMinted.checkMinted_ok
 -- That a claim's calls to other programs leave the drop's account alone (LeanDrop.VerifyFrame), and
 -- so does the check that follows the call to Core, which writes to the stack below the call's own:
--- the minting is the call and then that check (`mint_run`)
+-- the minting is the call and then that check (`mint_run`). The calls are the four payments of the
+-- split price (`PayStep`, each made only of something and to a treasury that is not the buyer), the
+-- sweep and the minting (`payAndMint_steps`); where the other treasuries' entries are
+-- (`names_next`, `others_above`), and that the walk a claim's run makes finds the ones its checks
+-- describe (`SplitFrom.agree`)
 #print axioms LeanDrop.VerifyFrame.coreCreateSigned_keeps
 #print axioms LeanDrop.VerifyFrame.coreCreateSigned_took
 #print axioms LeanDrop.VerifyFrame.mint_run
 #print axioms LeanDrop.VerifyFrame.mint_keeps
 #print axioms LeanDrop.VerifyFrame.systemTransfer_run
 #print axioms LeanDrop.VerifyFrame.payAndMint_steps
+#print axioms LeanDrop.VerifyFrame.payAndMint_eq
+#print axioms LeanDrop.VerifyFrame.payStep_of_when
+#print axioms LeanDrop.VerifyFrame.payAndMint_unpaid_eq_mint
+#print axioms LeanDrop.VerifyFrame.paidAll_free
+#print axioms LeanDrop.VerifyFrame.names_next
+#print axioms LeanDrop.VerifyFrame.others_above
+#print axioms LeanDrop.VerifyFrame.follows_of_frame
+#print axioms LeanDrop.VerifyFrame.walk_agree
+#print axioms LeanDrop.VerifyFrame.others_offsets
+#print axioms LeanDrop.VerifyFrame.SplitFrom.agree
+#print axioms LeanDrop.VerifyFrame.Layout.clear_other
+#print axioms LeanDrop.VerifyFrame.Layout.payees
+#print axioms LeanDrop.VerifyFrame.Layout.six
+#print axioms LeanDrop.VerifyFrame.PayStep.run
+#print axioms LeanDrop.VerifyFrame.pays_run
+#print axioms LeanDrop.VerifyFrame.payAndMint_to_mint
 #print axioms LeanDrop.VerifyFrame.payAndMint_free_eq_mint
 #print axioms LeanDrop.VerifyFrame.payAndMint_free_keeps_drop
 #print axioms LeanDrop.VerifyFrame.payAndMint_keeps_drop
@@ -247,10 +292,12 @@ import LeanDrop.VerifyReady
 #print axioms LeanDrop.VerifyFrame.claim_keeps_lengths
 #print axioms LeanDrop.VerifyFrame.claim_names_the_nft
 -- How many lamports the calls to the System program move, and to whom (LeanDrop.VerifyPayment), by
--- lean-svm's model of its Transfer: reading back a word a callee wrote, one transfer, what the payment
--- (made only to a treasury that is not the buyer) and the sweep have moved when the minting begins,
--- and, of a claim whose treasury is not its buyer, what they leave the treasury, the buyer and the new
--- asset's address with when Metaplex Core is called, and the treasury with when the claim ends
+-- lean-svm's model of its Transfer: reading back a word a callee wrote, one transfer, one payment and
+-- the four, what the payments (each made only to a treasury that is not the buyer) and the sweep have
+-- moved when the minting begins, and, of any claim, what they leave each treasury, the buyer and the
+-- new asset's address with when Metaplex Core is called, and each treasury with when the claim ends;
+-- and, by a split the drop can pay, with none of its treasuries the buyer, that each treasury gets
+-- exactly its amount and the buyer pays the price (`claim_pays_the_split`)
 #print axioms LeanDrop.VerifyPayment.memReadU64_memWriteU64
 #print axioms LeanDrop.VerifyPayment.defaultCpiHandler_transfer_moves
 #print axioms LeanDrop.VerifyPayment.transfer_commit
@@ -258,8 +305,14 @@ import LeanDrop.VerifyReady
 #print axioms LeanDrop.VerifyPayment.payAndMint_moves_to_mint
 #print axioms LeanDrop.VerifyPayment.payAndMint_moves
 #print axioms LeanDrop.VerifyPayment.claim_moves_the_lamports
--- that what a claim whose treasury is not its buyer adds to the drop's `collected` is what it adds to
--- the treasury's lamports, which uses `claim_is_the_model's` above
+#print axioms LeanDrop.VerifyFrame.PayStep.moves
+#print axioms LeanDrop.VerifyFrame.Layout.apart
+#print axioms LeanDrop.VerifyPayment.pays_moves
+#print axioms LeanDrop.VerifyPayment.payAndMint_moves_of_layout
+#print axioms LeanDrop.VerifyPayment.cuts_of_frame
+#print axioms LeanDrop.VerifyPayment.claim_pays_the_split
+-- that what a claim none of whose treasuries is its buyer adds to the drop's `collected` is what it
+-- adds to its treasuries' lamports between them, which uses `claim_is_the_model's` above
 #print axioms LeanDrop.VerifyPayment.claimChecked_unique
 #print axioms LeanDrop.VerifyPayment.claim_collects_what_the_treasury_got
 -- and an opening's sweep of its collection's address, which the program signs for; and that on the
@@ -292,13 +345,15 @@ import LeanDrop.VerifyReady
 -- what one step does
 #print axioms LeanDrop.VerifyHistory.handBackChecked_unique
 #print axioms LeanDrop.VerifyHistory.Claims.terms
+#print axioms LeanDrop.VerifyHistory.terms_eq_of_mem
 #print axioms LeanDrop.VerifyHistory.HandsBack.same
--- over any history: the terms never change, the lengths of the prefixes always fit, and a drop that is
--- open cannot be opened again. `opened_once` uses what an opening leaves, and so
+-- over any history: the terms never change (the split among them), the lengths of the prefixes always
+-- fit, and a drop that is open cannot be opened again. `opened_once` uses what an opening leaves, and so
 -- `LeanDrop.VerifyWrites.openDrop_ok`
 #print axioms LeanDrop.VerifyHistory.History.opening
 #print axioms LeanDrop.VerifyHistory.History.terms_and_fits
 #print axioms LeanDrop.VerifyHistory.History.terms
+#print axioms LeanDrop.VerifyHistory.History.split
 #print axioms LeanDrop.VerifyHistory.History.fits
 #print axioms LeanDrop.VerifyHistory.History.byte
 #print axioms LeanDrop.VerifyHistory.History.slice
@@ -343,8 +398,9 @@ import LeanDrop.VerifyReady
 #print axioms LeanDrop.VerifyCore.cpiAccountWritable_len
 #print axioms LeanDrop.VerifyCore.cpiAccountWritable_data
 -- a claim: the call it makes to Core in full, the model's `createAsset` when it goes through, what
--- lean-svm commits of what it writes, and the claim end to end: whichever account its treasury is
--- (`claim_mints`), and with the treasury not the buyer, who then pays it the price. (That the asset's
+-- lean-svm commits of what it writes, and the claim end to end: whichever accounts its treasuries are
+-- (`claim_mints`), and by a split the drop can pay with none of them the buyer, who then pays each its
+-- amount (`claim_mints_and_pays_the_split`). (That the asset's
 -- account is Core's, and what it holds, no longer rests on the model: LeanDrop.VerifyNft, below.
 -- The lamports and the collection's counts still do)
 #print axioms LeanDrop.VerifyFrame.createData_handler
@@ -357,6 +413,11 @@ import LeanDrop.VerifyReady
 #print axioms LeanDrop.VerifyCore.claim_mints_where_the_authority_is_not_the_buyer
 #print axioms LeanDrop.VerifyCore.claim_mints
 #print axioms LeanDrop.VerifyCore.claim_makes_the_nft
+#print axioms LeanDrop.VerifyCore.Layout.of_lamports
+#print axioms LeanDrop.VerifyCore.Minted.buyer_lamports_own
+#print axioms LeanDrop.VerifyCore.paidAll_none
+#print axioms LeanDrop.VerifyCore.Minted.claimed
+#print axioms LeanDrop.VerifyCore.claim_mints_and_pays_the_split
 -- that the drop's count and the collection's go up together, which uses `claim_is_the_model's` above
 #print axioms LeanDrop.VerifyCore.claim_counts_with_the_collection
 -- a handing back: the call it makes to Core, the model's `updateCollection` when it goes through,
@@ -416,7 +477,9 @@ import LeanDrop.VerifyReady
 -- A drop's prefixes and its NFTs' names (LeanDrop.VerifyText): a prefix that is text with a number
 -- after it, and ".json" after that, is text; an opening records the prefixes that are in its data,
 -- its call to Metaplex Core and the rest of it leave that data alone, and so the prefixes a drop
--- records are text; and over a drop's whole life they stay so, and every NFT's name and URI with them
+-- records are text; and over a drop's whole life they stay so, and every NFT's name and URI with them.
+-- And by the same reading, the split an opening records is one it checked, and so one the drop can
+-- pay (`openDrop_records_a_split`)
 #print axioms LeanDrop.VerifyText.text_name
 #print axioms LeanDrop.VerifyText.text_uri
 #print axioms LeanDrop.VerifyText.nftName_text
@@ -428,12 +491,15 @@ import LeanDrop.VerifyReady
 #print axioms LeanDrop.VerifyText.openDrop_prefixes_are_text
 #print axioms LeanDrop.VerifyText.textPrefixes_readBytes
 #print axioms LeanDrop.VerifyText.openDrop_leaves_text_prefixes
+#print axioms LeanDrop.VerifyText.openDrop_records_treasuries
+#print axioms LeanDrop.VerifyText.apart_of_bytes
+#print axioms LeanDrop.VerifyText.openDrop_records_a_split
 #print axioms LeanDrop.VerifyHistory.History.text
 #print axioms LeanDrop.VerifyHistory.History.nfts_are_text
--- A claim by the drop's own treasury (LeanDrop.VerifyOwn), which names the buyer's account a second
--- time as the treasury's and pays the price to no one: its buyer is the treasury the drop recorded;
--- what it moves, which is the sweep and no price, and nothing at all with no lamports at the new
--- asset's address; with Core as modelled, the NFT it leaves and what its buyer is left with; that the
+-- A claim by the drop's own (first) treasury (LeanDrop.VerifyOwn), which names the buyer's account a
+-- second time as the treasury's and pays its share to no one: its buyer is the treasury the drop
+-- recorded; what it moves, which is the sweep and what it pays the drop's other treasuries, and
+-- nothing at all when it pays nothing and there are no lamports at the new asset's address; with Core as modelled, the NFT it leaves and what its buyer is left with; that the
 -- drop counts it as any claim (through `claim_is_the_model's`); that it is a step of a drop's life;
 -- and that a state of the machine meets everything these assume, `DistinctAccounts` among it (seven
 -- full entries with seven addresses, and the reference back), computed by the kernel (`decide`)
@@ -497,6 +563,8 @@ import LeanDrop.VerifyReady
 -- `payAndMint`, says what it writes after that, `AfterMint`)
 #print axioms LeanDrop.VerifyClaimSends.coreCreateSigned_sends
 #print axioms LeanDrop.VerifyClaimSends.systemTransfer_keeps
+#print axioms LeanDrop.VerifyClaimSends.transfer_kept
+#print axioms LeanDrop.VerifyClaimSends.Paid.of_state
 #print axioms LeanDrop.VerifyClaimSends.claim_run
 #print axioms LeanDrop.VerifyClaimSends.payAndMint_before_mint
 #print axioms LeanDrop.VerifyClaimSends.claim_sends
@@ -540,6 +608,7 @@ import LeanDrop.VerifyReady
 #print axioms LeanDrop.VerifyLife.OpenRun.authority_is_the_drop's
 #print axioms LeanDrop.VerifyLife.ClaimRun.mints
 #print axioms LeanDrop.VerifyLife.ClaimRun.collection_was_cores
+#print axioms LeanDrop.VerifyLife.ClaimRun.collection_in_range
 #print axioms LeanDrop.VerifyLife.ClaimRun.step
 #print axioms LeanDrop.VerifyLife.ClaimRun.makes
 -- (and what `ClaimRun.makes` says of the asset's account, of one claim with nothing assumed of Core)
@@ -584,7 +653,7 @@ import LeanDrop.VerifyReady
 -- it and Metaplex Core as modelled: the other direction of everything above. A transfer the System
 -- program's model lets through; the call to Core that its model accepts, under the world's
 -- conditions; the check of the new account, passing on what it is meant to find; minting, and the
--- payment, the sweep and the minting together; what `LeanDrop.Ready.claimReady` says, as
+-- four payments of the split price, the sweep and the minting together; what `LeanDrop.Ready.claimReady` says, as
 -- propositions; a claim of which it is `true` going through, and leaving the NFT; and a state,
 -- written out, of which it is `true`, as Lean's kernel computes it: a claim that goes through
 #print axioms LeanDrop.VerifyReady.systemTransfer_goes
@@ -593,11 +662,25 @@ import LeanDrop.VerifyReady
 #print axioms LeanDrop.VerifyReady.memcmpLoop_same
 #print axioms LeanDrop.VerifyReady.checkMinted_goes
 #print axioms LeanDrop.VerifyReady.mint_goes
+#print axioms LeanDrop.VerifyFrame.Layout.order
+#print axioms LeanDrop.VerifyReady.payStep_goes
+#print axioms LeanDrop.VerifyReady.pays_go
 #print axioms LeanDrop.VerifyReady.payAndMint_goes
+#print axioms LeanDrop.VerifyReady.ready_apart
+#print axioms LeanDrop.VerifyReady.ready_setting
 #print axioms LeanDrop.VerifyReady.ready_distinct
+#print axioms LeanDrop.VerifyReady.layout_eight
+#print axioms LeanDrop.VerifyReady.walk_of_frame
+#print axioms LeanDrop.VerifyReady.splitFrom_of_frame
+-- (every claim that goes through has the other treasuries its checks describe, so the theorems above
+-- that hold of each `sp` with `SplitChecked` are about every such claim)
+#print axioms LeanDrop.VerifyReady.claim_finds_its_split
 #print axioms LeanDrop.VerifyReady.ready_parts
 #print axioms LeanDrop.VerifyReady.claim_goes_through
 #print axioms LeanDrop.VerifyReady.ready_assumptions
+#print axioms LeanDrop.VerifyReady.walk_entries
+#print axioms LeanDrop.VerifyReady.ready_distinct_all
+#print axioms LeanDrop.VerifyReady.ready_distinct_n
 #print axioms LeanDrop.VerifyReady.good_claim_mints
 #print axioms LeanDrop.VerifyReady.the_good_claim_is_ready
 #print axioms LeanDrop.VerifyReady.claim_ready_can_hold
@@ -605,3 +688,8 @@ import LeanDrop.VerifyReady
 #print axioms LeanDrop.VerifyReady.the_good_claim_goes_through
 #print axioms LeanDrop.VerifyReady.a_claim_goes_through
 #print axioms LeanDrop.VerifyReady.a_claim_mints
+-- and a claim on a drop that splits its price between two treasuries, the second its own entry after
+-- Core's: `claimReady` is `true` of it, it pays both, and it goes through
+#print axioms LeanDrop.VerifyReady.the_split_claim_is_ready
+#print axioms LeanDrop.VerifyReady.the_split_claim_pays_both
+#print axioms LeanDrop.VerifyReady.the_split_claim_goes_through

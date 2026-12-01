@@ -30,6 +30,13 @@ And of a drop that is over, which is when its collection may be handed back to i
 
 * it mints no more: from then on every claim is refused, for the drop being sold out or for the time
   being at or past its stop.
+
+And of a price split among a drop's treasuries (`LeanDrop.Program.splitStep` and `shareOf` are the
+program's, and `LeanDrop.Verify` proves they agree with `Split`, `cut` and `rest`):
+
+* the treasuries get exactly the price between them (`split_adds_up`);
+* each but the first gets its share rounded down, and the first at least its own share rounded down
+  and fewer than one lamport more for each treasury, so at most 3 lamports more (`rest_bounds`).
 -/
 
 namespace LeanDrop.Math
@@ -319,5 +326,65 @@ theorem claims_sold_out (k : Nat) (d : Drop) (h : d.cap ≤ d.minted) : claims d
     unfold claims
     rw [(claim_refused_iff d).mpr h]
     exact ih
+
+/-! ## The price, split among treasuries
+
+A drop's price may be split among one to four treasuries, by whole-percent shares that add up to 100
+(`LeanDrop.Program.splitStep` is the program's check of them, and `shareOf` its arithmetic;
+`LeanDrop.Verify` proves they agree with what follows). Each treasury but the first gets its share of
+the price rounded down (`cut`), and the first what is left (`rest`). -/
+
+/-- The splits a drop may open with: `count` treasuries, one to four; the first with a share of at
+least one percent; each of the others with a share of at least one percent exactly when it is one of
+the `count`; and the four shares adding up to 100. -/
+def Split (count s1 s2 s3 s4 : Nat) : Prop :=
+  1 ≤ count ∧ count ≤ 4 ∧ 1 ≤ s1 ∧ (1 ≤ s2 ↔ 2 ≤ count) ∧ (1 ≤ s3 ↔ 3 ≤ count) ∧
+    (1 ≤ s4 ↔ 4 ≤ count) ∧ s1 + s2 + s3 + s4 = 100
+
+/-- A treasury's cut of `price` at `share` percent: `price * share / 100`, rounded down. -/
+def cut (price share : Nat) : Nat := price * share / 100
+
+/-- The first treasury's: what the other three's cuts leave of the price. -/
+def rest (price s2 s3 s4 : Nat) : Nat := price - cut price s2 - cut price s3 - cut price s4
+
+/-- The other three's cuts come to no more than the price: so `rest` takes nothing away that is not
+there. -/
+theorem cuts_le {count s1 s2 s3 s4 : Nat} (h : Split count s1 s2 s3 s4) (price : Nat) :
+    cut price s2 + cut price s3 + cut price s4 ≤ price := by
+  obtain ⟨-, -, -, -, -, -, hsum⟩ := h
+  unfold cut
+  have e : price * s1 + price * s2 + price * s3 + price * s4 = price * 100 := by
+    rw [← Nat.mul_add, ← Nat.mul_add, ← Nat.mul_add, hsum]
+  omega
+
+/-- **The treasuries get exactly the price**: the first's and the other three's cuts add up to it. -/
+theorem split_adds_up {count s1 s2 s3 s4 : Nat} (h : Split count s1 s2 s3 s4) (price : Nat) :
+    rest price s2 s3 s4 + cut price s2 + cut price s3 + cut price s4 = price := by
+  have := cuts_le h price
+  unfold rest
+  omega
+
+/-- **The first gets at least its own share, rounded down, and fewer than `count` lamports more.** What
+the others' rounding down leaves goes to the first: less than one lamport from each of the `count`
+treasuries, the first's own included, so at most `count - 1` (and so at most 3). It can be 3: a price
+of 99 among four treasuries of 25 percent gives the other three 24 each and the first 27. -/
+theorem rest_bounds {count s1 s2 s3 s4 : Nat} (h : Split count s1 s2 s3 s4) (price : Nat) :
+    cut price s1 ≤ rest price s2 s3 s4 ∧ rest price s2 s3 s4 ≤ cut price s1 + (count - 1) := by
+  obtain ⟨h1, h4, -, h2, h3, h4', hsum⟩ := h
+  unfold rest cut
+  have e : price * s1 + price * s2 + price * s3 + price * s4 = price * 100 := by
+    rw [← Nat.mul_add, ← Nat.mul_add, ← Nat.mul_add, hsum]
+  have z2 : s2 = 0 → price * s2 = 0 := fun h => by rw [h, Nat.mul_zero]
+  have z3 : s3 = 0 → price * s3 = 0 := fun h => by rw [h, Nat.mul_zero]
+  have z4 : s4 = 0 → price * s4 = 0 := fun h => by rw [h, Nat.mul_zero]
+  omega
+
+/-- A treasury that is not one of the `count` has a share of 0, and so a cut of 0. -/
+theorem unused_cuts {count s1 s2 s3 s4 : Nat} (h : Split count s1 s2 s3 s4) (price : Nat) :
+    (count < 2 → cut price s2 = 0) ∧ (count < 3 → cut price s3 = 0) ∧
+      (count < 4 → cut price s4 = 0) := by
+  obtain ⟨-, -, -, h2, h3, h4, -⟩ := h
+  have z : ∀ s : Nat, s = 0 → cut price s = 0 := fun s hs => by rw [hs]; simp [cut]
+  exact ⟨fun hc => z _ (by omega), fun hc => z _ (by omega), fun hc => z _ (by omega)⟩
 
 end LeanDrop.Math

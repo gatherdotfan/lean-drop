@@ -342,6 +342,113 @@ theorem claimAccounts_ok (a0 : AccountView) (progId : Ptr) (s s' : SvmState) (c 
   exact ⟨rfl, ⟨⟨rfl, hbuyer⟩, hdrop, hauth, hfour, hcollection.2, hasset, hsys, hcore,
     by simpa [Signed] using hsig, hopen, hsysk, hck hcb, htr, hcr⟩⟩
 
+/-! ## A claim's other treasuries
+
+A drop may split its price among up to four treasuries. A claim names the first fourth, as above
+(`ClaimChecked.treasury`), and the others last: after Metaplex Core's entry, or after the buyer's
+receipt on a drop with a limit per wallet, one entry each, in order (`splitAccounts`). Each of those
+may be the buyer named again, and then is a reference back to the buyer, as the fourth may be. -/
+
+/-- The entry `e` names the treasury `t`: it is `t`'s own, a full entry, or it is a reference back to
+the instruction's first account (`Repeats`, of account 0), and `t` is the buyer. -/
+def Names (s : SvmState) (c : ClaimAccounts) (e t : AccountView) : Prop :=
+  (Full s e ∧ t = e) ∨ (Repeats s e 0 ∧ t = c.buyer)
+
+/-- After the entry `prev`, the entries that follow name the treasuries `ts`, one each and in order,
+and each is the one the drop recorded at its offset (`requireRecorded`). -/
+def Walk (s : SvmState) (c : ClaimAccounts) : AccountView → List (UInt64 × AccountView) → Prop
+  | _, [] => True
+  | prev, (off, t) :: rest => ∃ e : AccountView, Follows s prev e ∧ Names s c e t ∧
+      SameKey s (AccountView.dataPtr c.drop + off) (AccountView.keyPtr t) ∧ Walk s c e rest
+
+/-- The treasuries past the first that a claim on a drop with `count` of them walks, each with where
+the drop records it: none for one treasury, and the second, the third and the fourth for four. -/
+def others (count : UInt64) (sp : Splits) : List (UInt64 × AccountView) :=
+  if count ≥ 2 then
+    (offTreasury2, sp.t2) ::
+      (if count ≥ 3 then (offTreasury3, sp.t3) :: (if count ≥ 4 then [(offTreasury4, sp.t4)] else [])
+        else [])
+  else []
+
+/-- What `splitAccounts` checked, after the entry `last`, of a drop with `count` treasuries: the
+entries after `last` name the other treasuries (`others`) and they are the ones the drop recorded;
+and where the drop has fewer than four, the rest are the buyer. -/
+structure SplitFrom (s : SvmState) (c : ClaimAccounts) (last : AccountView) (count : UInt64)
+    (sp : Splits) : Prop where
+  walk : Walk s c last (others count sp)
+  t2 : ¬ count ≥ 2 → sp.t2 = c.buyer
+  t3 : ¬ count ≥ 3 → sp.t3 = c.buyer
+  t4 : ¬ count ≥ 4 → sp.t4 = c.buyer
+
+theorem nextTreasury_ok {c : ClaimAccounts} {prev : AccountView} {off : UInt64}
+    {r : AccountView × AccountView} {s s' : SvmState} (h : nextTreasury c prev off s = .ok r s') :
+    s = s' ∧ Follows s prev r.1 ∧ Names s c r.1 r.2 ∧
+      SameKey s (AccountView.dataPtr c.drop + off) (AccountView.keyPtr r.2) := by
+  unfold nextTreasury at h
+  obtain ⟨e, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, hf⟩ := nextCursor_ok h1
+  obtain ⟨t, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, hn⟩ := resolveDup_ok h1
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, hk⟩ := requireRecorded_ok h1
+  obtain ⟨rfl, rfl⟩ := pure_ok' h
+  exact ⟨rfl, hf, hn, hk⟩
+
+/-- **The checks of a claim's other treasuries.** `splitAccounts` changes nothing, and if it passes,
+the entries after `last` name the drop's other treasuries, each the one the drop recorded, and the
+treasuries a drop with fewer than four does not have are the buyer (`SplitFrom`). -/
+theorem splitAccounts_ok {c : ClaimAccounts} {last : AccountView} {count : UInt64} {sp : Splits}
+    {s s' : SvmState} (h : splitAccounts c last count s = .ok sp s') :
+    s = s' ∧ SplitFrom s c last count sp := by
+  unfold splitAccounts at h
+  by_cases c2 : count ≥ 2
+  · rw [ite_eq_left_of_eq_true _ _ (eq_true c2)] at h
+    obtain ⟨⟨e2, t2⟩, s1, h1, h⟩ := bind_ok h
+    obtain ⟨rfl, f2, n2, k2⟩ := nextTreasury_ok h1
+    dsimp only at h
+    by_cases c3 : count ≥ 3
+    · rw [ite_eq_left_of_eq_true _ _ (eq_true c3)] at h
+      obtain ⟨⟨e3, t3⟩, s1, h1, h⟩ := bind_ok h
+      obtain ⟨rfl, f3, n3, k3⟩ := nextTreasury_ok h1
+      dsimp only at h
+      by_cases c4 : count ≥ 4
+      · rw [ite_eq_left_of_eq_true _ _ (eq_true c4)] at h
+        obtain ⟨⟨e4, t4⟩, s1, h1, h⟩ := bind_ok h
+        obtain ⟨rfl, f4, n4, k4⟩ := nextTreasury_ok h1
+        dsimp only at h
+        obtain ⟨rfl, rfl⟩ := pure_ok' h
+        refine ⟨rfl, ⟨?_, fun h => absurd c2 h, fun h => absurd c3 h, fun h => absurd c4 h⟩⟩
+        simp only [others, c2, c3, c4, ↓reduceIte]
+        exact ⟨e2, f2, n2, k2, e3, f3, n3, k3, e4, f4, n4, k4, trivial⟩
+      · rw [ite_eq_right_of_eq_false _ _ (eq_false c4)] at h
+        obtain ⟨rfl, rfl⟩ := pure_ok' h
+        refine ⟨rfl, ⟨?_, fun h => absurd c2 h, fun h => absurd c3 h, fun _ => rfl⟩⟩
+        simp only [others, c2, c3, c4, ↓reduceIte]
+        exact ⟨e2, f2, n2, k2, e3, f3, n3, k3, trivial⟩
+    · rw [ite_eq_right_of_eq_false _ _ (eq_false c3)] at h
+      obtain ⟨rfl, rfl⟩ := pure_ok' h
+      refine ⟨rfl, ⟨?_, fun h => absurd c2 h, fun _ => rfl, fun _ => rfl⟩⟩
+      simp only [others, c2, c3, ↓reduceIte]
+      exact ⟨e2, f2, n2, k2, trivial⟩
+  · rw [ite_eq_right_of_eq_false _ _ (eq_false c2)] at h
+    obtain ⟨rfl, rfl⟩ := pure_ok' h
+    refine ⟨rfl, ⟨?_, fun _ => rfl, fun _ => rfl, fun _ => rfl⟩⟩
+    simp only [others, c2, ↓reduceIte]
+    trivial
+
+/-- **What a claim's checks found of the drop's other treasuries.** The entry the others follow is
+Metaplex Core's on a drop with no limit per wallet, and on a drop with one the buyer's receipt, a full
+entry after Core's, of a receipt's 8 bytes; and after it, the entries name the drop's other
+treasuries, each the one the drop recorded, as many as the drop says it has (`SplitFrom`, of the count
+at `offTreasuries`). -/
+structure SplitChecked (s : SvmState) (c : ClaimAccounts) (sp : Splits) : Prop where
+  after : ∃ last : AccountView,
+    (((s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 = 0 ∧ last = c.coreProg) ∨
+      ((s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 ≠ 0 ∧
+        Follows s c.coreProg last ∧ Full s last ∧
+        s.readU64 (last + ABI.accDataLenOffset) = receiptSize)) ∧
+    SplitFrom s c last (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 sp
+
 /-! ## The checks of a handing back -/
 
 /-- Everything a handing back's accounts were checked for. -/
@@ -435,6 +542,232 @@ theorem checkPlain_ok {collection : AccountView} {s s' : SvmState} {u : Unit}
   obtain ⟨hends, rfl⟩ := require_ok' h
   exact ⟨rfl, ⟨by simpa using hroom, by simpa using hname, by simpa using hends⟩⟩
 
+/-! ## A split of the price -/
+
+/-- Comparing two addresses changes nothing, and says they are equal exactly when they are. -/
+theorem pubkeyEq_iff {p q : Ptr} {b : Bool} {s s' : SvmState} (h : pubkeyEq p q s = .ok b s') :
+    s = s' ∧ (b = true ↔ SameKey s p q) := by
+  obtain ⟨rfl, himp⟩ := pubkeyEq_ok h
+  refine ⟨rfl, himp, fun hk => ?_⟩
+  obtain ⟨h0, h1, h2, h3⟩ := hk
+  unfold pubkeyEq rawLoadU64 at h
+  simp [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.pure, h0, h1, h2, h3] at h
+  first | exact h | exact h.symm | exact h.1.symm
+
+/-- `count` treasuries, at the addresses `keys` (the first four of them), and the four shares at
+`shares` and the three bytes after it: a split the program accepts (`Math.Split`: one to four
+treasuries, the shares of those in use at least one percent and the others' 0, adding up to 100),
+and no two of the first `count` of the addresses the same. The count is the byte at `count`. -/
+structure SplitAt (s : SvmState) (keys : List Ptr) (shares count : Ptr) : Prop where
+  split : Math.Split (s.readU8 count).toNat (s.readU8 shares).toNat (s.readU8 (shares + 1)).toNat
+    (s.readU8 (shares + 2)).toNat (s.readU8 (shares + 3)).toNat
+  apart : (keys.take (s.readU8 count).toNat).Pairwise fun p q => ¬ SameKey s p q
+
+/-- The four treasuries' addresses an opening's data has: the first at `ixTreasury`, the other three
+one after another from `ixTreasury2`. -/
+def ixTreasuryKeys (ixPtr : Ptr) : List Ptr :=
+  [ixPtr + ixTreasury, ixPtr + ixTreasury2, ixPtr + ixTreasury2 + 32, ixPtr + ixTreasury2 + 64]
+
+/-- The four a drop records, its data being at `d`. -/
+def dropTreasuryKeys (d : Ptr) : List Ptr :=
+  [d + offTreasury, d + offTreasury2, d + offTreasury3, d + offTreasury4]
+
+/-- **The split a drop records is one it can pay** (`SplitAt` of its four treasuries, its shares and
+its count). An opening that goes through leaves it so
+(`LeanDrop.VerifyWrites.openDrop_records_the_split`), and nothing else the program does writes those
+bytes. -/
+def DropSplit (s : SvmState) (d : Ptr) : Prop :=
+  SplitAt s (dropTreasuryKeys d) (d + offShares) (d + offTreasuries)
+
+/-- The share the drop whose data is at `d` records, in `s`, for its treasury `k`, counting from 0 (so
+1, 2 and 3 are the second, third and fourth): the byte at `offShares + k`, in whole percent. -/
+def shareIn (s : SvmState) (d : Ptr) (k : UInt64) : UInt64 :=
+  (s.readU8 (d + (offShares + k))).toUInt64
+
+/-- What a claim at `price` pays the drop's treasury `k` (1, 2 or 3: the second, the third or the
+fourth), as the program works it out (`LeanDrop.payAndMint`): its share of the price, rounded down
+(`shareOf`). -/
+def cutIn (s : SvmState) (d : Ptr) (price k : UInt64) : UInt64 :=
+  shareOf price (shareIn s d k)
+
+/-- And what it pays the first: what the other three's leave of the price. -/
+def restIn (s : SvmState) (d : Ptr) (price : UInt64) : UInt64 :=
+  price - cutIn s d price 1 - cutIn s d price 2 - cutIn s d price 3
+
+/-- What the buyer pays the treasury `A` of an amount `a`: `a`, or nothing when `A` is the buyer, who
+would be paying itself (`LeanDrop.payAndMint` makes no transfer then). -/
+def paidTo (c : ClaimAccounts) (A : AccountView) (a : UInt64) : Nat :=
+  if A = c.buyer then 0 else a.toNat
+
+/-- What the buyer pays the drop's treasuries between them, at `price`, by the shares the drop records
+in `s`: each treasury its amount, but a treasury that is the buyer nothing. -/
+def paidAll (s : SvmState) (c : ClaimAccounts) (sp : Splits) (price : UInt64) : Nat :=
+  paidTo c c.treasury (restIn s (AccountView.dataPtr c.drop) price) +
+    paidTo c sp.t2 (cutIn s (AccountView.dataPtr c.drop) price 1) +
+    paidTo c sp.t3 (cutIn s (AccountView.dataPtr c.drop) price 2) +
+    paidTo c sp.t4 (cutIn s (AccountView.dataPtr c.drop) price 3)
+
+/-- **What a claim pays a drop whose split is one it can pay** (`DropSplit`): the second, third and
+fourth treasuries each their share of the price rounded down (`Math.cut`), the first what is left
+(`Math.rest`), and the four amounts adding up to the price, with nothing wrapped. A treasury the drop
+does not have is paid 0. -/
+theorem DropSplit.amounts {s : SvmState} {d : Ptr} (h : DropSplit s d) (price : UInt64) :
+    (cutIn s d price 1).toNat = Math.cut price.toNat (shareIn s d 1).toNat ∧
+    (cutIn s d price 2).toNat = Math.cut price.toNat (shareIn s d 2).toNat ∧
+    (cutIn s d price 3).toNat = Math.cut price.toNat (shareIn s d 3).toNat ∧
+    (restIn s d price).toNat
+      = Math.rest price.toNat (shareIn s d 1).toNat (shareIn s d 2).toNat (shareIn s d 3).toNat ∧
+    (restIn s d price).toNat + (cutIn s d price 1).toNat + (cutIn s d price 2).toNat
+      + (cutIn s d price 3).toNat = price.toNat ∧
+    ((s.readU8 (d + offTreasuries)).toNat < 2 → cutIn s d price 1 = 0) ∧
+    ((s.readU8 (d + offTreasuries)).toNat < 3 → cutIn s d price 2 = 0) ∧
+    ((s.readU8 (d + offTreasuries)).toNat < 4 → cutIn s d price 3 = 0) := by
+  have hsp := h.split
+  have a : ∀ k : UInt64, d + offShares + k = d + (offShares + k) := fun k => UInt64.add_assoc _ _ _
+  have e0 : d + offShares = d + (offShares + 0) := by rw [UInt64.add_zero]
+  rw [a, a, a, e0] at hsp
+  have hsp' : Math.Split (s.readU8 (d + offTreasuries)).toNat (shareIn s d 0).toNat
+      (shareIn s d 1).toNat (shareIn s d 2).toNat (shareIn s d 3).toNat := by
+    simpa only [shareIn, UInt8.toNat_toUInt64] using hsp
+  obtain ⟨e2, e3, e4, e1⟩ := split_amounts (count := (s.readU8 (d + offTreasuries)).toUInt64)
+    (s1 := shareIn s d 0) price (by simpa only [UInt8.toNat_toUInt64] using hsp')
+  have hsum := Math.split_adds_up hsp' price.toNat
+  obtain ⟨u2, u3, u4⟩ := Math.unused_cuts hsp' price.toNat
+  have z : ∀ x : UInt64, x.toNat = 0 → x = 0 := fun x hx => UInt64.toNat_inj.mp hx
+  refine ⟨e2, e3, e4, e1, ?_, fun hc => z _ (by rw [cutIn, e2]; exact u2 hc),
+    fun hc => z _ (by rw [cutIn, e3]; exact u3 hc), fun hc => z _ (by rw [cutIn, e4]; exact u4 hc)⟩
+  unfold restIn cutIn
+  rw [e1, e2, e3, e4]
+  exact hsum
+
+/-- **The check of an opening's split.** It changes nothing, and if it passes, the count and the four
+shares in the opening's data are a split the program can pay (`Math.Split`), and no two of the first
+`count` treasuries' addresses there are the same. -/
+theorem checkSplit_ok {ixPtr : Ptr} {s s' : SvmState} {u : Unit} (h : checkSplit ixPtr s = .ok u s') :
+    s = s' ∧ SplitAt s (ixTreasuryKeys ixPtr) (ixPtr + ixShares) (ixPtr + ixTreasuries) := by
+  cases u
+  unfold checkSplit at h
+  obtain ⟨c0, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU8_ok h1
+  obtain ⟨b1, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU8_ok h1
+  obtain ⟨b2, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU8_ok h1
+  obtain ⟨b3, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU8_ok h1
+  obtain ⟨b4, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU8_ok h1
+  obtain ⟨_, s1, h1, hk⟩ := bind_ok h
+  clear h
+  have hb : ∀ b : UInt8, b.toUInt64.toNat < 256 := fun b => by
+    rw [UInt8.toNat_toUInt64]; exact UInt8.toNat_lt_size b
+  obtain ⟨hsplit, hs1⟩ := splitStep_ok _ _ _ _ _ _ _ (hb _) (hb _) (hb _) (hb _) h1
+  subst s1
+  simp only [UInt8.toNat_toUInt64] at hsplit
+  -- the addresses, as the program names them
+  have a1 : ∀ k : UInt64, ixPtr + (ixShares + k) = ixPtr + ixShares + k := fun k =>
+    (UInt64.add_assoc _ _ _).symm
+  rw [a1, a1, a1] at hsplit
+  -- the three comparisons
+  have l : ∀ a b : UInt64, a ≤ b ↔ a.toNat ≤ b.toNat := fun a b => UInt64.le_iff_toNat_le
+  have e2 : (2 : UInt64).toNat = 2 := rfl
+  have e3 : (3 : UInt64).toNat = 3 := rfl
+  have e4 : (4 : UInt64).toNat = 4 := rfl
+  have c8 := UInt8.toNat_toUInt64 (s.readU8 (ixPtr + ixTreasuries))
+  have hhi := hsplit.2.1
+  -- the three comparisons: each changes nothing, and if it is made it says the addresses differ
+  have L2 : ∀ {c : Prop} [Decidable c] {p q : Ptr} {k : SolanaM Unit} {t t' : SvmState},
+      (if c then (pubkeyEq p q >>= fun b => SolanaM.require (!b) Err.invalidArgument >>= fun _ => k)
+        else k) t = .ok () t' →
+      (c → ¬ SameKey t p q) ∧ k t = .ok () t' := by
+    intro c _ p q k t t' h
+    by_cases hc : c
+    · rw [ite_eq_left_of_eq_true _ _ (eq_true hc)] at h
+      obtain ⟨b, t2, h1, h⟩ := bind_ok h
+      obtain ⟨rfl, hb⟩ := pubkeyEq_iff h1
+      obtain ⟨_, t2, h1, h⟩ := bind_ok h
+      obtain ⟨hnb, rfl⟩ := require_ok' h1
+      refine ⟨fun _ hk => ?_, h⟩
+      rw [hb.mpr hk] at hnb; cases hnb
+    · rw [ite_eq_right_of_eq_false _ _ (eq_false hc)] at h
+      exact ⟨fun h' => absurd h' hc, h⟩
+  have L3 : ∀ {c : Prop} [Decidable c] {p q r : Ptr} {k : SolanaM Unit} {t t' : SvmState},
+      (if c then (pubkeyEq p r >>= fun b1 => pubkeyEq q r >>= fun b2 =>
+          SolanaM.require (!b1 && !b2) Err.invalidArgument >>= fun _ => k)
+        else k) t = .ok () t' →
+      (c → ¬ SameKey t p r ∧ ¬ SameKey t q r) ∧ k t = .ok () t' := by
+    intro c _ p q r k t t' h
+    by_cases hc : c
+    · rw [ite_eq_left_of_eq_true _ _ (eq_true hc)] at h
+      obtain ⟨b1, t2, h1, h⟩ := bind_ok h
+      obtain ⟨rfl, hb1⟩ := pubkeyEq_iff h1
+      obtain ⟨b2, t2, h1, h⟩ := bind_ok h
+      obtain ⟨rfl, hb2⟩ := pubkeyEq_iff h1
+      obtain ⟨_, t2, h1, h⟩ := bind_ok h
+      obtain ⟨hnb, rfl⟩ := require_ok' h1
+      simp only [Bool.and_eq_true, Bool.not_eq_true'] at hnb
+      refine ⟨fun _ => ⟨fun hk => ?_, fun hk => ?_⟩, h⟩
+      · rw [hb1.mpr hk] at hnb; cases hnb.1
+      · rw [hb2.mpr hk] at hnb; cases hnb.2
+    · rw [ite_eq_right_of_eq_false _ _ (eq_false hc)] at h
+      exact ⟨fun h' => absurd h' hc, h⟩
+  have L4 : ∀ {c : Prop} [Decidable c] {p q r w : Ptr} {t t' : SvmState},
+      (if c then (pubkeyEq p w >>= fun b1 => pubkeyEq q w >>= fun b2 => pubkeyEq r w >>= fun b3 =>
+          SolanaM.require (!b1 && !b2 && !b3) Err.invalidArgument)
+        else pure ()) t = .ok () t' →
+      (c → ¬ SameKey t p w ∧ ¬ SameKey t q w ∧ ¬ SameKey t r w) ∧ t = t' := by
+    intro c _ p q r w t t' h
+    by_cases hc : c
+    · rw [ite_eq_left_of_eq_true _ _ (eq_true hc)] at h
+      obtain ⟨b1, t2, h1, h⟩ := bind_ok h
+      obtain ⟨rfl, hb1⟩ := pubkeyEq_iff h1
+      obtain ⟨b2, t2, h1, h⟩ := bind_ok h
+      obtain ⟨rfl, hb2⟩ := pubkeyEq_iff h1
+      obtain ⟨b3, t2, h1, h⟩ := bind_ok h
+      obtain ⟨rfl, hb3⟩ := pubkeyEq_iff h1
+      obtain ⟨hnb, rfl⟩ := require_ok' h
+      simp only [Bool.and_eq_true, Bool.not_eq_true'] at hnb
+      refine ⟨fun _ => ⟨fun hk => ?_, fun hk => ?_, fun hk => ?_⟩, rfl⟩
+      · rw [hb1.mpr hk] at hnb; cases hnb.1.1
+      · rw [hb2.mpr hk] at hnb; cases hnb.1.2
+      · rw [hb3.mpr hk] at hnb; cases hnb.2
+    · rw [ite_eq_right_of_eq_false _ _ (eq_false hc)] at h
+      exact ⟨fun h' => absurd h' hc, (pure_ok' h).2⟩
+  dsimp only at hk
+  obtain ⟨hc2, hk⟩ := L2 hk
+  obtain ⟨hc3, hk⟩ := L3 hk
+  obtain ⟨hc4, hs'⟩ := L4 hk
+  refine ⟨hs', hsplit, ?_⟩
+  -- the first `count` addresses, no two the same
+  have d2 : 2 ≤ (s.readU8 (ixPtr + ixTreasuries)).toNat →
+      ¬ SameKey s (ixPtr + ixTreasury) (ixPtr + ixTreasury2) := fun hc =>
+    hc2 (by rw [ge_iff_le, l, e2, c8]; exact hc)
+  have d3 : 3 ≤ (s.readU8 (ixPtr + ixTreasuries)).toNat →
+      ¬ SameKey s (ixPtr + ixTreasury) (ixPtr + ixTreasury2 + 32) ∧
+      ¬ SameKey s (ixPtr + ixTreasury2) (ixPtr + ixTreasury2 + 32) := fun hc =>
+    hc3 (by rw [ge_iff_le, l, e3, c8]; exact hc)
+  have d4 : 4 ≤ (s.readU8 (ixPtr + ixTreasuries)).toNat →
+      ¬ SameKey s (ixPtr + ixTreasury) (ixPtr + ixTreasury2 + 64) ∧
+      ¬ SameKey s (ixPtr + ixTreasury2) (ixPtr + ixTreasury2 + 64) ∧
+      ¬ SameKey s (ixPtr + ixTreasury2 + 32) (ixPtr + ixTreasury2 + 64) := fun hc =>
+    hc4 (by rw [ge_iff_le, l, e4, c8]; exact hc)
+  unfold ixTreasuryKeys
+  have hlo := hsplit.1
+  have hcases : (s.readU8 (ixPtr + ixTreasuries)).toNat = 1 ∨
+      (s.readU8 (ixPtr + ixTreasuries)).toNat = 2 ∨ (s.readU8 (ixPtr + ixTreasuries)).toNat = 3 ∨
+      (s.readU8 (ixPtr + ixTreasuries)).toNat = 4 := by omega
+  rcases hcases with e | e | e | e <;> rw [e]
+  · simp
+  · have h12 := d2 (by omega)
+    simp [List.pairwise_cons, h12]
+  · obtain ⟨h13, h23⟩ := d3 (by omega)
+    have h12 := d2 (by omega)
+    simp [List.pairwise_cons, h12, h13, h23]
+  · obtain ⟨h14, h24, h34⟩ := d4 (by omega)
+    obtain ⟨h13, h23⟩ := d3 (by omega)
+    have h12 := d2 (by omega)
+    simp [List.pairwise_cons, h12, h13, h14, h23, h24, h34]
+
 /-! ## The checks of an opening -/
 
 /-- Everything an opening was checked for. (That the collection is Metaplex Core's, a collection,
@@ -484,11 +817,11 @@ structure OpenChecked (s : SvmState) (a0 : AccountView) (progId ixPtr : Ptr) (ix
   coll_name_fits : o.collNameLen.toNat ≤ 32
   coll_uri_fits : o.collUriLen.toNat ≤ 128
   creators_fit : o.creators.toNat ≤ 5
-  /-- and the data is exactly as long as they say: the 144 bytes before the strings, the two prefixes,
+  /-- and the data is exactly as long as they say: the 352 bytes before the strings, the two prefixes,
   the collection's name and URI, and 33 bytes for each creator -/
   length : ixLen = ixHeader + o.nameLen + o.uriLen + o.collNameLen + o.collUriLen + o.creators * 33
   /-- the two prefixes are text, which is well-formed UTF-8 (`utf8Loop`): the bytes of the instruction's
-  data after the 144 it begins with, as many as each length says. `LeanDrop.VerifyUtf8.Text` is Lean's
+  data after the 352 it begins with, as many as each length says. `LeanDrop.VerifyUtf8.Text` is Lean's
   own `ByteArray.IsValidUTF8` of those bytes -/
   name_text : VerifyUtf8.Text (s.readBytes (ixPtr + ixHeader) o.nameLen.toNat)
   uri_text : VerifyUtf8.Text (s.readBytes (ixPtr + ixHeader + o.nameLen) o.uriLen.toNat)
@@ -500,6 +833,10 @@ structure OpenChecked (s : SvmState) (a0 : AccountView) (progId ixPtr : Ptr) (ix
   /-- if the drop stops at all, it starts before it stops (`openWindow`), so there is some time at
   which it can be claimed from -/
   window : o.stop = 0 ∨ o.start.toNat < o.stop.toNat
+  /-- the price is split among one to four treasuries by shares that add up to 100, and no two of
+  those treasuries are the same address (`checkSplit`): the count at `ixTreasuries`, the shares at
+  `ixShares`, the first treasury at `ixTreasury` and the other three from `ixTreasury2` -/
+  split : SplitAt s (ixTreasuryKeys ixPtr) (ixPtr + ixShares) (ixPtr + ixTreasuries)
 
 theorem openChecks_ok (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (s s' : SvmState)
     (o : OpenArgs) (h : openChecks a0 progId ixPtr ixLen s = .ok o s') :
@@ -588,6 +925,8 @@ theorem openChecks_ok (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (
   obtain ⟨_, s1, h1, h⟩ := bind_ok h
   obtain ⟨hwindow, hst⟩ := openWindow_ok _ _ _ _ h1
   obtain rfl := hst.symm
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, hsplit⟩ := checkSplit_ok h1
   obtain ⟨rfl, rfl⟩ := pure_ok' h
   simp only [Bool.and_eq_true, decide_eq_true_eq] at hfits hcfits
   have hn : ((s.readU8 (ixPtr + 2)).toUInt64).toNat ≤ 32 := UInt64.le_iff_toNat_le.mp hfits.1
@@ -602,7 +941,7 @@ theorem openChecks_ok (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (
     by simpa [Signed] using hsig, by simpa [Writable] using hw, hown ho, by simpa using hlen,
     by simpa using hm, by simpa [Signed] using hpsig, hsysk, hck hcb,
     rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, hn, hu, hcn, hcu, hcc, by simpa using hixlen,
-    hname, huri, hsome, hsale, hcapfits, hwindow⟩⟩
+    hname, huri, hsome, hsale, hcapfits, hwindow, hsplit⟩⟩
 
 /-! ## No two full entries hold one address
 

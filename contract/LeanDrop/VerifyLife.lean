@@ -13,7 +13,7 @@ at every one.
 
 ## What a world is here, and what a life is
 
-A `World` is what the two accounts hold at one moment: the 352 bytes of the drop's account, as in
+A `World` is what the two accounts hold at one moment: the 560 bytes of the drop's account, as in
 `LeanDrop.VerifyHistory`, and the data of the collection's account, all of it, as a list of bytes
 whose length is how long that data is. What is read from a collection's data is defined on the list:
 its update authority (`updateAuthority`, bytes 1 to 33), its name and its URI (`nameOf`, `uriOf`), its
@@ -600,10 +600,10 @@ theorem sameOutside_of_frame {s s' : SvmState} {A : AccountView} {lo hi : Nat}
 /-! ## A drop and its collection -/
 
 /-- **A drop together with its collection**: what the two accounts hold at one moment. `drop` is the
-352 bytes of the drop's account, as in `LeanDrop.VerifyHistory`; `coll` is all of the data of the
+560 bytes of the drop's account, as in `LeanDrop.VerifyHistory`; `coll` is all of the data of the
 collection's account, however long that is. -/
 structure World where
-  /-- the 352 bytes of the drop's account -/
+  /-- the 560 bytes of the drop's account -/
   drop : List UInt8
   /-- the data of the collection's account, all of it -/
   coll : List UInt8
@@ -616,7 +616,7 @@ structure Nft where
   /-- all of the data of the asset's account -/
   data : List UInt8
 
-/-- The creator a drop's 352 bytes record: bytes 288 to 320 (`offCreator`). -/
+/-- The creator a drop's 560 bytes record: bytes 288 to 320 (`offCreator`). -/
 def creatorOf (b : List UInt8) : List UInt8 := (b.drop 288).take 32
 
 /-- The name prefix a drop's bytes record: the bytes from 112 (`offName`), as many as byte 9
@@ -639,7 +639,7 @@ def nftOf (b owner : List UInt8) (number : Nat) : List UInt8 :=
 
 /-- **An opening went through, on the machine the theorems about an opening are about, and left the
 world `w`.** `openDrop` ran from `s` and ended in `.ok`, in `s'`; `o` is what its checks found; `w`
-is what `s'` holds: the 352 bytes of the drop's account, and all of the data of the collection's.
+is what `s'` holds: the 560 bytes of the drop's account, and all of the data of the collection's.
 
 What is assumed of the machine is what `LeanDrop.VerifyCore.openDrop_makes_the_collection`,
 `LeanDrop.VerifyText.openDrop_leaves_text_prefixes` and
@@ -670,7 +670,7 @@ structure OpenRun (r : UInt64) (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : 
   (`OpenChecked.authority_is_not_the_payer`) -/
   distinct : DistinctAccounts s a0 6
   /-- the drop's account holds `w.drop` when the opening ends -/
-  drop : w.drop = s'.readBytes (AccountView.dataPtr o.drop) 352
+  drop : w.drop = s'.readBytes (AccountView.dataPtr o.drop) 560
   /-- and the collection's account holds `w.coll` -/
   coll : w.coll = dataOf s' o.collection
 
@@ -692,15 +692,17 @@ the collection has room for its counts (`LeanDrop.VerifyCore.CollectionFits`). N
 the collection's account is Core's: the model does not go through otherwise
 (`ClaimRun.collection_was_cores`). -/
 structure ClaimRun (r : UInt64) (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
-    (ixLen : UInt64) (s s' : SvmState) (c : ClaimAccounts) (w : World) (nft : Nft) (w' : World) :
-    Prop where
+    (ixLen : UInt64) (s s' : SvmState) (c : ClaimAccounts) (sp : Splits) (w : World) (nft : Nft)
+    (w' : World) : Prop where
   /-- the claim went through -/
   ran : claim a0 n progId ixPtr ixLen s = .ok () s'
   /-- with the checks it passed (`claimAccounts_ok`) -/
   checked : ClaimChecked s a0 progId c
+  /-- and the drop's other treasuries its checks found (`splitAccounts`) -/
+  split : SplitChecked s c sp
   /-- where the stack and the input are, and how long the accounts' data may be
   (`LeanDrop.VerifyFrame.Setting`) -/
-  setting : Setting s c
+  setting : Setting s c sp
   /-- the System program is as lean-svm models it -/
   system : SystemModelled s
   /-- Metaplex Core is as `LeanDrop.CoreModel` models it, at `r` lamports of rent a byte -/
@@ -712,11 +714,11 @@ structure ClaimRun (r : UInt64) (a0 : AccountView) (n : UInt64) (progId ixPtr : 
   entry is a reference back to the buyer's, and not a full one -/
   distinct : DistinctAccounts s a0 8
   /-- the drop's account holds `w.drop` when the claim begins -/
-  drop_before : w.drop = s.readBytes (AccountView.dataPtr c.drop) 352
+  drop_before : w.drop = s.readBytes (AccountView.dataPtr c.drop) 560
   /-- and the collection's account holds `w.coll`, and no more -/
   coll_before : w.coll = dataOf s c.collection
   /-- the drop's account holds `w'.drop` when it ends -/
-  drop_after : w'.drop = s'.readBytes (AccountView.dataPtr c.drop) 352
+  drop_after : w'.drop = s'.readBytes (AccountView.dataPtr c.drop) 560
   /-- and the collection's account holds `w'.coll` -/
   coll_after : w'.coll = dataOf s' c.collection
   /-- the buyer's address -/
@@ -727,7 +729,8 @@ structure ClaimRun (r : UInt64) (a0 : AccountView) (n : UInt64) (progId ixPtr : 
 /-- **A claim went through from `w` to `w'` and made `nft`**: there is such a run, at some rent. -/
 def Claiming (w : World) (nft : Nft) (w' : World) : Prop :=
   ∃ (r : UInt64) (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : UInt64)
-    (s s' : SvmState) (c : ClaimAccounts), ClaimRun r a0 n progId ixPtr ixLen s s' c w nft w'
+    (s s' : SvmState) (c : ClaimAccounts) (sp : Splits),
+    ClaimRun r a0 n progId ixPtr ixLen s s' c sp w nft w'
 
 /-- **A handing back went through, on the machine
 `LeanDrop.VerifyCore.handBack_changes_only_the_authority` is about, from the world `w` to the world
@@ -756,11 +759,11 @@ structure HandBackRun (r : UInt64) (a0 : AccountView) (progId : Ptr) (s s' : Svm
   creator's (`HandBackChecked.authority_is_not_core`, `HandBackChecked.authority_is_not_the_creator`) -/
   distinct : DistinctAccounts s a0 6
   /-- the drop's account holds `w.drop` when the handing back begins -/
-  drop_before : w.drop = s.readBytes (AccountView.dataPtr b.drop) 352
+  drop_before : w.drop = s.readBytes (AccountView.dataPtr b.drop) 560
   /-- and the collection's account holds `w.coll`, and no more -/
   coll_before : w.coll = dataOf s b.collection
   /-- the drop's account holds `w'.drop` when it ends -/
-  drop_after : w'.drop = s'.readBytes (AccountView.dataPtr b.drop) 352
+  drop_after : w'.drop = s'.readBytes (AccountView.dataPtr b.drop) 560
   /-- and the collection's account holds `w'.coll` -/
   coll_after : w'.coll = dataOf s' b.collection
 
@@ -930,7 +933,7 @@ theorem OpenRun.authority_is_the_drop's (h : OpenRun r a0 progId ixPtr ixLen s s
   rw [h.reads.1]
   have hs := h.setting
   have ho := h.checked
-  have z0 : lenOf s o.drop = 352 := by rw [ho.size]; rfl
+  have z0 : lenOf s o.drop = 560 := by rw [ho.size]; rfl
   have z1 := hs.sizes o.collection (by simp)
   have hlow := hs.low
   have hroom := hs.room
@@ -953,10 +956,10 @@ end opening
 name prefix they record and the number after the count they hold, in decimal. -/
 theorem nftName_readBytes (s : SvmState) (d : UInt64) (hl : Lengths s d) :
     nftName s d
-      = namePrefix (s.readBytes d 352) ++ decimal (minted (s.readBytes d 352) + 1) := by
+      = namePrefix (s.readBytes d 560) ++ decimal (minted (s.readBytes d 560) + 1) := by
   have hn : (s.mem (d + UInt64.ofNat 9)).toNat ≤ 32 := hl.name
-  have e9 := byteAt_readBytes s d 352 9 (by omega)
-  have en : ((s.readBytes d 352).drop 112).take (s.mem (d + UInt64.ofNat 9)).toNat
+  have e9 := byteAt_readBytes s d 560 9 (by omega)
+  have en : ((s.readBytes d 560).drop 112).take (s.mem (d + UInt64.ofNat 9)).toNat
       = s.readBytes (d + UInt64.ofNat 112) (s.mem (d + UInt64.ofNat 9)).toNat := by
     rw [drop_readBytes s d (by omega), take_readBytes _ _ (by omega)]
   unfold namePrefix
@@ -966,10 +969,10 @@ theorem nftName_readBytes (s : SvmState) (d : UInt64) (hl : Lengths s d) :
 /-- And its URI (`LeanDrop.VerifyCore.nftUri`): the URI prefix, that number and `.json`. -/
 theorem nftUri_readBytes (s : SvmState) (d : UInt64) (hl : Lengths s d) :
     nftUri s d
-      = uriPrefix (s.readBytes d 352) ++ decimal (minted (s.readBytes d 352) + 1) ++ dotJson := by
+      = uriPrefix (s.readBytes d 560) ++ decimal (minted (s.readBytes d 560) + 1) ++ dotJson := by
   have hu : (s.mem (d + UInt64.ofNat 10)).toNat ≤ 128 := hl.uri
-  have e10 := byteAt_readBytes s d 352 10 (by omega)
-  have eu : ((s.readBytes d 352).drop 144).take (s.mem (d + UInt64.ofNat 10)).toNat
+  have e10 := byteAt_readBytes s d 560 10 (by omega)
+  have eu : ((s.readBytes d 560).drop 144).take (s.mem (d + UInt64.ofNat 10)).toNat
       = s.readBytes (d + UInt64.ofNat 144) (s.mem (d + UInt64.ofNat 10)).toNat := by
     rw [drop_readBytes s d (by omega), take_readBytes _ _ (by omega)]
   unfold uriPrefix
@@ -994,12 +997,12 @@ theorem nftOf_of_terms {b b' : List UInt8} (h : terms b = terms b') (owner : Lis
 section claim
 
 variable {r : UInt64} {a0 : AccountView} {n : UInt64} {progId ixPtr : Ptr} {ixLen : UInt64}
-  {s s' : SvmState} {c : ClaimAccounts} {w w' : World} {nft : Nft}
+  {s s' : SvmState} {c : ClaimAccounts} {sp : Splits} {w w' : World} {nft : Nft}
 
 /-- The collection's entry, in a claim's input, does not run off the end of the address space. -/
-theorem ClaimRun.collection_in_range (h : ClaimRun r a0 n progId ixPtr ixLen s s' c w nft w') :
+theorem ClaimRun.collection_in_range (h : ClaimRun r a0 n progId ixPtr ixLen s s' c sp w nft w') :
     c.collection.toNat + 88 + lenOf s c.collection < 2 ^ 64 := by
-  have L := layout h.checked h.setting
+  have L := layout h.checked h.split h.setting
   have l5 := L.asset
   have hlt := c.asset.toNat_lt
   omega
@@ -1009,18 +1012,18 @@ drop whose lengths fit and a collection whose data has room for its counts: what
 `LeanDrop.VerifyCore.claim_mints` proves, its two hypotheses about what the accounts hold being met
 by the world the claim begins with. Every claim of a life is such a claim (`Life.fits`,
 `Life.room`). -/
-theorem ClaimRun.mints (h : ClaimRun r a0 n progId ixPtr ixLen s s' c w nft w')
-    (hf : Fits w.drop) (hr : HasRoom w.coll) : Minted r s s' c := by
+theorem ClaimRun.mints (h : ClaimRun r a0 n progId ixPtr ixLen s s' c sp w nft w')
+    (hf : Fits w.drop) (hr : HasRoom w.coll) : Minted r s s' c sp := by
   obtain ⟨c', hc', hm⟩ := VerifyCore.claim_mints r a0 n progId ixPtr ixLen s s' h.ran
   obtain rfl := claimChecked_unique h.checked hc'
-  refine hm h.setting ((fits_readBytes s _).mp ?_) h.system h.core h.distinct
+  refine hm sp h.split h.setting ((fits_readBytes s _).mp ?_) h.system h.core h.distinct
     ((hasRoom_iff_collectionFits h.collection_in_range).mp ?_)
   · rw [← h.drop_before]; exact hf
   · rw [← h.coll_before]; exact hr
 
 /-- **The collection a claim was given was Core's, and a collection.** This is not assumed of a
 step: the model of Core does not go through otherwise. -/
-theorem ClaimRun.collection_was_cores (h : ClaimRun r a0 n progId ixPtr ixLen s s' c w nft w')
+theorem ClaimRun.collection_was_cores (h : ClaimRun r a0 n progId ixPtr ixLen s s' c sp w nft w')
     (hf : Fits w.drop) (hr : HasRoom w.coll) :
     IsCore s (AccountView.ownerPtr c.collection) ∧ s.mem (AccountView.dataPtr c.collection) = 5 :=
   (h.mints hf hr).collection_was_cores
@@ -1029,7 +1032,7 @@ theorem ClaimRun.collection_was_cores (h : ClaimRun r a0 n progId ixPtr ixLen s 
 collection whose data has room for its counts: it is a claim of a history
 (`LeanDrop.VerifyHistory.Claims`); it changes nothing of the collection's data but its two counts,
 nor how long that data is; and each of the two counts is one more. -/
-theorem ClaimRun.step (h : ClaimRun r a0 n progId ixPtr ixLen s s' c w nft w')
+theorem ClaimRun.step (h : ClaimRun r a0 n progId ixPtr ixLen s s' c sp w nft w')
     (hf : Fits w.drop) (hr : HasRoom w.coll) :
     Claims w.drop w'.drop ∧
     SameOutside (countsOffset w.coll) (countsOffset w.coll + 8) w'.coll w.coll ∧
@@ -1065,8 +1068,8 @@ theorem ClaimRun.step (h : ClaimRun r a0 n progId ixPtr ixLen s s' c w nft w')
     obtain ⟨-, -, e⟩ := reads_in_memory hnw' (by rw [eco.1, hlen']; omega)
     rw [e, ec, eco.2.2]
   rw [h.coll_after, h.coll_before, h.drop_after, h.drop_before]
-  refine ⟨⟨a0, n, progId, ixPtr, ixLen, s, s', c, h.ran, h.checked, h.setting, Or.inl h.system,
-    rfl, rfl⟩, hsame, ?_, ?_⟩
+  refine ⟨⟨a0, n, progId, ixPtr, ixLen, s, s', c, sp, h.ran, h.checked, h.split, h.setting,
+    Or.inl h.system, rfl, rfl⟩, hsame, ?_, ?_⟩
   · rw [m1', ec', M.minted, m1]
   · rw [m2', ec', M.held, m2]
 
@@ -1075,22 +1078,22 @@ goes through on the machine a claim runs on, on a drop whose lengths fit, whatev
 Core's address: when it ends the asset's account is owned by Core's address, and its data, all of it,
 is the NFT of the drop the claim began with (`nftOf`: owned by the buyer, in the collection the drop
 records, named and with a URI by the drop's prefixes) with the number one more than the drop had
-minted. This is `LeanDrop.VerifyNft.claim_leaves_the_nft`, said of the drop's 352 bytes; of the System
+minted. This is `LeanDrop.VerifyNft.claim_leaves_the_nft`, said of the drop's 560 bytes; of the System
 program it takes what that does. It is what `ClaimRun.makes` says of the asset, without the model of
 Core, the room for the collection's counts, or `DistinctAccounts`. -/
 theorem claim_leaves_nftOf {a0 : AccountView} {n : UInt64} {progId ixPtr : Ptr} {ixLen : UInt64}
-    {s s' : SvmState} {c : ClaimAccounts} (h : claim a0 n progId ixPtr ixLen s = .ok () s')
-    (hc : ClaimChecked s a0 progId c) (hs : Setting s c)
-    (hsys : SystemModelled s ∨ VerifyNft.NoTransfer s c)
-    (hf : Fits (s.readBytes (AccountView.dataPtr c.drop) 352)) :
+    {s s' : SvmState} {c : ClaimAccounts} {sp : Splits} (h : claim a0 n progId ixPtr ixLen s = .ok () s')
+    (hc : ClaimChecked s a0 progId c) (hsp : SplitChecked s c sp) (hs : Setting s c sp)
+    (hsys : SystemModelled s ∨ VerifyNft.NoTransfer s c sp)
+    (hf : Fits (s.readBytes (AccountView.dataPtr c.drop) 560)) :
     IsCore s' (AccountView.ownerPtr c.asset) ∧
-    dataOf s' c.asset = nftOf (s.readBytes (AccountView.dataPtr c.drop) 352)
+    dataOf s' c.asset = nftOf (s.readBytes (AccountView.dataPtr c.drop) 560)
       (s.readBytes (AccountView.keyPtr c.buyer) 32)
-      (minted (s.readBytes (AccountView.dataPtr c.drop) 352) + 1) := by
+      (minted (s.readBytes (AccountView.dataPtr c.drop) 560) + 1) := by
   obtain ⟨c', hc', k⟩ := VerifyNft.claim_leaves_the_nft a0 n progId ixPtr ixLen s s' h
   obtain rfl := claimChecked_unique hc hc'
   have hl : Lengths s (AccountView.dataPtr c.drop) := (fits_readBytes s _).mp hf
-  obtain ⟨hown, hlen, hdata⟩ := k hs hl hsys
+  obtain ⟨hown, hlen, hdata⟩ := k sp hsp hs hl hsys
   refine ⟨hown, ?_⟩
   unfold dataOf nftOf
   rw [hlen, hdata, VerifyAddress.recordedCollection_readBytes,
@@ -1105,7 +1108,7 @@ at the address the collection had as its update authority.
 
 (The first two of these, that the account is Core's and what its data is, hold without the model:
 `claim_leaves_nftOf`. They are derived here from `LeanDrop.VerifyCore.Minted` as before.) -/
-theorem ClaimRun.makes (h : ClaimRun r a0 n progId ixPtr ixLen s s' c w nft w')
+theorem ClaimRun.makes (h : ClaimRun r a0 n progId ixPtr ixLen s s' c sp w nft w')
     (hf : Fits w.drop) (hr : HasRoom w.coll) :
     IsCore s' (AccountView.ownerPtr c.asset) ∧
     nft.data = nftOf w.drop nft.buyer (minted w'.drop) ∧
@@ -1183,9 +1186,9 @@ theorem HandBackRun.step (h : HandBackRun r a0 progId s s' b w w') (hlen : 33 �
   have hlen' : lenOf s' b.collection = lenOf s b.collection := by
     have := hsame.1
     rwa [dataOf_length, dataOf_length] at this
-  have ecre : creatorOf (s.readBytes (AccountView.dataPtr b.drop) 352)
+  have ecre : creatorOf (s.readBytes (AccountView.dataPtr b.drop) 560)
       = s.readBytes (AccountView.dataPtr b.drop + offCreator) 32 := by
-    show ((s.readBytes (AccountView.dataPtr b.drop) 352).drop 288).take 32
+    show ((s.readBytes (AccountView.dataPtr b.drop) 560).drop 288).take 32
       = s.readBytes (AccountView.dataPtr b.drop + UInt64.ofNat 288) 32
     rw [drop_readBytes s _ (by omega), take_readBytes _ _ (by omega)]
   rw [h.coll_after, h.coll_before, h.drop_after, h.drop_before]
@@ -1211,9 +1214,9 @@ theorem HandBackRun.found (h : HandBackRun r a0 progId s s' b w w') (hlen : 33 �
   obtain ⟨-, hauth, hnot, -, -⟩ := hk h.setting h.core h.distinct
   have hlen0 : 33 ≤ lenOf s b.collection := by
     rw [h.coll_before, dataOf_length] at hlen; exact hlen
-  have ecre : creatorOf (s.readBytes (AccountView.dataPtr b.drop) 352)
+  have ecre : creatorOf (s.readBytes (AccountView.dataPtr b.drop) 560)
       = s.readBytes (AccountView.dataPtr b.drop + offCreator) 32 := by
-    show ((s.readBytes (AccountView.dataPtr b.drop) 352).drop 288).take 32
+    show ((s.readBytes (AccountView.dataPtr b.drop) 560).drop 288).take 32
       = s.readBytes (AccountView.dataPtr b.drop + UInt64.ofNat 288) 32
     rw [drop_readBytes s _ (by omega), take_readBytes _ _ (by omega)]
   rw [h.coll_before, h.drop_before, updateAuthority_dataOf hlen0, ecre]
@@ -1243,7 +1246,7 @@ theorem Life.invariant (h : Life w0 k ns w) :
     exact ⟨.opened hopens, hroom, SameBut.refl _, rfl, rfl, fun _ => rfl, fun hk => by cases hk⟩
   | claimed hl hc ih =>
     obtain ⟨hist, hroom, hsame, hm, hh, ha0, ha1⟩ := ih
-    obtain ⟨r, a0, n, progId, ixPtr, ixLen, s, s', c, run⟩ := hc
+    obtain ⟨r, a0, n, progId, ixPtr, ixLen, s, s', c, sp, run⟩ := hc
     obtain ⟨hclaims, hout, m1, m2⟩ := run.step hist.fits hroom
     have hauth := hout.authority
     rw [m1, m2, hm, hh, hclaims.counts.1, hauth]
@@ -1442,7 +1445,7 @@ account, at `d`, holds what a life left, the name and the URI a claim beginning 
 (`LeanDrop.VerifyCore.nftName`, `nftUri`). This is `History.nfts_are_text` with its hypothesis
 met. -/
 theorem Life.nfts_are_text (h : Life w0 k ns w) {s : SvmState} {d : UInt64}
-    (hb : s.readBytes d 352 = w.drop) : Text (nftName s d) ∧ Text (nftUri s d) := by
+    (hb : s.readBytes d 560 = w.drop) : Text (nftName s d) ∧ Text (nftUri s d) := by
   obtain ⟨r, a0, progId, ixPtr, ixLen, s0, s', o, run⟩ := h.opening
   exact h.history.nfts_are_text run.opens.2 hb
 
@@ -1489,7 +1492,7 @@ theorem Life.number_made (h : Life w0 k ns w) : ns.length = minted w.drop := by
     rw [run.opens.1.spec.1]
     rfl
   | claimed hl hc ih =>
-    obtain ⟨r, a0, n, progId, ixPtr, ixLen, s, s', c, run⟩ := hc
+    obtain ⟨r, a0, n, progId, ixPtr, ixLen, s, s', c, sp, run⟩ := hc
     obtain ⟨-, -, h3, -⟩ := run.makes hl.fits hl.room
     rw [List.length_append, List.length_singleton, ih, h3]
   | handedBack hl hb ih =>
@@ -1510,7 +1513,7 @@ update authority.
 (`ClaimRun.mints`, with `Life.fits` and `Life.room`). -/
 theorem ClaimRun.nft {r : UInt64} {a0 : AccountView} {n : UInt64} {progId ixPtr : Ptr}
     {ixLen : UInt64} {s s' : SvmState} {c : ClaimAccounts} {w' : World} {nft : Nft}
-    (hc : ClaimRun r a0 n progId ixPtr ixLen s s' c w nft w') (h : Life w0 k ns w) :
+    (hc : ClaimRun r a0 n progId ixPtr ixLen s s' c sp w nft w') (h : Life w0 k ns w) :
     IsCore s' (AccountView.ownerPtr c.asset) ∧
     nft.data = nftOf w0.drop nft.buyer (minted w'.drop) ∧
     minted w'.drop = minted w.drop + 1 ∧
@@ -1538,7 +1541,7 @@ theorem Life.nfts (h : Life w0 k ns w) :
       intro i nft hi
       simp at hi
     | @claimed k ns w w' nft hl hc ih =>
-      obtain ⟨r, a0, n, progId, ixPtr, ixLen, s, s', c, run⟩ := hc
+      obtain ⟨r, a0, n, progId, ixPtr, ixLen, s, s', c, sp, run⟩ := hc
       obtain ⟨-, hdata, -, hnum, -⟩ := run.nft hl
       intro i x hi
       by_cases hlt : i < ns.length
@@ -1607,53 +1610,54 @@ are everything `ClaimRun` assumes but that the claim went through, and with them
 treasury is the buyer: seven full entries with seven addresses, and in the fourth place a reference
 back to the buyer's, which is not a full entry.) -/
 theorem claim_step_can_hold (r : UInt64) :
-    ∃ (s : SvmState) (a0 : AccountView) (progId : Ptr) (c : ClaimAccounts) (w : World),
-      ClaimChecked s a0 progId c ∧ Setting s c ∧ SystemModelled s ∧ CoreModelled r s ∧
+    ∃ (s : SvmState) (a0 : AccountView) (progId : Ptr) (c : ClaimAccounts) (sp : Splits) (w : World),
+      ClaimChecked s a0 progId c ∧ SplitChecked s c sp ∧ Setting s c sp ∧ SystemModelled s ∧
+      CoreModelled r s ∧
       DistinctAccounts s a0 8 ∧
-      w.drop = s.readBytes (AccountView.dataPtr c.drop) 352 ∧ w.coll = dataOf s c.collection ∧
+      w.drop = s.readBytes (AccountView.dataPtr c.drop) 560 ∧ w.coll = dataOf s c.collection ∧
       Fits w.drop ∧ HasRoom w.coll := by
-  obtain ⟨s, a0, progId, c, hc, -, hs, hl, hsys, hcm, hd, hfits⟩ :=
+  obtain ⟨s, a0, progId, c, sp, hc, -, hsp, hs, hl, hsys, hcm, hd, hfits⟩ :=
     VerifyOwn.checked_setting_can_hold r
-  have L := layout hc hs
+  have L := layout hc hsp hs
   have l5 := L.asset
   have hlt := c.asset.toNat_lt
-  exact ⟨s, a0, progId, c, ⟨_, _⟩, hc, hs, hsys, hcm, hd, rfl, rfl, (fits_readBytes s _).mpr hl,
-    (hasRoom_iff_collectionFits (by omega)).mpr hfits⟩
+  exact ⟨s, a0, progId, c, sp, ⟨_, _⟩, hc, hsp, hs, hsys, hcm, hd, rfl, rfl,
+    (fits_readBytes s _).mpr hl, (hasRoom_iff_collectionFits (by omega)).mpr hfits⟩
 
 /-- The bytes of a handing back's input that are not zero: six full entries, each where the one
-before it ends (10336 bytes on from an entry with no data, 10688 from the drop's, which has 352
+before it ends (10336 bytes on from an entry with no data, 10896 from the drop's, which has 560
 bytes, and 10392 from the collection's, which has 49). Each has an address of its own: the first
 byte of it is 1 for the creator, 2 for the drop, 3 for the authority and 4 for the collection, the
 System program's is all zeros, and Metaplex Core's is Core's. -/
 def handBackBytes : List (UInt64 × UInt8) :=
   [ -- the creator, at 0x400000008: a full entry, which signed, with an address that begins with 1
     (17179869192, 0xFF), (17179869193, 1), (17179869200, 1),
-    -- the drop: a full entry, writable, with an address that begins with 2, of 352 bytes, opened
+    -- the drop: a full entry, writable, with an address that begins with 2, of 560 bytes, opened
     -- ("LEANDROP"), and recording the collection's address as its collection's and the creator's as
     -- its creator's
-    (17179879528, 0xFF), (17179879530, 1), (17179879536, 2), (17179879608, 0x60),
-    (17179879609, 0x01),
+    (17179879528, 0xFF), (17179879530, 1), (17179879536, 2), (17179879608, 0x30),
+    (17179879609, 0x02),
     (17179879616, 0x4c), (17179879617, 0x45), (17179879618, 0x41), (17179879619, 0x4e),
     (17179879620, 0x44), (17179879621, 0x52), (17179879622, 0x4f), (17179879623, 0x50),
     (17179879696, 4), (17179879904, 1),
     -- the authority, with an address that begins with 3; the collection, with one that begins with
     -- 4, of 49 bytes; the System program, whose address is zeros
-    (17179890216, 0xFF), (17179890224, 3), (17179900552, 0xFF), (17179900560, 4),
-    (17179900632, 49), (17179910944, 0xFF),
+    (17179890424, 0xFF), (17179890432, 3), (17179900760, 0xFF), (17179900768, 4),
+    (17179900840, 49), (17179911152, 0xFF),
     -- Metaplex Core, and its address
-    (17179921280, 0xFF),
-    (17179921288, 0xaf), (17179921289, 0x54), (17179921290, 0xab), (17179921291, 0x10),
-    (17179921292, 0xbd), (17179921293, 0x97), (17179921294, 0xa5), (17179921295, 0x42),
-    (17179921296, 0xa0), (17179921297, 0x9e), (17179921298, 0xf7), (17179921299, 0xb3),
-    (17179921300, 0x98), (17179921301, 0x89), (17179921302, 0xdd), (17179921303, 0x0c),
-    (17179921304, 0xd3), (17179921305, 0x94), (17179921306, 0xa4), (17179921307, 0xcc),
-    (17179921308, 0xe9), (17179921309, 0xdf), (17179921310, 0xa6), (17179921311, 0xcd),
-    (17179921312, 0xc9), (17179921313, 0x7e), (17179921314, 0xbe), (17179921315, 0x2d),
-    (17179921316, 0x23), (17179921317, 0x5b), (17179921318, 0xa7), (17179921319, 0x48) ]
+    (17179921488, 0xFF),
+    (17179921496, 0xaf), (17179921497, 0x54), (17179921498, 0xab), (17179921499, 0x10),
+    (17179921500, 0xbd), (17179921501, 0x97), (17179921502, 0xa5), (17179921503, 0x42),
+    (17179921504, 0xa0), (17179921505, 0x9e), (17179921506, 0xf7), (17179921507, 0xb3),
+    (17179921508, 0x98), (17179921509, 0x89), (17179921510, 0xdd), (17179921511, 0x0c),
+    (17179921512, 0xd3), (17179921513, 0x94), (17179921514, 0xa4), (17179921515, 0xcc),
+    (17179921516, 0xe9), (17179921517, 0xdf), (17179921518, 0xa6), (17179921519, 0xcd),
+    (17179921520, 0xc9), (17179921521, 0x7e), (17179921522, 0xbe), (17179921523, 0x2d),
+    (17179921524, 0x23), (17179921525, 0x5b), (17179921526, 0xa7), (17179921527, 0x48) ]
 
 /-- The accounts a handing back's checks find in it. -/
 def handBackEntries : HandBackAccounts :=
-  ⟨17179869192, 17179879528, 17179890216, 17179900552, 17179910944, 17179921280⟩
+  ⟨17179869192, 17179879528, 17179890424, 17179900760, 17179911152, 17179921488⟩
 
 /-- **A handing back's.** For any rent `r` there are a state of the machine and accounts of which
 all of these hold at once: the handing back's checks (`HandBackChecked`); `HandBackSetting`;
@@ -1664,7 +1668,7 @@ theorem handBack_step_can_hold (r : UInt64) :
     ∃ (s : SvmState) (a0 : AccountView) (progId : Ptr) (b : HandBackAccounts) (w : World),
       HandBackChecked s a0 progId b ∧ HandBackSetting s b ∧ CoreModelled r s ∧
       DistinctAccounts s a0 6 ∧
-      w.drop = s.readBytes (AccountView.dataPtr b.drop) 352 ∧ w.coll = dataOf s b.collection ∧
+      w.drop = s.readBytes (AccountView.dataPtr b.drop) 560 ∧ w.coll = dataOf s b.collection ∧
       HasRoom w.coll := by
   have hchk : HandBackChecked (machineOf handBackBytes r) 17179869192 0 handBackEntries := by
     refine ⟨⟨rfl, ?_⟩, ⟨VerifyOwn.follows_full ?_ ?_, ?_⟩, ⟨VerifyOwn.follows_full ?_ ?_, ?_⟩,
@@ -1682,8 +1686,8 @@ theorem handBack_step_can_hold (r : UInt64) :
     · show (0x200001000 : UInt64).toNat ≤ (17179869192 : UInt64).toNat
       decide
   have hdist : DistinctAccounts (machineOf handBackBytes r) 17179869192 6 := by
-    refine distinctAccounts_of_entries (l := [17179879528, 17179890216, 17179900552, 17179910944,
-      17179921280]) ?_ ?_
+    refine distinctAccounts_of_entries (l := [17179879528, 17179890424, 17179900760, 17179911152,
+      17179921488]) ?_ ?_
     · refine ⟨VerifyOwn.follows_full ?_ ?_, VerifyOwn.follows_full ?_ ?_,
         VerifyOwn.follows_full ?_ ?_, VerifyOwn.follows_full ?_ ?_, VerifyOwn.follows_full ?_ ?_,
         trivial⟩
@@ -1699,39 +1703,40 @@ theorem handBack_step_can_hold (r : UInt64) :
   · compute handBackBytes r
 
 /-- The bytes of an opening's input that are not zero: six full entries, each where the one before
-it ends, and after them the instruction's data, at 17179931560, of which only the cap is not zero.
+it ends, and after them the instruction's data, at 17179931768, of which only the cap, one
+treasury's share of 100 and the count of treasuries, 1, are not zero.
 It asks for a drop of one NFT, free, with no prefixes, no limit, no window, and a collection with no
-name, no URI and no royalty creators: 144 bytes. Each entry has an address of its own: the first
+name, no URI and no royalty creators: 352 bytes. Each entry has an address of its own: the first
 byte of it is 2 for the drop, 3 for the collection, 4 for the authority and 1 for the payer, the
 System program's is all zeros, and Metaplex Core's is Core's. -/
 def openBytes : List (UInt64 × UInt8) :=
   [ -- the drop, at 0x400000008: a full entry, which signed, writable, with an address that begins
-    -- with 2, of 352 bytes, all zeros
+    -- with 2, of 560 bytes, all zeros
     (17179869192, 0xFF), (17179869193, 1), (17179869194, 1), (17179869200, 2),
-    (17179869272, 0x60), (17179869273, 0x01),
+    (17179869272, 0x30), (17179869273, 0x02),
     -- the collection, with an address that begins with 3, and the authority, with one that begins
     -- with 4
-    (17179879880, 0xFF), (17179879888, 3), (17179890216, 0xFF), (17179890224, 4),
+    (17179880088, 0xFF), (17179880096, 3), (17179890424, 0xFF), (17179890432, 4),
     -- the payer: a full entry, which signed, with an address that begins with 1
-    (17179900552, 0xFF), (17179900553, 1), (17179900560, 1),
+    (17179900760, 0xFF), (17179900761, 1), (17179900768, 1),
     -- the System program, whose address is zeros
-    (17179910888, 0xFF),
+    (17179911096, 0xFF),
     -- Metaplex Core, and its address
-    (17179921224, 0xFF),
-    (17179921232, 0xaf), (17179921233, 0x54), (17179921234, 0xab), (17179921235, 0x10),
-    (17179921236, 0xbd), (17179921237, 0x97), (17179921238, 0xa5), (17179921239, 0x42),
-    (17179921240, 0xa0), (17179921241, 0x9e), (17179921242, 0xf7), (17179921243, 0xb3),
-    (17179921244, 0x98), (17179921245, 0x89), (17179921246, 0xdd), (17179921247, 0x0c),
-    (17179921248, 0xd3), (17179921249, 0x94), (17179921250, 0xa4), (17179921251, 0xcc),
-    (17179921252, 0xe9), (17179921253, 0xdf), (17179921254, 0xa6), (17179921255, 0xcd),
-    (17179921256, 0xc9), (17179921257, 0x7e), (17179921258, 0xbe), (17179921259, 0x2d),
-    (17179921260, 0x23), (17179921261, 0x5b), (17179921262, 0xa7), (17179921263, 0x48),
-    -- the instruction's data: a cap of 1
-    (17179931564, 1) ]
+    (17179921432, 0xFF),
+    (17179921440, 0xaf), (17179921441, 0x54), (17179921442, 0xab), (17179921443, 0x10),
+    (17179921444, 0xbd), (17179921445, 0x97), (17179921446, 0xa5), (17179921447, 0x42),
+    (17179921448, 0xa0), (17179921449, 0x9e), (17179921450, 0xf7), (17179921451, 0xb3),
+    (17179921452, 0x98), (17179921453, 0x89), (17179921454, 0xdd), (17179921455, 0x0c),
+    (17179921456, 0xd3), (17179921457, 0x94), (17179921458, 0xa4), (17179921459, 0xcc),
+    (17179921460, 0xe9), (17179921461, 0xdf), (17179921462, 0xa6), (17179921463, 0xcd),
+    (17179921464, 0xc9), (17179921465, 0x7e), (17179921466, 0xbe), (17179921467, 0x2d),
+    (17179921468, 0x23), (17179921469, 0x5b), (17179921470, 0xa7), (17179921471, 0x48),
+    -- the instruction's data: a cap of 1, the first treasury's share, 100, and one treasury
+    (17179931772, 1), (17179932008, 100), (17179932012, 1) ]
 
 /-- What an opening's checks find in it. -/
 def openEntries : OpenArgs :=
-  ⟨17179869192, 17179879880, 17179890216, 17179900552, 17179910888, 17179921224,
+  ⟨17179869192, 17179880088, 17179890424, 17179900760, 17179911096, 17179921432,
     0, 0, 1, 0, 0, 0, 0, 0, 0, 0⟩
 
 /-- **An opening's.** For any rent `r` there are a state of the machine, an instruction's data and
@@ -1747,14 +1752,20 @@ theorem opening_can_hold (r : UInt64) :
       o.coreProg.toNat + 88 + lenOf s o.coreProg + 10240 ≤ ixPtr.toNat ∧
       SystemModelled s ∧ CoreModelled r s ∧
       DistinctAccounts s a0 6 := by
-  have hchk : OpenChecked (machineOf openBytes r) 17179869192 0 17179931560 144 openEntries := by
+  have hchk : OpenChecked (machineOf openBytes r) 17179869192 0 17179931768 352 openEntries := by
     refine ⟨⟨rfl, ?_⟩, ⟨VerifyOwn.follows_full ?_ ?_, ?_⟩, ⟨VerifyOwn.follows_full ?_ ?_, ?_⟩,
       ⟨VerifyOwn.follows_full ?_ ?_, ?_⟩, ⟨VerifyOwn.follows_full ?_ ?_, ?_⟩,
       ⟨VerifyOwn.follows_full ?_ ?_, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
       ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, VerifyUtf8.text_nil, VerifyUtf8.text_nil, ?_, ?_, ?_,
-      ?_⟩
-    all_goals first | decide | compute openBytes r
-  have hset : OpenSetting (machineOf openBytes r) openEntries 17179931560 := by
+      ?_, ⟨?_, ?_⟩⟩
+    all_goals first
+      | decide
+      | compute openBytes r
+      | (unfold Math.Split; compute openBytes r)
+      | (have e : (machineOf openBytes r).readU8 (17179931768 + ixTreasuries) = 1 := by
+           compute openBytes r
+         rw [e]; simp [ixTreasuryKeys])
+  have hset : OpenSetting (machineOf openBytes r) openEntries 17179931768 := by
     refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
     · intro A hA
       simp only [List.mem_cons, List.mem_nil_iff, or_false] at hA
@@ -1765,9 +1776,9 @@ theorem opening_can_hold (r : UInt64) :
       decide
     · show (0x200001000 : UInt64).toNat ≤ (17179869192 : UInt64).toNat
       decide
-    · show (0x200001000 : UInt64).toNat ≤ (17179931560 : UInt64).toNat
+    · show (0x200001000 : UInt64).toNat ≤ (17179931768 : UInt64).toNat
       decide
-  have hcall : OpenCallSetting (machineOf openBytes r) openEntries 17179931560 := by
+  have hcall : OpenCallSetting (machineOf openBytes r) openEntries 17179931768 := by
     refine ⟨?_, ?_, ?_⟩
     · show 1408 ≤ (0x200001000 : UInt64).toNat
       decide
@@ -1778,7 +1789,7 @@ theorem opening_can_hold (r : UInt64) :
     · show 288 ≤ (0x200001000 : UInt64).toNat
       decide
     · decide
-    · show (0x200001000 : UInt64).toNat ≤ (AccountView.keyPtr (17179879880 : UInt64)).toNat
+    · show (0x200001000 : UInt64).toNat ≤ (AccountView.keyPtr (17179880088 : UInt64)).toNat
       decide
     · decide
     · show (0x200001000 : UInt64).toNat ≤ (AccountView.keyPtr (17179869192 : UInt64)).toNat
@@ -1787,8 +1798,8 @@ theorem opening_can_hold (r : UInt64) :
     · show (0 : UInt64).toNat + 32 ≤ (0x200001000 : UInt64).toNat - 288
       decide
   have hdist : DistinctAccounts (machineOf openBytes r) 17179869192 6 := by
-    refine distinctAccounts_of_entries (l := [17179879880, 17179890216, 17179900552, 17179910888,
-      17179921224]) ?_ ?_
+    refine distinctAccounts_of_entries (l := [17179880088, 17179890424, 17179900760, 17179911096,
+      17179921432]) ?_ ?_
     · refine ⟨VerifyOwn.follows_full ?_ ?_, VerifyOwn.follows_full ?_ ?_,
         VerifyOwn.follows_full ?_ ?_, VerifyOwn.follows_full ?_ ?_, VerifyOwn.follows_full ?_ ?_,
         trivial⟩
@@ -1797,7 +1808,7 @@ theorem opening_can_hold (r : UInt64) :
         forall_eq, List.Pairwise.nil, and_true, false_imp_iff, implies_true]
       and_intros
       all_goals (intro _ _ hk; exact absurd hk.1 (by compute openBytes r))
-  refine ⟨machineOf openBytes r, 17179869192, 0, 17179931560, 144, openEntries, hchk, hset, hcall,
+  refine ⟨machineOf openBytes r, 17179869192, 0, 17179931768, 352, openEntries, hchk, hset, hcall,
     hcoll, ?_, (VerifyCore.modelled_with_handler r (machineOf openBytes 0)).1,
     (VerifyCore.modelled_with_handler r (machineOf openBytes 0)).2, hdist⟩
   compute openBytes r

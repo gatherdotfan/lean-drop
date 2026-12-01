@@ -17,7 +17,7 @@ minted never passes the cap, the SOL counted is exactly price × minted, and the
 
 ## Accounts and instructions
 
-Drop account (352 bytes, owned by the program; created by whoever opens the drop, as a new keypair):
+Drop account (560 bytes, owned by the program; created by whoever opens the drop, as a new keypair):
 
     [0..8]     magic "LEANDROP"
     [8]        bump of the authority  ["auth", drop, bump]
@@ -28,28 +28,40 @@ Drop account (352 bytes, owned by the program; created by whoever opens the drop
     [24..32]   price of one, in lamports
     [32..40]   minted so far
     [40..48]   collected so far, in lamports
-    [48..80]   treasury               [80..112]  collection
+    [48..80]   treasury (the first of up to four: see [352..453])
+    [80..112]  collection
     [112..144] name prefix            [144..272] URI prefix
     [272..280] when claims start, in seconds since 1970 (0: at once)
     [280..288] when they stop (0: never)
     [288..320] who may take the collection back once the drop is over (zeros: no one)
     [320..352] the root of the drop's allowlist (zeros: anyone may claim)
+    [352..448] the second, third and fourth treasuries, if there are that many
+    [448..452] each treasury's share of the price, in whole percent (they add up to 100)
+    [452]      how many treasuries (1 to 4)
+    [453..560] not used yet (kept for phases)
 
     0 OpenDrop   [0, bump, nameLen u8, uriLen u8, cap u64, price u64, perWallet u32, start u64,
                   stop u64, collection bump u8, collection name length u8, collection URI length u8,
                   royalty creators u8, royalty u16 (hundredths of a percent), 2 unused,
                   treasury (32 bytes), creator (32 bytes), allowlist root (32 bytes),
+                  the second to fourth treasuries (32 bytes each), the four shares (u8 each),
+                  how many treasuries (u8), 107 bytes not used yet,
                   name…, uri…, collection name…, collection URI…, creators (address, percent u8)…]
                  drop (W,S), collection (W), authority, payer (W,S),
                  system program, Metaplex Core program
     1 Claim      [1], and on a drop with an allowlist [1, path u32, proof (32 bytes each)…]
                  buyer (W,S), drop (W), authority, treasury (W), collection (W), asset (W,S),
                  system program, Metaplex Core program,
-                 and, on a drop with a limit per wallet, the buyer's receipt (W).
-                 The treasury may be the buyer: it then pays itself, and nothing is moved.
+                 then, on a drop with a limit per wallet, the buyer's receipt (W),
+                 then the drop's other treasuries, if it has more than one (W).
+                 A treasury may be the buyer: it then pays itself its share, and nothing is moved.
     2 HandBack   [2]
                  creator (W,S), drop (W), authority, collection (W),
                  system program, Metaplex Core program
+
+A claim's price is split among the drop's treasuries by their shares: each but the first gets its share
+of the price, rounded down, and the first gets the rest, so that together they get exactly the price
+(`shareOf`).
 
 The NFT a claim creates is number `minted + 1`: its name is the name prefix followed by that number,
 its URI the URI prefix, the number and ".json". The asset is a new keypair the buyer signs with; the
@@ -154,7 +166,15 @@ abbrev offStart      : UInt64 := 272
 abbrev offStop       : UInt64 := 280
 abbrev offCreator    : UInt64 := 288
 abbrev offRoot       : UInt64 := 320
-abbrev dropSize      : UInt64 := 352
+/-- The second treasury; the third and fourth follow it, 32 bytes each. -/
+abbrev offTreasury2  : UInt64 := 352
+abbrev offTreasury3  : UInt64 := 384
+abbrev offTreasury4  : UInt64 := 416
+/-- The four treasuries' shares, a byte each, in whole percent. -/
+abbrev offShares     : UInt64 := 448
+/-- How many treasuries the drop has, 1 to 4. -/
+abbrev offTreasuries : UInt64 := 452
+abbrev dropSize      : UInt64 := 560
 /-- A receipt: how many NFTs of a drop a wallet has claimed. -/
 abbrev receiptSize   : UInt64 := 8
 
@@ -184,8 +204,15 @@ abbrev ixTreasury    : UInt64 := 48
 abbrev ixCreator     : UInt64 := 80
 /-- The root of the allowlist: 32 bytes, zeros for none. -/
 abbrev ixRoot        : UInt64 := 112
-/-- The length of an opening's data before its strings. -/
-abbrev ixHeader      : UInt64 := 144
+/-- The second to fourth treasuries' addresses, 32 bytes each; then the four shares, a byte each; then
+how many treasuries there are. These 101 bytes are copied as they are to the drop, at `offTreasury2`. -/
+abbrev ixTreasury2   : UInt64 := 144
+abbrev ixShares      : UInt64 := 240
+abbrev ixTreasuries  : UInt64 := 244
+/-- The length of an opening's data before its strings. Bytes 245 to 352 are not used yet. -/
+abbrev ixHeader      : UInt64 := 352
+/-- The most treasuries a drop can split its price among. -/
+abbrev maxTreasuries : UInt64 := 4
 
 /-- A claim on a drop that has minted its cap: custom error 6001, a number neither the system program
 nor Metaplex Core uses, whose own errors a failed claim can also end with. -/
@@ -373,6 +400,19 @@ def claimStep (minted cap price collected : UInt64) : SolanaM (UInt64 × UInt64)
   SolanaM.require (minted < cap) errSoldOut
   let newCollected ← checkedAdd64 collected price
   return (minted + 1, newCollected)
+
+/-- A share of `price`, in whole percent: `price * share / 100`, rounded down, worked out so that it
+cannot overflow (`price / 100 * share` is at most `price`). -/
+def shareOf (price share : UInt64) : UInt64 :=
+  price / 100 * share + price % 100 * share / 100
+
+/-- The treasuries an opening may split its price among: one to four, each but the unused ones with a
+share of at least one percent, the shares adding up to exactly 100. Refused otherwise. -/
+def splitStep (count s1 s2 s3 s4 : UInt64) : SolanaM Unit := do
+  SolanaM.require (count >= 1 && count <= maxTreasuries) Err.invalidArgument
+  SolanaM.require (s1 >= 1 && (s2 >= 1) == (count >= 2) && (s3 >= 1) == (count >= 3) && (s4 >= 1) == (count >= 4))
+    Err.invalidArgument
+  SolanaM.require (s1 + s2 + s3 + s4 == 100) Err.invalidArgument
 
 /-- The times a drop may open with: if it stops at all, it starts before it stops, so that there is
 some time at which it can be claimed from. -/
@@ -649,6 +689,26 @@ that plugin: `0` (Royalties), the royalty in hundredths of a percent as 16 bits,
 Each instruction is in parts, so that of each part it can be said, and proven, what it does: the checks,
 which only read; the arithmetic above; the name; and the writes. -/
 
+/-- That an opening's treasuries are a split the drop can pay (`splitStep`), and that no two of them
+are the same address, so that no wallet is given two shares. -/
+@[noinline] def checkSplit (ixPtr : Ptr) : SolanaM Unit := do
+  let count := (← loadU8 ixPtr ixTreasuries).toUInt64
+  let s1 := (← loadU8 ixPtr ixShares).toUInt64
+  let s2 := (← loadU8 ixPtr (ixShares + 1)).toUInt64
+  let s3 := (← loadU8 ixPtr (ixShares + 2)).toUInt64
+  let s4 := (← loadU8 ixPtr (ixShares + 3)).toUInt64
+  splitStep count s1 s2 s3 s4
+  let t1 := ixPtr + ixTreasury
+  let t2 := ixPtr + ixTreasury2
+  let t3 := ixPtr + ixTreasury2 + 32
+  let t4 := ixPtr + ixTreasury2 + 64
+  if count >= 2 then
+    SolanaM.require (!(← pubkeyEq t1 t2)) Err.invalidArgument
+  if count >= 3 then
+    SolanaM.require (!(← pubkeyEq t1 t3) && !(← pubkeyEq t2 t3)) Err.invalidArgument
+  if count >= 4 then
+    SolanaM.require (!(← pubkeyEq t1 t4) && !(← pubkeyEq t2 t4) && !(← pubkeyEq t3 t4)) Err.invalidArgument
+
 /-- What an opening was given, once checked. -/
 structure OpenArgs where
   drop : AccountView
@@ -707,6 +767,7 @@ structure OpenArgs where
   utf8Loop (ixPtr + ixHeader + nameLen) uriLen uriLen
   openStep cap price
   openWindow start stop
+  checkSplit ixPtr
   return ⟨drop, collection, authority, payer, sysProg, coreProg,
     nameLen, uriLen, cap, price, limit, start, stop, collNameLen, collUriLen, creators⟩
 
@@ -755,6 +816,8 @@ structure OpenArgs where
   if o.creators == 0 then
     checkPlain o.collection
   pubkeyCopy (d + offTreasury) (ixPtr + ixTreasury)
+  -- the other treasuries, their shares and how many there are, as they were given
+  memcpy (d + offTreasury2) (ixPtr + ixTreasury2) 101
   pubkeyCopy (d + offCreator) (ixPtr + ixCreator)
   pubkeyCopy (d + offRoot) (ixPtr + ixRoot)
   pubkeyCopy (d + offCollection) (AccountView.keyPtr o.collection)
@@ -966,17 +1029,61 @@ at Core's address, a claim that goes through left this. -/
   sysMemcmp (a + 66) (data + 2) (dataLen - 2) out
   SolanaM.require ((← loadU32 out 0) == 0) errNotMinted
 
+/-- A drop's other treasuries, as a claim was given them: the second, third and fourth, or the buyer
+where the drop has fewer (whose shares are then 0, so that they are paid nothing). -/
+structure Splits where
+  t2 : AccountView
+  t3 : AccountView
+  t4 : AccountView
+
+/-- The account after `prev`, which is the treasury the drop recorded at `off`: a full entry of its
+own, or the buyer named again. Returns the entry, to go on from, and the account it stands for. -/
+@[noinline] def nextTreasury (c : ClaimAccounts) (prev : AccountView) (off : UInt64) :
+    SolanaM (AccountView × AccountView) := do
+  let entry ← AccountView.nextCursor prev
+  let t ← AccountView.resolveDup entry 0 c.buyer
+  requireRecorded c.drop t off
+  return (entry, t)
+
+/-- The drop's other treasuries, after the account `last` (Core's program, or the receipt). -/
+@[noinline] def splitAccounts (c : ClaimAccounts) (last : AccountView) (count : UInt64) :
+    SolanaM Splits := do
+  if count >= 2 then
+    let (e2, t2) ← nextTreasury c last offTreasury2
+    if count >= 3 then
+      let (e3, t3) ← nextTreasury c e2 offTreasury3
+      if count >= 4 then
+        let (_, t4) ← nextTreasury c e3 offTreasury4
+        return ⟨t2, t3, t4⟩
+      else
+        return ⟨t2, t3, c.buyer⟩
+    else
+      return ⟨t2, c.buyer, c.buyer⟩
+  else
+    return ⟨c.buyer, c.buyer, c.buyer⟩
+
 /-- The price to the treasury, and NFT `number` from Metaplex Core to the buyer.
 
 Core will not make an asset at an address that holds lamports, and anyone can send lamports to an
 address. So whatever is at the new asset's address is first sent to the buyer, as an opening does for
 its collection's: the asset's keypair signs the claim, which is all the system program asks. Sending
 lamports there does not stop a claim; it gives them to the buyer. -/
-@[inline] def payAndMint (c : ClaimAccounts) (number price : UInt64) : SolanaM Unit := do
+@[inline] def payAndMint (c : ClaimAccounts) (sp : Splits) (number price : UInt64) : SolanaM Unit := do
   let d := AccountView.dataPtr c.drop
-  -- a buyer who is the drop's treasury pays the price to themselves: nothing to move
-  if price != 0 && c.treasury != c.buyer then
-    systemTransfer c.sysProg c.buyer c.treasury price
+  -- the price, split: each other treasury its share, the first what is left
+  let a2 := shareOf price (← loadU8 d (offShares + 1)).toUInt64
+  let a3 := shareOf price (← loadU8 d (offShares + 2)).toUInt64
+  let a4 := shareOf price (← loadU8 d (offShares + 3)).toUInt64
+  let a1 := price - a2 - a3 - a4
+  -- a buyer who is a treasury pays their share to themselves: nothing to move
+  if a1 != 0 && c.treasury != c.buyer then
+    systemTransfer c.sysProg c.buyer c.treasury a1
+  if a2 != 0 && sp.t2 != c.buyer then
+    systemTransfer c.sysProg c.buyer sp.t2 a2
+  if a3 != 0 && sp.t3 != c.buyer then
+    systemTransfer c.sysProg c.buyer sp.t3 a3
+  if a4 != 0 && sp.t4 != c.buyer then
+    systemTransfer c.sysProg c.buyer sp.t4 a4
   let stray ← AccountView.lamports c.asset
   if stray != 0 then
     systemTransfer c.sysProg c.asset c.buyer stray
@@ -1077,17 +1184,18 @@ write the wallet's new count, and that count. On a drop with no such rule the cl
 accounts and there is nothing to write, which is `0` for the place. On a drop with one, the ninth
 account is the buyer's receipt (`receiptCount`), and the count must be below the limit
 (`receiptStep`). -/
-@[inline] def walletRule (c : ClaimAccounts) (n : UInt64) (progId : Ptr) (limit : UInt64) :
-    SolanaM (Ptr × UInt64) := do
+@[inline] def walletRule (c : ClaimAccounts) (n : UInt64) (progId : Ptr) (limit others : UInt64) :
+    SolanaM (Ptr × UInt64 × AccountView) := do
   if limit == 0 then
-    SolanaM.require (n == 8) Err.notEnoughAccountKeys
-    return (0, 0)
+    SolanaM.require (n == 8 + others) Err.notEnoughAccountKeys
+    return (0, 0, c.coreProg)
   else
-    SolanaM.require (n == 9) Err.notEnoughAccountKeys
+    SolanaM.require (n == 9 + others) Err.notEnoughAccountKeys
     let receipt ← nextDistinct c.coreProg
     let count ← receiptCount receipt c.buyer c.drop progId
     let newCount ← receiptStep count limit
-    return (AccountView.dataPtr receipt, newCount)
+    return (AccountView.dataPtr receipt, newCount, receipt)
+
 
 @[noinline] def claim (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : UInt64) : SolanaM Unit := do
   let c ← claimAccounts a0 progId
@@ -1104,8 +1212,11 @@ account is the buyer's receipt (`receiptCount`), and the count must be below the
   allowRule d (AccountView.keyPtr c.buyer) ixPtr ixLen
   -- the wallet's own count, if the drop limits it (walletRule)
   let limit := (← loadU32 d offLimit).toUInt64
-  let (receiptData, newCount) ← walletRule c n progId limit
-  payAndMint c number price
+  let treasuries := (← loadU8 d offTreasuries).toUInt64
+  let (receiptData, newCount, last) ← walletRule c n progId limit (treasuries - 1)
+  -- the drop's other treasuries, if it has more than one
+  let sp ← splitAccounts c last treasuries
+  payAndMint c sp number price
   if receiptData != 0 then
     storeU64 receiptData 0 newCount
   storeU64 d offMinted number
@@ -1119,8 +1230,9 @@ def entrypoint (input : Ptr) : SolanaM Unit := do
     SolanaM.require (n == 6) Err.notEnoughAccountKeys
     openDrop a0 progId ix.ptr ix.len
   else if op == 1 then
-    -- eight accounts, or nine with a receipt: which of the two is the drop's to say (walletRule)
-    SolanaM.require (n == 8 || n == 9) Err.notEnoughAccountKeys
+    -- eight accounts, a ninth with a receipt, and one more for each treasury past the first: how
+    -- many is the drop's to say (walletRule)
+    SolanaM.require (n >= 8 && n <= 12) Err.notEnoughAccountKeys
     claim a0 n progId ix.ptr ix.len
   else if op == 2 then
     SolanaM.require (n == 6) Err.notEnoughAccountKeys

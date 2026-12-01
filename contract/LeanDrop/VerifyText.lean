@@ -14,7 +14,7 @@ follows that from the instruction's data to the drop's account, and from there t
   Metaplex Core for are text if the drop's two prefixes are.
 * `openDrop_records_prefixes`: an opening that goes through leaves in the drop's account, as its two
   prefixes, the bytes that are in the instruction's data when it ends. What is assumed is that the
-  drop's 352 bytes and the instruction's data up to the end of the prefixes do not wrap around `2^64`
+  drop's 560 bytes and the instruction's data up to the end of the prefixes do not wrap around `2^64`
   and do not overlap.
 * `coreCreateCollectionSigned_keeps`: the call an opening makes to Metaplex Core changes no byte
   outside its own 456 bytes of stack and clear of the five accounts it passes, whatever Core does.
@@ -39,7 +39,7 @@ grow by. That is where Solana puts it; it is what keeps the bytes a called progr
 of the accounts it is given) clear of the instruction's data. Of Metaplex Core nothing is assumed.
 
 `History.text` takes that the opening left text as a hypothesis. It is not derived from `History`
-as that is defined: `LeanDrop.VerifyHistory.Opens` assumes of the machine only that the drop's 352
+as that is defined: `LeanDrop.VerifyHistory.Opens` assumes of the machine only that the drop's 560
 bytes do not wrap, which leaves room for a machine whose stack, or one of whose accounts, lies over
 the instruction's data, and there what an opening checks need not be what it copies after its
 calls. (No such machine is exhibited here.) `openDrop_leaves_text_prefixes` is the hypothesis, of
@@ -142,7 +142,7 @@ in the drop's account, at `offName` and at `offUri`, as many bytes as it checked
 the URI prefix to be long, and they are the bytes at `ixHeader` of the instruction's data and after:
 the same bytes that are there in `s'`, the state the opening ends in.
 
-What is assumed: the drop's 352 bytes of data, and the instruction's data up to the end of the two
+What is assumed: the drop's 560 bytes of data, and the instruction's data up to the end of the two
 prefixes, do not wrap around `2^64` and do not overlap, as they do not in an instruction's input,
 where the data comes after the accounts.
 
@@ -152,10 +152,10 @@ checked, is `openDrop_keeps_its_data`. -/
 theorem openDrop_records_prefixes (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64)
     (s s' : SvmState) (h : openDrop a0 progId ixPtr ixLen s = .ok () s') :
     ∃ o : OpenArgs, OpenChecked s a0 progId ixPtr ixLen o ∧
-      ((AccountView.dataPtr o.drop).toNat + 352 ≤ 2 ^ 64 →
-        ixPtr.toNat + 144 + o.nameLen.toNat + o.uriLen.toNat ≤ 2 ^ 64 →
-        (ixPtr.toNat + 144 + o.nameLen.toNat + o.uriLen.toNat ≤ (AccountView.dataPtr o.drop).toNat ∨
-          (AccountView.dataPtr o.drop).toNat + 352 ≤ ixPtr.toNat) →
+      ((AccountView.dataPtr o.drop).toNat + 560 ≤ 2 ^ 64 →
+        ixPtr.toNat + 352 + o.nameLen.toNat + o.uriLen.toNat ≤ 2 ^ 64 →
+        (ixPtr.toNat + 352 + o.nameLen.toNat + o.uriLen.toNat ≤ (AccountView.dataPtr o.drop).toNat ∨
+          (AccountView.dataPtr o.drop).toNat + 560 ≤ ixPtr.toNat) →
         s'.readBytes (AccountView.dataPtr o.drop + offName) o.nameLen.toNat
           = s'.readBytes (ixPtr + ixHeader) o.nameLen.toNat ∧
         s'.readBytes (AccountView.dataPtr o.drop + offUri) o.uriLen.toNat
@@ -198,6 +198,7 @@ theorem openDrop_records_prefixes (a0 : AccountView) (progId ixPtr : Ptr) (ixLen
   obtain ⟨t1, -, h⟩ := when_ok h
   -- the writes to the drop's account
   obtain ⟨_, c1, -, h⟩ := bind_ok h   -- the treasury's address
+  obtain ⟨_, cs, -, h⟩ := bind_ok h   -- the other treasuries, their shares and how many
   obtain ⟨_, c2, -, h⟩ := bind_ok h   -- the creator's
   obtain ⟨_, cr, -, h⟩ := bind_ok h   -- the root of the allowlist
   obtain ⟨_, c3, -, h⟩ := bind_ok h   -- the collection's
@@ -220,11 +221,11 @@ theorem openDrop_records_prefixes (a0 : AccountView) (progId ixPtr : Ptr) (ixLen
   have e112 : (d + offName).toNat = d.toNat + 112 := by show (d + 112).toNat = _; aw
   have e144 : (d + offUri).toNat = d.toNat + 144 := by show (d + 144).toNat = _; aw
   -- (as remainders: with no bytes to copy, the prefixes may begin exactly at `2^64`)
-  have i144 : (ixPtr + ixHeader).toNat = (ixPtr.toNat + 144) % 2 ^ 64 := by
-    show (ixPtr + 144).toNat = _; aw
+  have i144 : (ixPtr + ixHeader).toNat = (ixPtr.toNat + 352) % 2 ^ 64 := by
+    show (ixPtr + 352).toNat = _; aw
   have i144n : (ixPtr + ixHeader + o.nameLen).toNat
-      = (ixPtr.toNat + 144 + o.nameLen.toNat) % 2 ^ 64 := by
-    show (ixPtr + 144 + o.nameLen).toNat = _; aw
+      = (ixPtr.toNat + 352 + o.nameLen.toNat) % 2 ^ 64 := by
+    show (ixPtr + 352 + o.nameLen).toNat = _; aw
   -- the two copies
   have W1 := VerifyNames.memcpy_ok hm1 (by omega) (by omega) (by omega)
   have W2 := VerifyNames.memcpy_ok hm2 (by omega) (by omega) (by omega)
@@ -439,7 +440,7 @@ theorem openDrop_keeps_its_data (a0 : AccountView) (progId ixPtr : Ptr) (ixLen :
   have z2 := hs.sizes o.authority (by simp)
   have z3 := hs.sizes o.payer (by simp)
   have z4 := hcs.sys_size
-  have z0 : lenOf s o.drop = 352 := by rw [ho.size]; rfl
+  have z0 : lenOf s o.drop = 560 := by rw [ho.size]; rfl
   have hlow := hs.low
   have hdl := hs.data_low
   have hstack := hs.stack
@@ -506,7 +507,7 @@ theorem openDrop_prefixes_are_text (a0 : AccountView) (progId ixPtr : Ptr) (ixLe
   refine ⟨o, ho, fun hs hcs hsys hafter => ?_⟩
   have hkeep := hkeep hs hcs hsys hafter
   have z1 := hs.sizes o.collection (by simp)
-  have z0 : lenOf s o.drop = 352 := by rw [ho.size]; rfl
+  have z0 : lenOf s o.drop = 560 := by rw [ho.size]; rfl
   have hlow := hs.low
   have hdl := hs.data_low
   have hn := ho.name_fits
@@ -522,9 +523,9 @@ theorem openDrop_prefixes_are_text (a0 : AccountView) (progId ixPtr : Ptr) (ixLe
   have hd := dataPtr_toNat (A := o.drop) (by omega)
   obtain ⟨en, eu, -⟩ := hlen (by omega)
   obtain ⟨pn, pu⟩ := hrec (by omega) (by omega) (Or.inr (by omega))
-  have i144 : (ixPtr + ixHeader).toNat = ixPtr.toNat + 144 := by show (ixPtr + 144).toNat = _; aw
-  have i144n : (ixPtr + ixHeader + o.nameLen).toNat = ixPtr.toNat + 144 + o.nameLen.toNat := by
-    show (ixPtr + 144 + o.nameLen).toNat = _; aw
+  have i144 : (ixPtr + ixHeader).toNat = ixPtr.toNat + 352 := by show (ixPtr + 352).toNat = _; aw
+  have i144n : (ixPtr + ixHeader + o.nameLen).toNat = ixPtr.toNat + 352 + o.nameLen.toNat := by
+    show (ixPtr + 352 + o.nameLen).toNat = _; aw
   have kn : s'.readBytes (ixPtr + ixHeader) o.nameLen.toNat
       = s.readBytes (ixPtr + ixHeader) o.nameLen.toNat :=
     readBytes_eq_of_mem_eq (by omega) fun x x1 _ => hkeep x (by omega)
@@ -534,9 +535,285 @@ theorem openDrop_prefixes_are_text (a0 : AccountView) (progId ixPtr : Ptr) (ixLe
   rw [en, eu, pn, pu, kn, ku]
   exact ⟨ho.name_text, ho.uri_text⟩
 
+/-! ## The split an opening records -/
+
+/-- **An opening copies the treasuries and the split, and they stay copied.** An opening that goes
+through passed its checks, and in the state it ends in, the drop's account holds at `offTreasury` the
+32 bytes at `ixTreasury` of the instruction's data, and at `offTreasury2` (bytes 352 to 453 of its
+data) the 101 bytes at `ixTreasury2` (bytes 144 to 245): the other three treasuries' addresses, the
+four shares and how many treasuries there are. The instruction's data is read as it is when the
+opening ends; nothing it writes after the copies is in either place.
+
+What is assumed: the drop's 560 bytes of data and the 245 bytes the instruction's data begins with do
+not wrap around `2^64` and do not overlap. -/
+theorem openDrop_records_treasuries (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64)
+    (s s' : SvmState) (h : openDrop a0 progId ixPtr ixLen s = .ok () s') :
+    ∃ o : OpenArgs, OpenChecked s a0 progId ixPtr ixLen o ∧
+      ((AccountView.dataPtr o.drop).toNat + 560 ≤ 2 ^ 64 → ixPtr.toNat + 245 ≤ 2 ^ 64 →
+        (ixPtr.toNat + 245 ≤ (AccountView.dataPtr o.drop).toNat ∨
+          (AccountView.dataPtr o.drop).toNat + 560 ≤ ixPtr.toNat) →
+        s'.readBytes (AccountView.dataPtr o.drop + offTreasury) 32
+          = s'.readBytes (ixPtr + ixTreasury) 32 ∧
+        s'.readBytes (AccountView.dataPtr o.drop + offTreasury2) 101
+          = s'.readBytes (ixPtr + ixTreasury2) 101) := by
+  unfold openDrop at h
+  obtain ⟨o, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, ho⟩ := openChecks_ok _ _ _ _ _ _ _ h1
+  obtain ⟨bump, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU8_ok h1
+  obtain ⟨collBump, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU8_ok h1
+  obtain ⟨royalty, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU16_ok h1
+  -- the checks of the authority's address and of the collection's, the sweep, and the call to
+  -- Metaplex Core
+  obtain ⟨yes, s1, -, h⟩ := bind_ok h
+  obtain ⟨_, s2, -, h⟩ := bind_ok h
+  obtain ⟨yesc, s1, -, h⟩ := bind_ok h
+  obtain ⟨_, s2, -, h⟩ := bind_ok h
+  obtain ⟨stray, s2, -, h⟩ := bind_ok h
+  obtain ⟨s2, -, h⟩ := when_ok h
+  obtain ⟨data, s2, -, h⟩ := bind_ok h
+  obtain ⟨dataLen, s3, -, h⟩ := bind_ok h
+  obtain ⟨accs, s4, -, h⟩ := bind_ok h
+  obtain ⟨_, s5, -, h⟩ := bind_ok h
+  obtain ⟨_, s5, -, h⟩ := bind_ok h
+  obtain ⟨_, s5, -, h⟩ := bind_ok h
+  obtain ⟨_, s5, -, h⟩ := bind_ok h
+  obtain ⟨_, t0, -, h⟩ := bind_ok h
+  obtain ⟨_, t, -, h⟩ := bind_ok h
+  -- what it checks of the collection Core made
+  obtain ⟨b, t1, -, h⟩ := bind_ok h
+  obtain ⟨_, t1, -, h⟩ := bind_ok h
+  obtain ⟨clen, t1, -, h⟩ := bind_ok h
+  obtain ⟨_, t1, -, h⟩ := bind_ok h
+  obtain ⟨k, t1, -, h⟩ := bind_ok h
+  obtain ⟨_, t1, -, h⟩ := bind_ok h
+  obtain ⟨b, t1, -, h⟩ := bind_ok h
+  obtain ⟨_, t1, -, h⟩ := bind_ok h
+  obtain ⟨t1, -, h⟩ := when_ok h
+  -- the writes to the drop's account
+  obtain ⟨_, c1, hc1, h⟩ := bind_ok h  -- the treasury's address
+  obtain ⟨_, cs, hcs, h⟩ := bind_ok h  -- the other treasuries, their shares and how many
+  obtain ⟨_, c2, hc2, h⟩ := bind_ok h  -- the creator's
+  obtain ⟨_, cr, hcr, h⟩ := bind_ok h  -- the root of the allowlist
+  obtain ⟨_, c3, hc3, h⟩ := bind_ok h  -- the collection's
+  obtain ⟨_, c4, hm1, h⟩ := bind_ok h  -- the name prefix
+  obtain ⟨_, c5, hm2, h⟩ := bind_ok h  -- the URI prefix
+  obtain ⟨_, c6, hb1, h⟩ := bind_ok h  -- the bump
+  obtain ⟨_, c7, hb2, h⟩ := bind_ok h  -- the name's length
+  obtain ⟨_, c8, hb3, h⟩ := bind_ok h  -- the URI's
+  obtain ⟨_, cL, hL, h⟩ := bind_ok h   -- the limit per wallet
+  obtain ⟨_, sa, hA, h⟩ := bind_ok h   -- the start
+  obtain ⟨_, sb, hB, h⟩ := bind_ok h   -- the stop
+  obtain ⟨_, w3, h3, h⟩ := bind_ok h
+  obtain ⟨_, w4, h4, h⟩ := bind_ok h
+  obtain ⟨_, w5, h5, h⟩ := bind_ok h
+  obtain ⟨_, w6, h6, h⟩ := bind_ok h
+  refine ⟨o, ho, fun hd560 hix hdis => ?_⟩
+  have hn := ho.name_fits
+  have hu := ho.uri_fits
+  generalize AccountView.dataPtr o.drop = d at *
+  have e48 : (d + offTreasury).toNat = d.toNat + 48 := by show (d + 48).toNat = _; aw
+  have e288 : (d + offCreator).toNat = d.toNat + 288 := by show (d + 288).toNat = _; aw
+  have e320 : (d + offRoot).toNat = d.toNat + 320 := by show (d + 320).toNat = _; aw
+  have e80 : (d + offCollection).toNat = d.toNat + 80 := by show (d + 80).toNat = _; aw
+  have e112 : (d + offName).toNat = d.toNat + 112 := by show (d + 112).toNat = _; aw
+  have e144 : (d + offUri).toNat = d.toNat + 144 := by show (d + 144).toNat = _; aw
+  have e352 : (d + offTreasury2).toNat = d.toNat + 352 := by show (d + 352).toNat = _; aw
+  have i48 : (ixPtr + ixTreasury).toNat = ixPtr.toNat + 48 := by show (ixPtr + 48).toNat = _; aw
+  have i144 : (ixPtr + ixTreasury2).toNat = ixPtr.toNat + 144 := by
+    show (ixPtr + 144).toNat = _; aw
+  have e101 : (101 : UInt64).toNat = 101 := rfl
+  -- the two copies, and what is written after them
+  obtain ⟨C1, k1⟩ := VerifyAllowlist.pubkeyCopy_run hc1 (by omega)
+  have W := VerifyNames.memcpy_ok hcs (by rw [e352, e101]; omega) (by rw [i144, e101]; omega)
+    (by rw [e352, i144, e101]; omega)
+  have wb := W.bytes
+  have wf := W.frame
+  rw [readBytes_length, e101] at wb wf
+  obtain ⟨C2, -⟩ := VerifyAllowlist.pubkeyCopy_run hc2 (by omega)
+  obtain ⟨CR, -⟩ := VerifyAllowlist.pubkeyCopy_run hcr (by omega)
+  obtain ⟨C3, -⟩ := VerifyAllowlist.pubkeyCopy_run hc3 (by omega)
+  have M1 := memcpy_touch hm1 (by omega)
+  have M2 := memcpy_touch hm2 (by omega)
+  rw [e48] at C1
+  rw [e288] at C2
+  rw [e320] at CR
+  rw [e80] at C3
+  rw [e112] at M1
+  rw [e144] at M2
+  have L1 : Touch c5 cL d.toNat (d.toNat + 16) :=
+    (((storeU8_touch hb1 (by show _ ≤ (d + 8).toNat; aw) (by show (d + 8).toNat + 1 ≤ _; aw)).trans
+      (storeU8_touch hb2 (by show _ ≤ (d + 9).toNat; aw) (by show (d + 9).toNat + 1 ≤ _; aw))).trans
+      (storeU8_touch hb3 (by show _ ≤ (d + 10).toNat; aw)
+        (by show (d + 10).toNat + 1 ≤ _; aw))).trans
+      (storeU32_touch hL (by show _ ≤ (d + 12).toNat; aw) (by show (d + 12).toNat + 4 ≤ _; aw)
+        (by omega))
+  have H2 : Touch cL sb (d.toNat + 272) (d.toNat + 288) :=
+    (storeU64_touch hA (by show _ ≤ (d + 272).toNat; aw) (by show (d + 272).toNat + 8 ≤ _; aw)
+      (by omega)).trans
+    (storeU64_touch hB (by show _ ≤ (d + 280).toNat; aw) (by show (d + 280).toNat + 8 ≤ _; aw)
+      (by omega))
+  have L2 : Touch sb s' d.toNat (d.toNat + 48) :=
+    ((((storeU64_touch h3 (by show _ ≤ (d + 0).toNat; aw) (by show (d + 0).toNat + 8 ≤ _; aw)
+      (by omega)).trans
+    (storeU64_touch h4 (by show _ ≤ (d + 16).toNat; aw) (by show (d + 16).toNat + 8 ≤ _; aw)
+      (by omega))).trans
+    (storeU64_touch h5 (by show _ ≤ (d + 24).toNat; aw) (by show (d + 24).toNat + 8 ≤ _; aw)
+      (by omega))).trans
+    (storeU64_touch h6 (by show _ ≤ (d + 32).toNat; aw) (by show (d + 32).toNat + 8 ≤ _; aw)
+      (by omega))).trans
+    (storeU64_touch h (by show _ ≤ (d + 40).toNat; aw) (by show (d + 40).toNat + 8 ≤ _; aw)
+      (by omega))
+  -- after the second copy: only bytes 0 to 48, 80 to 352 of the drop's data
+  have G : ∀ x : UInt64, (x.toNat < d.toNat ∨ (d.toNat + 48 ≤ x.toNat ∧ x.toNat < d.toNat + 80) ∨
+      d.toNat + 352 ≤ x.toNat) → s'.mem x = cs.mem x := fun x hx =>
+    (L2.frame x (by omega)).trans <| (H2.frame x (by omega)).trans <| (L1.frame x (by omega)).trans <|
+      (M2.frame x (by omega)).trans <| (M1.frame x (by omega)).trans <| (C3.frame x (by omega)).trans <|
+      (CR.frame x (by omega)).trans (C2.frame x (by omega))
+  refine ⟨?_, ?_⟩
+  · calc s'.readBytes (d + offTreasury) 32
+        = c1.readBytes (d + offTreasury) 32 :=
+          readBytes_eq_of_mem_eq (by omega) fun x x1 x2 =>
+            (G x (by omega)).trans (wf x (by omega))
+      _ = t1.readBytes (ixPtr + ixTreasury) 32 := k1 (by omega) (by omega)
+      _ = s'.readBytes (ixPtr + ixTreasury) 32 :=
+          (readBytes_eq_of_mem_eq (by omega) fun x x1 x2 =>
+            (G x (by omega)).trans <| (wf x (by omega)).trans (C1.frame x (by omega))).symm
+  · calc s'.readBytes (d + offTreasury2) 101
+        = cs.readBytes (d + offTreasury2) 101 :=
+          readBytes_eq_of_mem_eq (by omega) fun x x1 x2 => G x (by omega)
+      _ = c1.readBytes (ixPtr + ixTreasury2) 101 := wb
+      _ = s'.readBytes (ixPtr + ixTreasury2) 101 :=
+          (readBytes_eq_of_mem_eq (by omega) fun x x1 x2 =>
+            (G x (by omega)).trans (wf x (by omega))).symm
+
+/-- **The keys at two lists of addresses, read in two states, are the same lists**, and the second
+list has no two the same: then neither has the first. -/
+theorem apart_of_bytes {s s' : SvmState} {l l' : List Ptr} (n : Nat)
+    (hmap : l.map (fun p => s'.readBytes p 32) = l'.map (fun p => s.readBytes p 32))
+    (h : (l'.take n).Pairwise fun p q => ¬ SameKey s p q) :
+    (l.take n).Pairwise fun p q => ¬ SameKey s' p q := by
+  have h1 : ((l'.take n).map fun p => s.readBytes p 32).Pairwise (fun a b => a ≠ b) :=
+    List.pairwise_map.mpr (h.imp fun hk e => hk (sameKey_of_bytes e))
+  rw [List.map_take, ← hmap, ← List.map_take] at h1
+  exact (List.pairwise_map.mp h1).imp fun hne hk => hne (sameKey_bytes hk)
+
+/-- **An opening leaves a split the drop can pay.** On the machine an opening runs on (what
+`openDrop_keeps_its_data` assumes, and no more), an opening that goes through leaves the drop's
+account recording a split the program pays by (`DropSplit`): its count of treasuries is 1 to 4, the
+shares of those it has are each at least one percent and the others' 0, they add up to 100, and no
+two of the treasuries it has are at the same address. So the bytes it leaves at `offTreasury2` pass
+the opening's own check of them (`splitStep`, `LeanDrop.Verify.splitStep_succeeds`).
+
+They are the bytes the opening checked (`OpenChecked.split`): it checked them in the instruction's
+data before its two calls, copied them from there after (`openDrop_records_treasuries`), and the
+instruction's data was the same then (`openDrop_keeps_its_data`). Over the drop's life the split does
+not change (`LeanDrop.VerifyHistory.History.split`). -/
+theorem openDrop_records_a_split (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64)
+    (s s' : SvmState) (h : openDrop a0 progId ixPtr ixLen s = .ok () s') :
+    ∃ o : OpenArgs, OpenChecked s a0 progId ixPtr ixLen o ∧
+      (OpenSetting s o ixPtr → OpenCallSetting s o ixPtr → SystemModelled s →
+        o.coreProg.toNat + 88 + lenOf s o.coreProg + 10240 ≤ ixPtr.toNat →
+        DropSplit s' (AccountView.dataPtr o.drop)) := by
+  obtain ⟨o, ho, hkeep⟩ := openDrop_keeps_its_data a0 progId ixPtr ixLen s s' h
+  obtain ⟨o1, ho1, hrec⟩ := openDrop_records_treasuries a0 progId ixPtr ixLen s s' h
+  obtain rfl := openChecked_unique ho ho1
+  refine ⟨o, ho, fun hs hcs hsys hafter => ?_⟩
+  have hkeep := hkeep hs hcs hsys hafter
+  have z1 := hs.sizes o.collection (by simp)
+  have z0 : lenOf s o.drop = 560 := by rw [ho.size]; rfl
+  have hlow := hs.low
+  have hdl := hs.data_low
+  have b1 := follows_bounds ho.collection.1 ho.drop.2 (by omega)
+  have z2 := hs.sizes o.authority (by simp)
+  have z3 := hs.sizes o.payer (by simp)
+  have z4 := hcs.sys_size
+  have b2 := follows_bounds ho.authority.1 ho.collection.2 (by omega)
+  have b3 := follows_bounds ho.payer.1 ho.authority.2 (by omega)
+  have b4 := follows_bounds ho.sysProg.1 ho.payer.2 (by omega)
+  have b5 := follows_bounds ho.coreProg.1 ho.sysProg.2 (by omega)
+  have hd := dataPtr_toNat (A := o.drop) (by omega)
+  obtain ⟨r1, r2⟩ := hrec (by omega) (by omega) (Or.inr (by omega))
+  have i48 : (ixPtr + ixTreasury).toNat = ixPtr.toNat + 48 := by show (ixPtr + 48).toNat = _; aw
+  have i144 : (ixPtr + ixTreasury2).toNat = ixPtr.toNat + 144 := by
+    show (ixPtr + 144).toNat = _; aw
+  -- in the end the instruction's data is as it began
+  have kx1 : s'.readBytes (ixPtr + ixTreasury) 32 = s.readBytes (ixPtr + ixTreasury) 32 :=
+    readBytes_eq_of_mem_eq (by omega) fun x x1 _ => hkeep x (by omega)
+  have kx2 : s'.readBytes (ixPtr + ixTreasury2) 101 = s.readBytes (ixPtr + ixTreasury2) 101 :=
+    readBytes_eq_of_mem_eq (by omega) fun x x1 _ => hkeep x (by omega)
+  rw [kx1] at r1
+  rw [kx2] at r2
+  generalize AccountView.dataPtr o.drop = d at *
+  -- the 101 bytes, byte by byte
+  have byte : ∀ i : Nat, i < 101 →
+      s'.mem (d + offTreasury2 + UInt64.ofNat i) = s.mem (ixPtr + ixTreasury2 + UInt64.ofNat i) := by
+    intro i hi
+    have := congrArg (fun l => l.getD i 0) r2
+    rwa [VerifyCore.readBytes_getD _ _ _ _ hi, VerifyCore.readBytes_getD _ _ _ _ hi] at this
+  have hc : s'.readU8 (d + offTreasuries) = s.readU8 (ixPtr + ixTreasuries) := by
+    have := byte 100 (by decide)
+    have ea : d + offTreasury2 + UInt64.ofNat 100 = d + offTreasuries := by rw [UInt64.add_assoc]; rfl
+    have eb : ixPtr + ixTreasury2 + UInt64.ofNat 100 = ixPtr + ixTreasuries := by
+      rw [UInt64.add_assoc]; rfl
+    rw [ea, eb] at this
+    exact this
+  have hsh : ∀ k : UInt64, k.toNat < 4 →
+      s'.readU8 (d + offShares + k) = s.readU8 (ixPtr + ixShares + k) := by
+    intro k hk
+    have := byte (96 + k.toNat) (by omega)
+    have ea : d + offTreasury2 + UInt64.ofNat (96 + k.toNat) = d + offShares + k := by
+      rw [UInt64.add_assoc, UInt64.add_assoc]
+      congr 1
+      apply UInt64.toNat_inj.mp
+      simp only [UInt64.toNat_add, UInt64.toNat_ofNat']
+      show (352 + (96 + k.toNat) % 2 ^ 64) % 2 ^ 64 = (448 + k.toNat) % 2 ^ 64
+      omega
+    have eb : ixPtr + ixTreasury2 + UInt64.ofNat (96 + k.toNat) = ixPtr + ixShares + k := by
+      rw [UInt64.add_assoc, UInt64.add_assoc]
+      congr 1
+      apply UInt64.toNat_inj.mp
+      simp only [UInt64.toNat_add, UInt64.toNat_ofNat']
+      show (144 + (96 + k.toNat) % 2 ^ 64) % 2 ^ 64 = (240 + k.toNat) % 2 ^ 64
+      omega
+    rw [ea, eb] at this
+    exact this
+  have hs0 : s'.readU8 (d + offShares) = s.readU8 (ixPtr + ixShares) := by
+    have := hsh 0 (by decide)
+    rwa [UInt64.add_zero, UInt64.add_zero] at this
+  -- the four addresses
+  have e101 : (101 : Nat) = 32 + (32 + (32 + 5)) := rfl
+  rw [e101, VerifyNames.readBytes_append, VerifyNames.readBytes_append,
+    VerifyNames.readBytes_append, VerifyNames.readBytes_append, VerifyNames.readBytes_append,
+    VerifyNames.readBytes_append] at r2
+  obtain ⟨k2, r2⟩ := List.append_inj r2 (by simp [readBytes_length])
+  obtain ⟨k3, r2⟩ := List.append_inj r2 (by simp [readBytes_length])
+  obtain ⟨k4, -⟩ := List.append_inj r2 (by simp [readBytes_length])
+  have ea3 : d + offTreasury2 + UInt64.ofNat 32 = d + offTreasury3 := by rw [UInt64.add_assoc]; rfl
+  have ea4 : d + offTreasury2 + UInt64.ofNat 32 + UInt64.ofNat 32 = d + offTreasury4 := by
+    rw [UInt64.add_assoc, UInt64.add_assoc]; rfl
+  have eb4 : ixPtr + ixTreasury2 + UInt64.ofNat 32 + UInt64.ofNat 32 = ixPtr + ixTreasury2 + 64 := by
+    rw [UInt64.add_assoc (ixPtr + ixTreasury2)]; rfl
+  rw [ea3] at k3
+  rw [ea4, eb4] at k4
+  have hmap : (dropTreasuryKeys d).map (fun p => s'.readBytes p 32)
+      = (ixTreasuryKeys ixPtr).map (fun p => s.readBytes p 32) := by
+    simp only [dropTreasuryKeys, ixTreasuryKeys, List.map_cons, List.map_nil]
+    rw [r1, k2, k3, k4]
+    rfl
+  have hsp := ho.split
+  unfold DropSplit
+  refine ⟨?_, ?_⟩
+  · rw [hc, hs0, hsh 1 (by decide), hsh 2 (by decide), hsh 3 (by decide)]
+    exact hsp.split
+  · rw [hc]
+    exact apart_of_bytes _ hmap hsp.apart
+
 /-! ## Over a drop's whole life -/
 
-/-- **The two prefixes a drop records are text**, said of the 352 bytes of its account's data
+/-- **The two prefixes a drop records are text**, said of the 560 bytes of its account's data
 (`LeanDrop.VerifyHistory`): the name prefix is the bytes from 112 (`offName`), as many as byte 9
 (`offNameLen`) says, and the URI prefix the bytes from 144 (`offUri`), as many as byte 10
 (`offUriLen`) says. -/
@@ -548,17 +825,17 @@ structure TextPrefixes (b : List UInt8) : Prop where
 are text, where the lengths fit (`LeanDrop.VerifyNames.Lengths`, which every drop with a history has:
 `History.fits`). -/
 theorem textPrefixes_readBytes (s : SvmState) (d : UInt64) (hl : Lengths s d) :
-    TextPrefixes (s.readBytes d 352) ↔
+    TextPrefixes (s.readBytes d 560) ↔
       Text (s.readBytes (d + offName) (s.readU8 (d + offNameLen)).toNat) ∧
       Text (s.readBytes (d + offUri) (s.readU8 (d + offUriLen)).toNat) := by
   have hn : (s.mem (d + UInt64.ofNat 9)).toNat ≤ 32 := hl.name
   have hu : (s.mem (d + UInt64.ofNat 10)).toNat ≤ 128 := hl.uri
-  have e9 := byteAt_readBytes s d 352 9 (by omega)
-  have e10 := byteAt_readBytes s d 352 10 (by omega)
-  have en : ((s.readBytes d 352).drop 112).take (s.mem (d + UInt64.ofNat 9)).toNat
+  have e9 := byteAt_readBytes s d 560 9 (by omega)
+  have e10 := byteAt_readBytes s d 560 10 (by omega)
+  have en : ((s.readBytes d 560).drop 112).take (s.mem (d + UInt64.ofNat 9)).toNat
       = s.readBytes (d + UInt64.ofNat 112) (s.mem (d + UInt64.ofNat 9)).toNat := by
     rw [drop_readBytes s d (by omega), take_readBytes _ _ (by omega)]
-  have eu : ((s.readBytes d 352).drop 144).take (s.mem (d + UInt64.ofNat 10)).toNat
+  have eu : ((s.readBytes d 560).drop 144).take (s.mem (d + UInt64.ofNat 10)).toNat
       = s.readBytes (d + UInt64.ofNat 144) (s.mem (d + UInt64.ofNat 10)).toNat := by
     rw [drop_readBytes s d (by omega), take_readBytes _ _ (by omega)]
   constructor
@@ -578,18 +855,18 @@ theorem openDrop_leaves_text_prefixes (a0 : AccountView) (progId ixPtr : Ptr) (i
     ∃ o : OpenArgs, OpenChecked s a0 progId ixPtr ixLen o ∧
       (OpenSetting s o ixPtr → OpenCallSetting s o ixPtr → SystemModelled s →
         o.coreProg.toNat + 88 + lenOf s o.coreProg + 10240 ≤ ixPtr.toNat →
-        Opens (s'.readBytes (AccountView.dataPtr o.drop) 352) ∧
-        TextPrefixes (s'.readBytes (AccountView.dataPtr o.drop) 352)) := by
+        Opens (s'.readBytes (AccountView.dataPtr o.drop) 560) ∧
+        TextPrefixes (s'.readBytes (AccountView.dataPtr o.drop) 560)) := by
   obtain ⟨o, ho, htext⟩ := openDrop_prefixes_are_text a0 progId ixPtr ixLen s s' h
   obtain ⟨o2, ho2, hlen⟩ := openDrop_lengths a0 progId ixPtr ixLen s s' h
   obtain rfl := openChecked_unique ho ho2
   refine ⟨o, ho, fun hs hcs hsys hafter => ?_⟩
   have z1 := hs.sizes o.collection (by simp)
-  have z0 : lenOf s o.drop = 352 := by rw [ho.size]; rfl
+  have z0 : lenOf s o.drop = 560 := by rw [ho.size]; rfl
   have hlow := hs.low
   have b1 := follows_bounds ho.collection.1 ho.drop.2 (by omega)
   have hd := dataPtr_toNat (A := o.drop) (by omega)
-  have hd352 : (AccountView.dataPtr o.drop).toNat + 352 ≤ 2 ^ 64 := by omega
+  have hd352 : (AccountView.dataPtr o.drop).toNat + 560 ≤ 2 ^ 64 := by omega
   obtain ⟨-, -, hl⟩ := hlen (by omega)
   exact ⟨⟨a0, progId, ixPtr, ixLen, s, s', o, h, ho, hd352, rfl⟩,
     (textPrefixes_readBytes s' _ hl).mpr (htext hs hcs hsys hafter)⟩
@@ -601,7 +878,7 @@ any sequence of claims and handings back: the terms of a drop never change
 That the opening left them so is a hypothesis here, and `openDrop_leaves_text_prefixes` is where it
 comes from: it is so of an opening on the machine an opening runs on. It is not derived from
 `History b0 b` alone: `LeanDrop.VerifyHistory.Opens` assumes of that machine only that the drop's
-352 bytes do not wrap around `2^64`, which says nothing of where the stack and the accounts are
+560 bytes do not wrap around `2^64`, which says nothing of where the stack and the accounts are
 against the instruction's data. -/
 theorem _root_.LeanDrop.VerifyHistory.History.text {b0 b : List UInt8} (h : History b0 b)
     (h0 : TextPrefixes b0) : TextPrefixes b := by
@@ -619,7 +896,7 @@ left: the state a claim begins in, by what `History` assumes of Solana. The name
 claim gives its NFT (`LeanDrop.VerifyCore.nftName`, `nftUri`: what `LeanDrop.VerifyFrame.claim_names_the_nft`
 says Metaplex Core is asked for) are text. -/
 theorem _root_.LeanDrop.VerifyHistory.History.nfts_are_text {b0 b : List UInt8} (h : History b0 b)
-    (h0 : TextPrefixes b0) {s : SvmState} {d : UInt64} (hb : s.readBytes d 352 = b) :
+    (h0 : TextPrefixes b0) {s : SvmState} {d : UInt64} (hb : s.readBytes d 560 = b) :
     Text (nftName s d) ∧ Text (nftUri s d) := by
   subst hb
   have hl := (fits_readBytes s d).mp h.fits

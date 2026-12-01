@@ -102,113 +102,96 @@ theorem claim_by_the_recorded_treasury (a0 : AccountView) (n : UInt64) (progId i
   rw [hown] at hrec
   exact ⟨hrec, sameKey_bytes hrec, hc.signed⟩
 
-/-! ## No price moves -/
+/-! ## What moves -/
 
-/-- **What a claim by the treasury moves: the sweep, and no price.** On the machine a claim runs on
-(`Setting`), on a drop whose lengths are a drop's (`Lengths`), with the System program as lean-svm
-models it: a claim that goes through and whose treasury is its buyer made its call to Metaplex Core
-(`coreCreateSigned`) in a state `t` where, as numbers and against the state `s` the claim began in:
+/-- **What a claim by the first treasury moves: the sweep, and the other treasuries' amounts.** On the
+machine a claim runs on (`Setting`), on a drop whose lengths are a drop's (`Lengths`), with the System
+program as lean-svm models it: a claim that goes through and whose first treasury is its buyer made
+its call to Metaplex Core (`coreCreateSigned`) in a state `t` where, as numbers and against the state
+`s` the claim began in:
 
-* the buyer's lamports in `t` are the buyer's in `s` and what was at the asset's address in `s`: the
-  buyer was sent whatever lamports the asset's address held, and nothing was taken from it;
+* the buyer's lamports in `t`, and what it paid the drop's other treasuries (`paidAll`, in which its
+  own amount is nothing), are the buyer's in `s` and what was at the asset's address in `s`: the buyer
+  was sent whatever lamports the asset's address held, and paid itself nothing;
+* each other treasury that is not the buyer has its amount more;
 * the asset has no lamports in `t`;
-* and every byte of the instruction's accounts outside the lamports of those two is in `t` as it was
-  in `s`.
+* and every byte of the instruction's accounts outside the lamports of those is in `t` as it was in
+  `s`.
 
-The drop's price is in none of this, whatever it is; and nothing here says the buyer held it, as
-`LeanDrop.VerifyPayment.claim_moves_the_lamports` says of a buyer who pays: this one need not.
+On a drop with one treasury the buyer is in the other three places too (`SplitChecked`), it pays no
+one (`paidAll` is 0), and the drop's price is in none of this, whatever it is; nothing here says the
+buyer held it, as `LeanDrop.VerifyPayment.claim_moves_the_lamports` says of a buyer who pays: this one
+need not.
 
-Nothing is assumed about the sum fitting in 64 bits: lean-svm's System program refuses a transfer that
+Nothing is assumed about the sums fitting in 64 bits: lean-svm's System program refuses a transfer that
 would take the payee's lamports past `2^64`, and then the claim does not go through.
 
 `t` is the state in which the call to Core begins. Of the buyer's lamports and the asset's it says
 nothing after that: Core is not modelled here, it is given both accounts, and it takes the rent of the
-new asset from the buyer (`claim_makes_the_nft` says what is left with Core as modelled). There is no
-separate treasury of which to say what it holds when the claim ends. -/
+new asset from the buyer (`claim_makes_the_nft` says what is left with Core as modelled). -/
 theorem claim_moves_the_lamports (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
     (ixLen : UInt64) (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
-    ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧
-      (Setting s c → Lengths s (AccountView.dataPtr c.drop) → SystemModelled s →
+    ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧ ∀ sp : Splits, SplitChecked s c sp →
+      (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → SystemModelled s →
         c.treasury = c.buyer →
+        let d := AccountView.dataPtr c.drop
+        let price := s.readU64 (d + offPrice)
         ∃ (t t' : SvmState) (accs data dataLen : UInt64),
           coreCreateSigned accs data dataLen (AccountView.keyPtr c.drop)
-            (s.readU8 (AccountView.dataPtr c.drop + offBump)) t = .ok () t' ∧
+            (s.readU8 (d + offBump)) t = .ok () t' ∧
           t.readU64 (accs + 8) = c.asset ∧
-          (t.readU64 (c.buyer + ABI.accLamportsOffset)).toNat
+          (t.readU64 (c.buyer + ABI.accLamportsOffset)).toNat + paidAll s c sp price
             = (s.readU64 (c.buyer + ABI.accLamportsOffset)).toNat
               + (s.readU64 (c.asset + ABI.accLamportsOffset)).toNat ∧
+          paidTo c c.treasury (restIn s d price) = 0 ∧
+          (sp.t2 ≠ c.buyer → (t.readU64 (sp.t2 + ABI.accLamportsOffset)).toNat
+            = (s.readU64 (sp.t2 + ABI.accLamportsOffset)).toNat + (cutIn s d price 1).toNat) ∧
+          (sp.t3 ≠ c.buyer → (t.readU64 (sp.t3 + ABI.accLamportsOffset)).toNat
+            = (s.readU64 (sp.t3 + ABI.accLamportsOffset)).toNat + (cutIn s d price 2).toNat) ∧
+          (sp.t4 ≠ c.buyer → (t.readU64 (sp.t4 + ABI.accLamportsOffset)).toNat
+            = (s.readU64 (sp.t4 + ABI.accLamportsOffset)).toNat + (cutIn s d price 3).toNat) ∧
           t.readU64 (c.asset + ABI.accLamportsOffset) = 0 ∧
           ∀ x : UInt64, c.buyer.toNat ≤ x.toNat →
             (x.toNat < c.buyer.toNat + 72 ∨ c.buyer.toNat + 80 ≤ x.toNat) →
+            (x.toNat < sp.t2.toNat + 72 ∨ sp.t2.toNat + 80 ≤ x.toNat) →
+            (x.toNat < sp.t3.toNat + 72 ∨ sp.t3.toNat + 80 ≤ x.toNat) →
+            (x.toNat < sp.t4.toNat + 72 ∨ sp.t4.toNat + 80 ≤ x.toNat) →
             (x.toNat < c.asset.toNat + 72 ∨ c.asset.toNat + 80 ≤ x.toNat) → t.mem x = s.mem x) := by
-  obtain ⟨c, hc, t0, s3, number, hpm, -, hrun⟩ :=
-    claim_around_its_calls a0 n progId ixPtr ixLen s s' h
-  refine ⟨c, hc, fun hs hl hm hown => ?_⟩
-  obtain ⟨Lt, hroom, hstack, hlt', wh, hup, -, -⟩ := hrun hs hl
-  have hown' : c.treasury.toNat = c.buyer.toNat := by rw [hown]
-  have L := layout hc hs
-  have l1 := L.drop
-  have l2 := L.auth
-  have l4 := L.collection
-  have l5 := L.asset
-  have l6 := L.sysProg
-  have l7 := L.coreProg
-  have l8 := L.top
-  have hlt := c.auth.toNat_lt
-  have hd := dataPtr_toNat (A := c.drop) (by omega)
-  -- the sweep; there is no payment
-  obtain ⟨t1, hmint, hsp1, hsp2, -, hb, hz, hfr, -⟩ :=
-    payAndMint_moves_to_mint hpm Lt (by omega) hstack
-      (isSystem_of_frame hc.system (by omega) fun y hy _ => hup y (by omega)) (hm.of_handler wh)
-  replace hb := hb hown
-  -- the drop's data is as it was
-  have hdrop : ∀ k : UInt64, k.toNat < 352 →
-      t1.mem (c.drop + 88 + k) = t0.mem (c.drop + 88 + k) :=
-    fun k hk => hfr _ (by aw) (by aw) (by aw) (by aw)
-  obtain ⟨u, v, accs, data, dataLen, hcall, -, -, -, hupu, -, r1, -, -, -, -, -⟩ := mint_run hmint
-    (hlt'.of_frame (hdrop 9 (by decide)) (hdrop 10 (by decide))) (by omega) (by omega)
-  have hbump : t1.readU8 (AccountView.dataPtr c.drop + offBump)
-      = s.readU8 (AccountView.dataPtr c.drop + offBump) :=
-    (hdrop 8 (by decide)).trans (hup _ (by show _ ≤ (c.drop + 88 + 8).toNat; aw))
-  rw [hbump] at hcall
-  -- minting, up to its call, writes only to the stack: the lamports are as the sweep left them
-  have hlamU : ∀ A : UInt64, c.buyer.toNat ≤ A.toNat → A.toNat + 80 ≤ 2 ^ 64 →
-      u.readU64 (A + ABI.accLamportsOffset) = t1.readU64 (A + ABI.accLamportsOffset) :=
-    fun A h1 h2 => lamports_congr h2 fun y hy _ => hupu y (by omega)
-  -- and up to its calls a claim writes only below the accounts
-  have hlamS : ∀ A : UInt64, c.buyer.toNat ≤ A.toNat → A.toNat + 80 ≤ 2 ^ 64 →
-      t0.readU64 (A + ABI.accLamportsOffset) = s.readU64 (A + ABI.accLamportsOffset) :=
-    fun A h1 h2 => lamports_congr h2 fun y hy _ => hup y (by omega)
-  refine ⟨u, v, accs, data, dataLen, hcall, r1, ?_, ?_, fun x hx h1 h2 => ?_⟩
-  · rw [hlamU c.buyer (Nat.le_refl _) (by omega), hb, hlamS c.buyer (Nat.le_refl _) (by omega),
-      hlamS c.asset (by omega) (by omega)]
-  · rw [hlamU c.asset (by omega) (by omega)]; exact hz
-  · exact ((hupu x (by omega)).trans (hfr x (by omega) h1 (by omega) h2)).trans (hup x hx)
+  obtain ⟨c, hc, hmoves⟩ := VerifyPayment.claim_moves_the_lamports a0 n progId ixPtr ixLen s s' h
+  refine ⟨c, hc, fun sp hsp hs hl hm hown => ?_⟩
+  obtain ⟨t, t', accs, data, dataLen, hcall, hacc, -, -, h2, h3, h4, hb, hz, -, -, -, -, hfr⟩ :=
+    hmoves sp hsp hs hl hm
+  refine ⟨t, t', accs, data, dataLen, hcall, hacc, hb, by unfold paidTo; rw [if_pos hown], h2, h3,
+    h4, hz, fun x hx g1 g2 g3 g4 g5 => hfr x hx g1 ?_ g2 g3 g4 g5⟩
+  rw [hown]; exact g1
 
-/-- **With nothing at the new asset's address, a claim by the treasury moves nothing at all**, and
-nothing is assumed of the System program: there is no call to it
-(`LeanDrop.VerifyFrame.payAndMint_own_eq_mint`: the buyer has no one to pay and there is nothing to
-sweep, whatever the price). On the machine a claim runs on, on a drop whose lengths are a drop's: a
-claim that goes through, whose treasury is its buyer, and which found no lamports at the asset's
-address, made its call to Metaplex Core in a state `t` where every byte of the instruction's accounts
-is as it was when the claim began: the lamports of all of them among the rest. -/
+/-- **With nothing at the new asset's address, a claim whose buyer pays no one moves nothing at all**,
+and nothing is assumed of the System program: there is no call to it
+(`LeanDrop.VerifyFrame.payAndMint_unpaid_eq_mint`: each of the drop's treasuries is the buyer or is
+owed nothing, `paidAll` being 0, and there is nothing to sweep, whatever the price). That is a claim by
+the treasury of a drop with one treasury, or a free claim. On the machine a claim runs on, on a drop
+whose lengths are a drop's: a claim that goes through, whose buyer pays no one, and which found no
+lamports at the asset's address, made its call to Metaplex Core in a state `t` where every byte of the
+instruction's accounts is as it was when the claim began: the lamports of all of them among the
+rest. -/
 theorem claim_moves_nothing (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
     (ixLen : UInt64) (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
-    ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧
-      (Setting s c → Lengths s (AccountView.dataPtr c.drop) → c.treasury = c.buyer →
+    ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧ ∀ sp : Splits, SplitChecked s c sp →
+      (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) →
+        paidAll s c sp (s.readU64 (AccountView.dataPtr c.drop + offPrice)) = 0 →
         s.readU64 (c.asset + ABI.accLamportsOffset) = 0 →
         ∃ (t t' : SvmState) (accs data dataLen : UInt64),
           coreCreateSigned accs data dataLen (AccountView.keyPtr c.drop)
             (s.readU8 (AccountView.dataPtr c.drop + offBump)) t = .ok () t' ∧
           t.readU64 (accs + 8) = c.asset ∧
           ∀ x : UInt64, c.buyer.toNat ≤ x.toNat → t.mem x = s.mem x) := by
-  obtain ⟨c, hc, t0, s3, number, hpm, -, hrun⟩ :=
-    claim_around_its_calls a0 n progId ixPtr ixLen s s' h
-  refine ⟨c, hc, fun hs hl hown hnone => ?_⟩
-  obtain ⟨Lt, hroom, hstack, hlt', wh, hup, -, -⟩ := hrun hs hl
-  have L := layout hc hs
+  obtain ⟨c, hc, hrun⟩ := claim_around_its_calls a0 n progId ixPtr ixLen s s' h
+  refine ⟨c, hc, fun sp hsp hs hl hpaid hnone => ?_⟩
+  obtain ⟨t0, s3, number, hpm, -, Lt, hroom, hstack, hlt', wh, hup, -⟩ := hrun sp hsp hs hl
+  have L := layout hc hsp hs
   have l1 := L.drop
   have l2 := L.auth
+  have l3 := L.treasury
   have l4 := L.collection
   have l5 := L.asset
   have l6 := L.sysProg
@@ -219,7 +202,9 @@ theorem claim_moves_nothing (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
   have hnone' : t0.readU64 (c.asset + ABI.accLamportsOffset) = 0 := by
     rw [← hnone]
     exact lamports_congr (by omega) fun y hy _ => hup y (by omega)
-  rw [payAndMint_own_eq_mint hown hnone'] at hpm
+  have hpaid' : paidAll t0 c sp (s.readU64 (AccountView.dataPtr c.drop + offPrice)) = 0 := by
+    rw [(cuts_of_frame L hup _).2.2.2.2]; exact hpaid
+  rw [payAndMint_unpaid_eq_mint hpaid' hnone'] at hpm
   obtain ⟨u, v, accs, data, dataLen, hcall, -, -, -, hupu, -, r1, -, -, -, -, -⟩ :=
     mint_run hpm hlt' (by omega) (by omega)
   have hbump : t0.readU8 (AccountView.dataPtr c.drop + offBump)
@@ -230,13 +215,16 @@ theorem claim_moves_nothing (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
 
 /-! ## With Core as modelled -/
 
-/-- What a claim that goes through leaves, with Core as modelled, when its treasury is its buyer: `s`
-is the state the claim began in and `s'` the state it ended in. It is `LeanDrop.VerifyCore.Claimed`
-with no price in it: the buyer is not the less for one, and no treasury is the more.
+/-- What a claim that goes through leaves, with Core as modelled, when its first treasury is its
+buyer: `s` is the state the claim began in and `s'` the state it ended in, `sp` the drop's other
+treasuries as the claim's checks found them. It is `LeanDrop.VerifyCore.Claimed` with no amount of its
+own in it: the buyer is not the less for its own share, and is the less only for the other treasuries'
+(`paidAll`), each of which is the more for its own. On a drop with one treasury that is nothing: no
+price is in it, and no treasury is the more.
 
 As there, `owner`, `len` and `data` now hold without the model of Core
-(`LeanDrop.VerifyNft.claim_leaves_the_nft`, which is of both kinds of claim). -/
-structure Claimed (r : UInt64) (s s' : SvmState) (c : ClaimAccounts) : Prop where
+(`LeanDrop.VerifyNft.claim_leaves_the_nft`, which is of every kind of claim). -/
+structure Claimed (r : UInt64) (s s' : SvmState) (c : ClaimAccounts) (sp : Splits) : Prop where
   /-- What the model's `createAsset` went through on. The asset's address had no data and was the
   System program's; and it held no lamports when Core was called, the claim having sent the buyer
   whatever was there (`LeanDrop.VerifyFrame.claim_sweeps_the_asset`). -/
@@ -265,12 +253,30 @@ structure Claimed (r : UInt64) (s s' : SvmState) (c : ClaimAccounts) : Prop wher
   asset_lamports : s'.readU64 (c.asset + ABI.accLamportsOffset)
     = CoreModel.rent r (75 + (nftName s (AccountView.dataPtr c.drop)).length
         + (nftUri s (AccountView.dataPtr c.drop)).length).toUInt64 + CoreModel.assetFee
-  /-- The buyer has what it had and what was at the asset's address, less what the asset now holds,
-  and less nothing else: the drop's price is not in this. -/
+  /-- The buyer has what it had and what was at the asset's address, less what it paid the other
+  treasuries and what the asset now holds, and less nothing else: its own share is not in this. -/
   buyer_lamports : (s'.readU64 (c.buyer + ABI.accLamportsOffset)).toNat
+      + paidAll s c sp (s.readU64 (AccountView.dataPtr c.drop + offPrice))
       + (s'.readU64 (c.asset + ABI.accLamportsOffset)).toNat
     = (s.readU64 (c.buyer + ABI.accLamportsOffset)).toNat
       + (s.readU64 (c.asset + ABI.accLamportsOffset)).toNat
+  /-- and its own share is nothing of what it paid -/
+  own : paidTo c c.treasury
+    (restIn s (AccountView.dataPtr c.drop) (s.readU64 (AccountView.dataPtr c.drop + offPrice))) = 0
+  /-- Each other treasury that is not the buyer has its amount more. -/
+  others_lamports :
+    (sp.t2 ≠ c.buyer → (s'.readU64 (sp.t2 + ABI.accLamportsOffset)).toNat
+      = (s.readU64 (sp.t2 + ABI.accLamportsOffset)).toNat
+        + (cutIn s (AccountView.dataPtr c.drop) (s.readU64 (AccountView.dataPtr c.drop + offPrice))
+            1).toNat) ∧
+    (sp.t3 ≠ c.buyer → (s'.readU64 (sp.t3 + ABI.accLamportsOffset)).toNat
+      = (s.readU64 (sp.t3 + ABI.accLamportsOffset)).toNat
+        + (cutIn s (AccountView.dataPtr c.drop) (s.readU64 (AccountView.dataPtr c.drop + offPrice))
+            2).toNat) ∧
+    (sp.t4 ≠ c.buyer → (s'.readU64 (sp.t4 + ABI.accLamportsOffset)).toNat
+      = (s.readU64 (sp.t4 + ABI.accLamportsOffset)).toNat
+        + (cutIn s (AccountView.dataPtr c.drop) (s.readU64 (AccountView.dataPtr c.drop + offPrice))
+            3).toNat)
   /-- The collection counts one more minted, -/
   minted : (s'.readU32 (collCounts s (AccountView.dataPtr c.collection))).toNat
     = (s.readU32 (collCounts s (AccountView.dataPtr c.collection))).toNat + 1
@@ -283,10 +289,10 @@ structure Claimed (r : UInt64) (s s' : SvmState) (c : ClaimAccounts) : Prop wher
     x.toNat < c.collection.toNat + 88 + lenOf s c.collection →
     (x.toNat < (collCounts s (AccountView.dataPtr c.collection)).toNat ∨
       (collCounts s (AccountView.dataPtr c.collection)).toNat + 8 ≤ x.toNat) → s'.mem x = s.mem x
-  /-- And of all its accounts, the seven entries and the reference back between the authority's and
-  the collection's, a claim changes only: the asset's owner, lamports, length and data; the lamports
-  of the buyer; the collection's two counts; and the drop's `minted` and `collected`. There is no
-  treasury's range to leave out, apart from the buyer's. -/
+  /-- And of all its first eight accounts, the seven entries and the reference back between the
+  authority's and the collection's, a claim changes only: the asset's owner, lamports, length and data;
+  the lamports of the buyer; the collection's two counts; and the drop's `minted` and `collected`.
+  There is no first treasury's range to leave out, apart from the buyer's. -/
   rest : ∀ x : UInt64, c.buyer.toNat ≤ x.toNat →
     x.toNat < c.coreProg.toNat + lenOf s c.coreProg + 10336 →
     (x.toNat < c.asset.toNat + 40 ∨ c.asset.toNat + 88
@@ -298,59 +304,62 @@ structure Claimed (r : UInt64) (s s' : SvmState) (c : ClaimAccounts) : Prop wher
     (x.toNat < (AccountView.dataPtr c.drop).toNat + 32 ∨
       (AccountView.dataPtr c.drop).toNat + 48 ≤ x.toNat) → s'.mem x = s.mem x
 
-/-- A claim whose treasury is its buyer left `Claimed`. -/
+/-- A claim whose first treasury is its buyer left `Claimed`. -/
 theorem _root_.LeanDrop.VerifyCore.Minted.own {r : UInt64} {s s' : SvmState} {c : ClaimAccounts}
-    (M : Minted r s s' c) (hown : c.treasury = c.buyer) : Claimed r s s' c :=
+    {sp : Splits} (M : Minted r s s' c sp) (hown : c.treasury = c.buyer) : Claimed r s s' c sp :=
   ⟨M.asset_was_new, M.collection_was_cores, M.authority, M.owner, M.len, M.data, M.asset_lamports,
-    M.buyer_lamports_own hown, M.minted, M.held, M.collection_rest,
+    M.buyer_lamports, by unfold paidTo; rw [if_pos hown], M.others_lamports, M.minted, M.held,
+    M.collection_rest,
     fun x h1 h2 h3 h4 h5 h6 => M.rest x h1 h2 h3 h4 (by rw [hown]; exact h4) h5 h6⟩
 
-/-- **A claim by the treasury, end to end, with Core as modelled.** On the machine a claim runs on
-(`Setting`), on a drop whose lengths are a drop's (`Lengths`), with the System program as lean-svm
+/-- **A claim by the first treasury, end to end, with Core as modelled.** On the machine a claim runs
+on (`Setting`), on a drop whose lengths are a drop's (`Lengths`), with the System program as lean-svm
 models it and Metaplex Core as `LeanDrop.CoreModel` models it (`CoreModelled`), a claim that goes
-through passed its checks and, its treasury being its buyer, left (`Claimed`), in the state `s'` it
-ends in and against the state `s` it began in:
+through passed its checks and, its first treasury being its buyer, left (`Claimed`), in the state `s'`
+it ends in and against the state `s` it began in:
 
 * the new asset's account as any claim leaves it: Core's, an asset owned by the buyer, in the drop's
   collection, named the drop's prefix and the NFT's number, with the drop's URI prefix, the number and
   `.json` as its URI (`LeanDrop.VerifyCore.assetV1`), and holding its rent and Core's fee;
-* the buyer holding what it had and what was at the asset's address, less what the asset now holds,
-  as numbers with no subtraction. The drop's price is not in that equation: the buyer paid for the
-  account Core made, and paid no one the price;
+* the buyer holding what it had and what was at the asset's address, less what it paid the other
+  treasuries and what the asset now holds, as numbers with no subtraction. Its own share is not in
+  that equation: on a drop with one treasury it paid for the account Core made, and paid no one the
+  price;
+* each other treasury the more by its amount;
 * the collection counting one more minted and one more held, and otherwise as it was;
-* and nothing else changed of the instruction's accounts but the drop's two counts.
+* and nothing else changed of the first eight accounts but the drop's two counts.
 
 What is assumed is what `LeanDrop.VerifyCore.claim_makes_the_nft` assumes, for the reasons given
-there, and that the treasury is the buyer in place of that it is not: among them `DistinctAccounts`
-of the claim's eight accounts (no two full entries of its input hold the same address) and
-`CollectionFits`. Nothing more is assumed for the account named twice: the fourth entry is then a
-reference back to the first, which is not a full entry, and Core is given the same six accounts in
-either kind of claim, the treasury not among them.
+there, and that the first treasury is the buyer in place of that no treasury is: among them
+`DistinctAccounts` of the claim's first eight accounts (no two full entries of its input hold the same
+address) and `CollectionFits`. Nothing more is assumed for the account named twice: the fourth entry is
+then a reference back to the first, which is not a full entry, and Core is given the same six accounts
+in every kind of claim, no treasury among them but the buyer.
 
 This is about Core *as modelled*, and about a claim that goes through: it says what such a claim
 left, not that a claim goes through. -/
 theorem claim_makes_the_nft (r : UInt64) (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
     (ixLen : UInt64) (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
-    ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧
-      (Setting s c → Lengths s (AccountView.dataPtr c.drop) → SystemModelled s → CoreModelled r s →
-        DistinctAccounts s a0 8 →
-        CollectionFits s c.collection → c.treasury = c.buyer → Claimed r s s' c) := by
+    ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧ ∀ sp : Splits, SplitChecked s c sp →
+      (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → SystemModelled s →
+        CoreModelled r s → DistinctAccounts s a0 8 →
+        CollectionFits s c.collection → c.treasury = c.buyer → Claimed r s s' c sp) := by
   obtain ⟨c, hc, hmints⟩ := claim_mints r a0 n progId ixPtr ixLen s s' h
-  exact ⟨c, hc, fun hs hl hsys hcorem hdist hfits hown =>
-    (hmints hs hl hsys hcorem hdist hfits).own hown⟩
+  exact ⟨c, hc, fun sp hsp hs hl hsys hcorem hdist hfits hown =>
+    (hmints sp hsp hs hl hsys hcorem hdist hfits).own hown⟩
 
 /-! ## The drop still counts it -/
 
-/-- **A claim by the treasury is counted as any other**: the drop's `minted` goes up by one, to no
-more than the cap, and its `collected` by the drop's price, though no price was paid. This is
-`LeanDrop.VerifyWrites.claim_is_the_model's`, which is about every claim, said of this kind: that the
-treasury is the buyer changes nothing in it, and is not used in its proof.
+/-- **A claim by the first treasury is counted as any other**: the drop's `minted` goes up by one, to
+no more than the cap, and its `collected` by the drop's price, though that treasury's share was not
+paid. This is `LeanDrop.VerifyWrites.claim_is_the_model's`, which is about every claim, said of this
+kind: that the treasury is the buyer changes nothing in it, and is not used in its proof.
 
 So `collected` is what the drop's claims would have paid at its price, and not a count of lamports
 that moved: over a drop's life it is the price times the number minted
-(`LeanDrop.VerifyHistory.History.counts`), and the treasury's lamports went up by the price for each
-claim whose buyer was someone else (`LeanDrop.VerifyPayment.claim_collects_what_the_treasury_got`)
-and by nothing for each of its own (`claim_moves_the_lamports`). -/
+(`LeanDrop.VerifyHistory.History.counts`), and each treasury's lamports went up by its amount for each
+claim whose buyer was someone else (`LeanDrop.VerifyPayment.claim_pays_the_split`) and by nothing for
+each of its own (`claim_moves_the_lamports`). -/
 theorem claim_counts_the_price (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
     (ixLen : UInt64) (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧
@@ -367,20 +376,22 @@ theorem claim_counts_the_price (a0 : AccountView) (n : UInt64) (progId ixPtr : P
 
 /-! ## It is a step of a drop's life -/
 
-/-- **A claim by the treasury is a step of a drop's life**, as any claim is:
-`LeanDrop.VerifyHistory.Claims` asks nothing of which account the treasury is, so a claim that goes
-through with the treasury its buyer, on the machine a claim runs on, is a `Claims` of what the drop's
-account held before it and after. Histories are made of such steps, so `History.terms`,
+/-- **A claim by a treasury is a step of a drop's life**, as any claim is:
+`LeanDrop.VerifyHistory.Claims` asks nothing of which accounts the treasuries are, so a claim that goes
+through with the first treasury its buyer, on the machine a claim runs on, is a `Claims` of what the
+drop's account held before it and after. Histories are made of such steps, so `History.terms`,
 `History.counts`, `History.is_the_model's`, `History.numbered` and `Steps.sold_out` are theorems about
-histories with claims of both kinds in them, as they stand. -/
+histories with claims of every kind in them, as they stand. -/
 theorem claim_is_a_step {a0 : AccountView} {n : UInt64} {progId ixPtr : Ptr} {ixLen : UInt64}
-    {s s' : SvmState} {c : ClaimAccounts} (h : claim a0 n progId ixPtr ixLen s = .ok () s')
-    (hc : ClaimChecked s a0 progId c) (_hown : c.treasury = c.buyer) (hs : Setting s c)
+    {s s' : SvmState} {c : ClaimAccounts} {sp : Splits}
+    (h : claim a0 n progId ixPtr ixLen s = .ok () s')
+    (hc : ClaimChecked s a0 progId c) (_hown : c.treasury = c.buyer) (hsp : SplitChecked s c sp)
+    (hs : Setting s c sp)
     (hm : SystemModelled s ∨ (s.readU64 (AccountView.dataPtr c.drop + offPrice) = 0 ∧
       s.readU64 (c.asset + ABI.accLamportsOffset) = 0)) :
-    VerifyHistory.Claims (s.readBytes (AccountView.dataPtr c.drop) 352)
-      (s'.readBytes (AccountView.dataPtr c.drop) 352) :=
-  ⟨a0, n, progId, ixPtr, ixLen, s, s', c, h, hc, hs, hm, rfl, rfl⟩
+    VerifyHistory.Claims (s.readBytes (AccountView.dataPtr c.drop) 560)
+      (s'.readBytes (AccountView.dataPtr c.drop) 560) :=
+  ⟨a0, n, progId, ixPtr, ixLen, s, s', c, sp, h, hc, hsp, hs, hm, rfl, rfl⟩
 
 /-! ## What is assumed can be so
 
@@ -393,39 +404,39 @@ a claim goes through. That is a longer run, of the whole of `claim`.) -/
 
 /-- The bytes of an instruction's input that are not zero: seven full entries and, in the fourth
 place, the 8 bytes of a reference back to the first, which are zeros. Each entry is where the one
-before it ends: 10336 bytes on from an entry with no data, 10688 from the drop's, which has 352 bytes,
+before it ends: 10336 bytes on from an entry with no data, 10896 from the drop's, which has 560 bytes,
 8 from the reference, and 10392 from the collection's, which has 49. Each of the seven full entries
 has an address of its own: the first byte of it is 1 for the buyer, 2 for the drop, 3 for the
 authority, 4 for the collection and 5 for the asset, the System program's is all zeros, and Metaplex
-Core's is Core's. -/
+Core's is Core's. The drop has one treasury, the buyer, with all of the price (100 percent). -/
 def ownBytes : List (UInt64 × UInt8) :=
   [ -- the buyer, at 0x400000008: a full entry, which signed, with an address that begins with 1
     (17179869192, 0xFF), (17179869193, 1), (17179869200, 1),
-    -- the drop: a full entry, writable, with an address that begins with 2, of 352 bytes, opened
-    -- ("LEANDROP"), and recording the buyer's address as its treasury's and the collection's as its
-    -- collection's
-    (17179879528, 0xFF), (17179879530, 1), (17179879536, 2), (17179879608, 0x60),
-    (17179879609, 0x01),
+    -- the drop: a full entry, writable, with an address that begins with 2, of 560 bytes, opened
+    -- ("LEANDROP"), recording the buyer's address as its treasury's and the collection's as its
+    -- collection's, and one treasury with a share of 100
+    (17179879528, 0xFF), (17179879530, 1), (17179879536, 2), (17179879608, 0x30),
+    (17179879609, 0x02),
     (17179879616, 0x4c), (17179879617, 0x45), (17179879618, 0x41), (17179879619, 0x4e),
     (17179879620, 0x44), (17179879621, 0x52), (17179879622, 0x4f), (17179879623, 0x50),
-    (17179879664, 1), (17179879696, 4),
+    (17179879664, 1), (17179879696, 4), (17179880064, 100), (17179880068, 1),
     -- the authority, with an address that begins with 3
-    (17179890216, 0xFF), (17179890224, 3),
-    -- the fourth entry, at 17179900552, is the reference back to account 0: its first byte is 0
+    (17179890424, 0xFF), (17179890432, 3),
+    -- the fourth entry, at 17179900760, is the reference back to account 0: its first byte is 0
     -- the collection, with an address that begins with 4, of 49 bytes; the asset, with one that
     -- begins with 5; the System program, whose address is zeros
-    (17179900560, 0xFF), (17179900568, 4), (17179900640, 49), (17179910952, 0xFF),
-    (17179910960, 5), (17179921288, 0xFF),
+    (17179900768, 0xFF), (17179900776, 4), (17179900848, 49), (17179911160, 0xFF),
+    (17179911168, 5), (17179921496, 0xFF),
     -- Metaplex Core, and its address
-    (17179931624, 0xFF),
-    (17179931632, 0xaf), (17179931633, 0x54), (17179931634, 0xab), (17179931635, 0x10),
-    (17179931636, 0xbd), (17179931637, 0x97), (17179931638, 0xa5), (17179931639, 0x42),
-    (17179931640, 0xa0), (17179931641, 0x9e), (17179931642, 0xf7), (17179931643, 0xb3),
-    (17179931644, 0x98), (17179931645, 0x89), (17179931646, 0xdd), (17179931647, 0x0c),
-    (17179931648, 0xd3), (17179931649, 0x94), (17179931650, 0xa4), (17179931651, 0xcc),
-    (17179931652, 0xe9), (17179931653, 0xdf), (17179931654, 0xa6), (17179931655, 0xcd),
-    (17179931656, 0xc9), (17179931657, 0x7e), (17179931658, 0xbe), (17179931659, 0x2d),
-    (17179931660, 0x23), (17179931661, 0x5b), (17179931662, 0xa7), (17179931663, 0x48) ]
+    (17179931832, 0xFF),
+    (17179931840, 0xaf), (17179931841, 0x54), (17179931842, 0xab), (17179931843, 0x10),
+    (17179931844, 0xbd), (17179931845, 0x97), (17179931846, 0xa5), (17179931847, 0x42),
+    (17179931848, 0xa0), (17179931849, 0x9e), (17179931850, 0xf7), (17179931851, 0xb3),
+    (17179931852, 0x98), (17179931853, 0x89), (17179931854, 0xdd), (17179931855, 0x0c),
+    (17179931856, 0xd3), (17179931857, 0x94), (17179931858, 0xa4), (17179931859, 0xcc),
+    (17179931860, 0xe9), (17179931861, 0xdf), (17179931862, 0xa6), (17179931863, 0xcd),
+    (17179931864, 0xc9), (17179931865, 0x7e), (17179931866, 0xbe), (17179931867, 0x2d),
+    (17179931868, 0x23), (17179931869, 0x5b), (17179931870, 0xa7), (17179931871, 0x48) ]
 
 /-- A machine holding that input, with the stack where lean-svm puts it, the System program as
 lean-svm models it and Metaplex Core as `LeanDrop.CoreModel` models it, at `r` lamports of rent a
@@ -435,8 +446,8 @@ def ownMachine (r : UInt64) : SvmState :=
 
 /-- The accounts a claim's checks find in it: the treasury is the buyer. -/
 def ownAccounts : ClaimAccounts :=
-  ⟨17179869192, 17179879528, 17179890216, 17179869192, 17179900560, 17179910952, 17179921288,
-    17179931624⟩
+  ⟨17179869192, 17179879528, 17179890424, 17179869192, 17179900768, 17179911160, 17179921496,
+    17179931832⟩
 
 theorem ownMachine_mem (r : UInt64) : (ownMachine r).mem = (ownMachine 0).mem := rfl
 
@@ -468,7 +479,8 @@ local macro "compute" r:term : tactic =>
 /-- **A claim's checks can pass with the treasury the buyer, on the machine a claim runs on, with
 everything else these theorems assume.** For any rent `r`, there are a state of lean-svm's machine and
 accounts of which all of these hold at once: `ClaimChecked`, with the treasury the buyer and so the
-fourth entry of the input a reference back to the first; `Setting`; `Lengths`; `SystemModelled`;
+fourth entry of the input a reference back to the first; `SplitChecked`, of a drop with one treasury,
+so that the buyer is in the other three places; `Setting`; `Lengths`; `SystemModelled`;
 `CoreModelled`; `DistinctAccounts` of the input's eight entries; and `CollectionFits`. Those are the
 hypotheses of `claim_makes_the_nft`, and among them those of every other theorem here.
 
@@ -479,14 +491,14 @@ full entry, and so is no second entry with the buyer's address.
 The state is written out (`ownBytes`), and each of the conditions is computed on it by Lean's kernel:
 `decide`, not `native_decide`. -/
 theorem checked_setting_can_hold (r : UInt64) :
-    ∃ (s : SvmState) (a0 : AccountView) (progId : Ptr) (c : ClaimAccounts),
-      ClaimChecked s a0 progId c ∧ c.treasury = c.buyer ∧ Setting s c ∧
+    ∃ (s : SvmState) (a0 : AccountView) (progId : Ptr) (c : ClaimAccounts) (sp : Splits),
+      ClaimChecked s a0 progId c ∧ c.treasury = c.buyer ∧ SplitChecked s c sp ∧ Setting s c sp ∧
       Lengths s (AccountView.dataPtr c.drop) ∧ SystemModelled s ∧ CoreModelled r s ∧
       DistinctAccounts s a0 8 ∧
       CollectionFits s c.collection := by
   have hdist : DistinctAccounts (ownMachine r) 17179869192 8 := by
-    refine distinctAccounts_of_entries (l := [17179879528, 17179890216, 17179900552, 17179900560,
-      17179910952, 17179921288, 17179931624]) ?_ ?_
+    refine distinctAccounts_of_entries (l := [17179879528, 17179890424, 17179900760, 17179900768,
+      17179911160, 17179921496, 17179931832]) ?_ ?_
     · refine ⟨follows_full ?_ ?_, follows_full ?_ ?_, follows_full ?_ ?_,
         follows_reference (i := 0) ⟨?_, ?_⟩ ?_, follows_full ?_ ?_, follows_full ?_ ?_,
         follows_full ?_ ?_,
@@ -499,21 +511,36 @@ theorem checked_setting_can_hold (r : UInt64) :
         | (intro _ _ hk; exact absurd hk.1 (by compute r))
         | (intro hf _; exact absurd hf (by compute r))
         | (intro _ hf; exact absurd hf (by compute r))
-  refine ⟨ownMachine r, 17179869192, 0, ownAccounts, ?_, rfl, ?_, ⟨?_, ?_⟩,
+  have hcount : ((ownMachine r).readU8 (AccountView.dataPtr ownAccounts.drop + offTreasuries)).toUInt64
+      = 1 := by compute r
+  have hlim : ((ownMachine r).readU32 (AccountView.dataPtr ownAccounts.drop + offLimit)).toUInt64
+      = 0 := by compute r
+  have n2 : ¬ ((ownMachine r).readU8 (AccountView.dataPtr ownAccounts.drop + offTreasuries)).toUInt64
+      ≥ 2 := by rw [hcount]; decide
+  have n3 : ¬ ((ownMachine r).readU8 (AccountView.dataPtr ownAccounts.drop + offTreasuries)).toUInt64
+      ≥ 3 := by rw [hcount]; decide
+  have n4 : ¬ ((ownMachine r).readU8 (AccountView.dataPtr ownAccounts.drop + offTreasuries)).toUInt64
+      ≥ 4 := by rw [hcount]; decide
+  refine ⟨ownMachine r, 17179869192, 0, ownAccounts, ⟨17179869192, 17179869192, 17179869192⟩, ?_,
+    rfl, ⟨⟨ownAccounts.coreProg, Or.inl ⟨hlim, rfl⟩, ⟨?_, fun _ => rfl, fun _ => rfl, fun _ => rfl⟩⟩⟩,
+    ?_, ⟨?_, ?_⟩,
     (VerifyCore.modelled_with_handler r (ownMachine 0)).1,
     (VerifyCore.modelled_with_handler r (ownMachine 0)).2, hdist, ?_⟩
   · refine ⟨⟨rfl, ?_⟩, ⟨follows_full ?_ ?_, ?_⟩, ⟨follows_full ?_ ?_, ?_⟩,
-      Or.inr ⟨rfl, 17179900552, follows_full ?_ ?_, ⟨?_, ?_⟩, ?_⟩, ?_,
+      Or.inr ⟨rfl, 17179900760, follows_full ?_ ?_, ⟨?_, ?_⟩, ?_⟩, ?_,
       ⟨follows_full ?_ ?_, ?_⟩, ⟨follows_full ?_ ?_, ?_⟩, ⟨follows_full ?_ ?_, ?_⟩, ?_,
       ⟨?_, ⟨?_, ?_, ?_, ?_⟩, ?_, ?_⟩, ⟨?_, ?_, ?_, ?_⟩, ⟨?_, ?_, ?_, ?_⟩,
       ⟨?_, ?_, ?_, ?_⟩, ⟨?_, ?_, ?_, ?_⟩⟩
     all_goals first | decide | compute r
+  · unfold others
+    rw [if_neg n2]
+    trivial
   · refine ⟨?_, ?_, ?_, ?_⟩
     · intro A hA
       simp only [List.mem_cons, List.mem_nil_iff, or_false] at hA
-      rcases hA with rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> compute r
+      rcases hA with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> compute r
     · decide
-    · show 1552 ≤ (0x200001000 : UInt64).toNat
+    · show 2152 ≤ (0x200001000 : UInt64).toNat
       decide
     · show (0x200001000 : UInt64).toNat ≤ (17179869192 : UInt64).toNat
       decide
