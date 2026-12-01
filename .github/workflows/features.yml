@@ -1,6 +1,6 @@
 # Once a week, and when asked: do the tests still run under the runtime features mainnet has on? Mainnet
 # activates new ones from time to time, and the tests' list of them is kept by hand (`SINCE_LITESVM` in
-# tests/src/main.rs). This fails, which GitHub reports to the repository's owners, when mainnet has one on
+# contract/tests/src/main.rs). This fails, which GitHub reports to the repository's owners, when mainnet has one on
 # that the tests do not.
 name: features
 on:
@@ -12,6 +12,9 @@ permissions:
 jobs:
   features:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: contract
     steps:
       - uses: actions/checkout@v4
       - uses: actions/cache@v4
@@ -19,8 +22,8 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            tests/target
-          key: tests-${{ hashFiles('tests/Cargo.lock') }}
+            contract/tests/target
+          key: tests-${{ hashFiles('contract/tests/Cargo.lock') }}
       - name: The tests' features beside mainnet's
         run: make features | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash -o pipefail {0}

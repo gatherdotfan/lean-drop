@@ -1,4 +1,4 @@
-# Checks every proof and builds the program on Linux and on macOS, then compares the two builds byte for
+# The contract (contract/). Checks every proof and builds the program on Linux and on macOS, then compares the two builds byte for
 # byte: the program a commit gives must not depend on the machine that built it, or nobody could check
 # that a deployed program is this source's (`make onchain`). On Linux it then runs the program: the
 # LiteSVM checks beside the real Metaplex Core (`make test`), and the compiled program beside the Lean
@@ -19,6 +19,9 @@ jobs:
           - { os: ubuntu-latest, name: linux }
           - { os: macos-latest, name: macos }
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: contract
     outputs:
       linux: ${{ steps.hash.outputs.linux }}
       macos: ${{ steps.hash.outputs.macos }}
@@ -48,7 +51,7 @@ jobs:
         if: matrix.name == 'linux'
         uses: actions/cache@v4
         with:
-          path: tests/fixtures
+          path: contract/tests/fixtures
           key: mpl-core-${{ github.run_id }}
           restore-keys: mpl-core-
       - name: The tests' Rust
@@ -58,8 +61,8 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            tests/target
-          key: tests-${{ hashFiles('tests/Cargo.lock') }}
+            contract/tests/target
+          key: tests-${{ hashFiles('contract/tests/Cargo.lock') }}
       - name: The program beside the real Metaplex Core
         if: matrix.name == 'linux'
         run: |

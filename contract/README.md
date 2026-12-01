@@ -1,0 +1,1106 @@
+# Lean Drop
+
+A fixed-price drop of [Metaplex Core](https://developers.metaplex.com/core) NFTs on Solana, **written in
+Lean 4** and compiled to sBPF v3 by [lean-svm](https://github.com/aeyakovenko/lean-svm).
+
+Whoever opens a drop sets how many NFTs it will ever mint, what each costs in SOL, where the SOL goes and
+which Core collection the NFTs join. Anyone can then claim: they pay the price, and the program has
+Metaplex Core create the next numbered NFT in the collection, owned by them.
+
+- **Mints real Core NFTs from Lean.** The program calls Metaplex Core's `CreateV1` itself, signing as
+  the collection's authority, and does not take Core's word for the result: it reads the NFT back and
+  refuses the claim unless it is the one it asked for.
+- **Proven counts.** Lean's kernel checks that, over any sequence of instructions, a drop never mints more than
+  its cap, counts exactly price × minted as collected, and numbers its NFTs 1, 2, 3, … with no number
+  issued twice.
+- **No admin.** Nothing about a drop can be changed after it opens.
+- **The drop makes its own collection,** at an address nobody holds a key for. While the drop runs,
+  nobody but the drop can mint into it and nobody can change an NFT in it
+  (see [The collection](#the-collection)).
+- **The collection can be handed back,** if the opening names a creator: once the drop is sold out or
+  past its stop, and not before, that address can take the collection as its own
+  (see [Handing the collection back](#handing-the-collection-back)). A drop that names none keeps its
+  collection out of everyone's hands for good.
+- **Royalties,** if the opening asks for them, fixed for good.
+- **A start and a stop,** if the drop wants them: claims are taken only between the two.
+- **A limit per wallet,** if the drop wants one, counted on chain in an account only this program can
+  write to.
+- **An allowlist,** if the drop wants one: the root of a Merkle tree of wallets is recorded at the
+  opening, and each claim proves its buyer is in the tree. The list itself stays off chain.
+- **Small.** 17 KB of sBPF, no heap allocation. A claim costs about 14,900 compute units, nearly all of it
+  Metaplex Core's, and about 600 more on a drop with a limit per wallet.
+
+> **Experimental and unaudited.** This is a learning project. lean-svm describes itself as for
+> educational and research use only, and this program has been tested locally (below) but never audited
+> and never run on mainnet. Do not put real funds through it.
+
+## The program
+
+[`LeanDrop/Program.lean`](LeanDrop/Program.lean) has three instructions:
+
+| | | accounts |
+|---|---|---|
+| 0 | **OpenDrop** `bump, nameLen, uriLen, cap, price, perWallet, start, stop`, the collection's `bump`, name and URI lengths, the number of royalty creators and the royalty, the treasury's address, the creator's and the allowlist's root; then `name, uri`, the collection's name and URI, and the royalty creators | drop (signer), collection, authority, payer (signer), system program, Metaplex Core |
+| 1 | **Claim**, and on a drop with an allowlist `path` and the buyer's proof | buyer (signer), drop, authority, treasury, collection, asset (signer), system program, Metaplex Core, and on a drop with a limit per wallet the buyer's receipt |
+| 2 | **HandBack** | creator (signer), drop, authority, collection, system program, Metaplex Core |
+
+A drop is a 352-byte account of the program (its layout is in the file's header), created by whoever
+opens it as a new keypair. Its authority is the address `["auth", drop, bump]` of the program.
+
+To set a drop up, in one transaction:
+
+1. Choose a new keypair for the drop. From its address, work out the drop's authority,
+   `["auth", drop, bump]`, and its collection, `["coll", drop, bump]`, both addresses of the program.
+2. Create the drop's account (352 bytes, owned by the program).
+3. Send OpenDrop with the treasury's address, the creator's (or 32 zeros for none), the root of the
+   allowlist (or 32 zeros for none), the collection's
+   name and URI and, if wanted, royalties: a rate and up to five creators with their shares. The opening
+   has Metaplex Core create the collection, and the payer pays its rent. An opening costs about 8,600
+   compute units, or 16,500 with royalties.
+
+The treasury and the creator are given as addresses in the instruction's data, not as accounts, so
+either can be the wallet that pays for the opening, or the same wallet as the other.
+
+The treasury can claim from its own drop. It names itself as the buyer and as the treasury, and pays
+only the NFT's rent and Core's fee: the price would go from itself to itself, so the program moves
+nothing. The drop counts the claim like any other, the price included. No other account of a claim
+may be named twice.
+
+A claim mints NFT number `minted + 1`. Its name is the drop's name prefix followed by the number
+(`"Lean Ape #"` gives `Lean Ape #7`), and its URI is the URI prefix, the number and `.json`
+(`https://example.com/apes/7.json`). The buyer signs with a new keypair for the asset, and pays the price
+to the treasury plus the asset's rent and Core's fee (about 0.0027 SOL in the tests).
+
+After Core has answered, the claim reads the new account back and goes through only if it is Core's,
+holds an asset owned by the buyer in the drop's collection with exactly the name and URI that were
+asked for, and nothing more. Anything else is refused with error 6008 and the whole claim undone: no
+price paid, nothing counted. So what a claim leaves as its NFT does not rest on what Core is taken to
+do: it is proven of whatever program answers at Core's address (`claim_leaves_the_nft`).
+
+Both prefixes must be text, which is to say well-formed UTF-8: `Café №` and `https://例え.jp/🦀/` are
+fine, and an opening with any other bytes is refused with error 6007. Core reads a name and a URI as
+text and refuses everything else, so a drop opened with such a prefix could never have minted. The
+program takes exactly what Rust's `str::from_utf8` takes, which is what Core reads them with.
+
+Anyone can send lamports to an address, and Core will not make an NFT at one that holds any. So a claim
+first has the System program send whatever is at the new NFT's address to the buyer, which the asset's
+keypair, signing the claim, allows. Sending lamports there does not stop a claim: it gives them to the
+buyer. (An earlier version did not do this, and a claim seen before it landed could be made to fail.)
+
+### The collection
+
+An opening makes the drop's collection itself. Metaplex Core creates it, called by the program, at the
+program's address `["coll", drop, bump]`, with the name and URI the opening gives and the drop's
+authority as its update authority. Nobody holds a key for either address: only the program can sign
+for them, and it signs for the collection once, to create it, and for the authority only to mint a
+claim's NFT and, once the drop is over, to [hand the collection back](#handing-the-collection-back) to
+the creator the opening named, if it named one.
+
+The opening works both addresses out itself, by SHA-256 as Solana does, and refuses accounts at any
+other (`InvalidSeeds`). Signing with the seeds would not be enough: Solana lets a program pass on a
+signature the transaction already carries, so a collection at an ordinary keypair's address, with the
+keypair signing the transaction, would be made as well, and whoever kept that key could change every
+NFT in it. Until this check was added the program did not make it for the collection: an opening like
+that went through. It was found while proving [what the calls to Core ask](#what-the-calls-to-core-ask),
+which could not be finished for the collection's address, and it is now a test and a theorem
+(`openDrop_checks_its_collection`).
+
+The program makes the collection, and does not take one made by whoever opens the drop, because Core
+lets more than a collection's update authority act on it and on what is in it:
+
+- **Minting.** The authority and delegates of an `UpdateDelegate` plugin can mint into a collection just
+  as its update authority can. A drop on a collection with one would have its cap, its price and its
+  numbering gone around. The drop's collection has no such plugin, and only its update authority could
+  add one.
+- **Changing an NFT.** Core takes the update authority of an NFT in a collection to be the collection's
+  own address. Whoever can sign as that address can rename the NFT, change its URI or take it out of
+  the collection. A collection made with a keypair leaves that key with its maker.
+- **What is already in it.** A collection made beforehand can have NFTs in it already. This one is made
+  empty.
+
+**Royalties.** If the opening names creators, the collection is made with one plugin: Core's `Royalties`,
+with the rate and shares given, no rule set, and no authority. Nobody can change it afterwards, not even
+the drop's authority. Core checks the rate and that the shares add up to 100, and refuses otherwise.
+
+**Lamports sent beforehand.** Anyone can send lamports to an address, and Core will not make a
+collection at one that holds any. An opening first sends whatever is at the collection's address to the
+payer, signing for the address, so sending lamports there does not stop a drop from opening. Nothing
+else can be at that address, neither data nor another owner, since only the program can sign for it.
+
+**What the opening checks.** That the authority account it is given is the drop's authority, by working
+the address out as Solana does: the SHA-256 of `"auth"`, the drop's address, the bump, the program's
+address and `"ProgramDerivedAddress"`. And, after Core's call, that what Core made is Core's, a
+collection, has that authority as its update authority, and, when no royalties were asked for, has no
+plugins at all.
+
+Both of the first two were once possible here: an earlier version took a collection made beforehand, and
+this README said that only claims could mint into it. A review of Core's source found that this was wrong
+for a collection with an `UpdateDelegate` plugin, and that a collection's keypair can rename what is in
+it. The tests show both against the real Core, on collections made the old way.
+
+### Handing the collection back
+
+An opening can name a **creator**: an address recorded in the drop (bytes 288 to 320 of its account)
+that may take the collection once the drop is over. HandBack, signed by that address, has Metaplex Core
+make it the collection's update authority, the program signing as the authority it was, and then checks
+that Core did. It costs about 7,800 compute units.
+
+A drop is over when it is sold out, or when it has a stop and that time has come. Before that, HandBack
+is refused with error 6005. From then on no claim can go through, so the creator takes nothing from the
+drop: a sold out drop refuses every claim, and so does one past its stop. A drop with no stop is over
+only when it is sold out.
+
+Afterwards the collection is the creator's as any Core collection is its update authority's. They can
+change its name and URI, change the name and URI of every NFT in it, including those already claimed,
+add plugins, and mint more NFTs into it. What they cannot change is the royalties, which have no
+authority. So for a buyer, what the drop promises about its collection holds while the drop runs, and
+after that it is the creator who is trusted. **A drop opened with no creator (32 zeros) never hands its
+collection to anyone:** nobody can sign for that address, and its NFTs stay as they were claimed. Which
+of the two a drop is can be read from its account.
+
+The drop's own account is not changed by a handing back, and nothing about the drop can be changed by
+the creator: not its cap, its price or its treasury.
+
+### A time to start and a time to stop
+
+A drop can be opened with a `start`, a `stop`, both or neither, each in seconds since 1970 as Solana's
+clock counts them, and 0 for none.
+
+- A claim before the start is refused with error 6003.
+- A claim at or after the stop is refused with error 6004. The drop is open from its start up to, and not
+  including, its stop.
+- An opening whose stop is not after its start is refused, since such a drop could never be claimed from.
+- A drop with neither does not ask the clock at all.
+
+### An allowlist
+
+A drop can be opened with the root of a Merkle tree of the wallets that may claim from it. Only the 32
+bytes of the root go on chain (bytes 320 to 352 of the drop's account); the list is kept by whoever
+runs the drop, who gives each wallet its proof. A root of zeros is no allowlist: anyone may claim.
+
+The tree is made with SHA-256:
+
+- a wallet's **leaf** is the hash of a zero byte followed by its 32-byte address;
+- what is **above two hashes** is the hash of a one byte followed by the left one and the right one.
+
+The two different first bytes keep a leaf from ever being read as what is above two others. How the
+leaves are arranged is up to whoever builds the tree; [`scripts/allowlist.py`](scripts/allowlist.py)
+and the tests put them in the list's order and fill the lowest level up to a power of two with 32
+zeros, which is no wallet's leaf.
+
+A claim on such a drop has as its data `1`, a 32-bit `path`, and the **proof**: the hash beside the
+buyer's own at each level, lowest first, 32 bytes each and at most 32 of them. Bit `i` of `path` says
+which side the buyer's is on at level `i` (0: the left). For a leaf at place `n` of a tree arranged as
+above, `path` is `n`. The program hashes its way up from the buyer's leaf, where the buyer is the
+wallet that signed the claim, and refuses with error 6006 unless it arrives at the drop's root.
+
+The list says who may claim, not how many: a wallet on it can claim again and again, unless the drop
+also has a limit per wallet. A proof of three hashes adds about 700 compute units to a claim.
+
+To run a drop with a list, put the wallets' addresses in a file, one to a line, and:
+
+```
+make allowlist LIST=wallets.txt                      # the root, to open the drop with
+make allowlist LIST=wallets.txt WALLET=<address>     # that wallet's path, proof and claim data
+make allowlist LIST=wallets.txt JSON=proofs.json     # every wallet's, in one file
+```
+
+[`scripts/allowlist.py`](scripts/allowlist.py) needs nothing but Python 3. It refuses an empty list
+and one that names a wallet twice, and before it prints anything it climbs every wallet's proof the
+way the program does and checks that it arrives at the root. `claim_data` is a claim's whole
+instruction data, in hex. The order of the lines is part of the tree: keep the file, since the same
+wallets in another order have another root, and without the list nobody can make a proof.
+
+### A limit per wallet
+
+A drop opened with `perWallet` above zero lets one wallet claim that many NFTs and no more. The count is
+kept in a **receipt**: an 8-byte account of this program's, one for each wallet and drop.
+
+- **Where it is.** At the address the System program derives from the buyer, a seed and this program
+  (`create_with_seed`), the seed being the first 16 bytes of the drop's address in hexadecimal. There is
+  exactly one such address for a wallet and a drop.
+- **Who makes it.** The buyer, before their first claim, with the System program's
+  `CreateAccountWithSeed` in the same transaction. Only the buyer can, since the address is derived from
+  theirs and they must sign. If someone has sent lamports to the address first, which would make that
+  instruction fail, a transfer of the rent, `AllocateWithSeed` and `AssignWithSeed` do the same.
+- **What the program does.** A claim on such a drop takes the receipt as its ninth account. It checks
+  that the account is this program's, 8 bytes, and at that address, by hashing as the System program
+  does; refuses with error 6002 if the count has reached the limit; and adds one to the count. Only this
+  program can write to a receipt, and it has no instruction that lowers a count or closes one.
+
+The program makes no call of its own for any of this. A drop with no limit takes no receipt, and a claim
+that gives it one is refused.
+
+### The call into Metaplex Core
+
+lean-svm ships helpers for the System and Token programs only. `coreCreateSigned` in
+[`LeanDrop/Program.lean`](LeanDrop/Program.lean) is the same kind of helper for Core's `CreateV1`: it
+lays the instruction, its eight accounts and the authority's signer seeds out on the stack and calls
+`sol_invoke_signed_c`. The instruction's data, built in `claim`, is `[0, 0, name, uri, 0]`: CreateV1, data
+kept in the account, the two strings each as a 32-bit length and its bytes, and no plugins. The two
+accounts a drop leaves out (the update authority, since the asset takes its collection's, and the log
+wrapper) are passed as Core's own address, which is how Core reads an absent account.
+
+## What is proven
+
+Twenty-one layers, all checked by Lean, with no `sorry` and no axiom of our own. Every theorem rests on
+Lean's `propext`, `Quot.sound` and `Classical.choice` at most: `make proofs` prints what each rests on
+and fails if any names another axiom ([`scripts/axioms.py`](scripts/axioms.py)), and CI runs it.
+
+That includes what a solver would vouch for. lean-svm proves its two lemmas for reading back an 8-byte
+write with `bv_decide`, a SAT solver whose certificates Lean checks by running compiled code and not in
+the kernel alone, which shows up as 17 more axioms under anything that uses them. Twelve theorems here
+did. [`LeanDrop/Bytes.lean`](LeanDrop/Bytes.lean) proves the same two statements again without the
+solver, and likewise what is needed of lean-svm's lemma on comparing bytes (`memcmpLoop_zero`), and
+nothing here uses lean-svm's.
+
+**The model** ([`LeanDrop/Math.lean`](LeanDrop/Math.lean)): a drop as four numbers and a claim as a step
+from one drop to the next. Of a drop from the moment it opens, through any number of claims, whether they
+go through or are refused:
+
+- `never_over_cap`: the count minted never passes the cap.
+- `collected_is_price_times_minted`: what it counts as collected is exactly the price times the count
+  minted.
+- `numbered_from_one`, `numbers_distinct`, `numbers_within_cap`: the NFTs are numbered 1, 2, 3, … in the
+  order they are claimed, so no number is issued twice and none is above the cap.
+
+**The program's own functions** ([`LeanDrop/Verify.lean`](LeanDrop/Verify.lean)). Whether a drop may open
+is decided by `openStep`, and which NFT a claim mints and the counts it writes by `claimStep`. These
+theorems are about those functions as lean-svm runs them, with 64-bit words, not about a copy:
+
+- `openStep_ok`: a drop that opens mints at least one NFT, and selling all of them is an amount that
+  fits in 64 bits.
+- `openStep_fits_core`, `openStep_too_many`: a drop that opens mints at most 4,294,967,295 NFTs, and an
+  opening for more is refused. That is the most Metaplex Core can count in a collection, so no claim is
+  ever refused by Core for its collection being full.
+- `claimStep_ok`: a claim that succeeds is exactly the model's claim on the same numbers, so nothing
+  wrapped, and everything proven of the model is true of what the program writes.
+- `claimStep_succeeds`: on a drop that is not sold out, the arithmetic of a claim always goes through.
+  The count of SOL collected can never overflow and stop a sale.
+- `claimStep_sold_out`: on a drop that has minted its cap, it never does.
+
+**The account checks** ([`LeanDrop/VerifyChecks.lean`](LeanDrop/VerifyChecks.lean)). Each instruction begins
+with checks that only read: `claimAccounts` and `openChecks`. Of those functions as lean-svm runs them:
+
+- `claimAccounts_ok`: a claim's checks change nothing, and if they pass then its eight accounts are the
+  instruction's first eight, each a full entry, none named twice, but for the treasury, which is either
+  a full entry too or the buyer named again; the buyer signed; the drop is
+  writable, this program's, of a drop's size and opened; the two programs are the System program and
+  Metaplex Core; and the treasury and the collection are the ones the drop recorded when it opened.
+- `openChecks_ok`: likewise for an opening. Its six accounts are the instruction's first six, each a
+  full entry; the drop's own account signed, is this program's, of a drop's size and not opened before;
+  the payer signed; the two programs are the System program and Metaplex Core; every length fits and the
+  data is exactly as long as they say; and `openStep` and `openWindow` passed.
+- `handBackAccounts_ok`: and for a handing back. Its six accounts are the instruction's first six, each a
+  full entry; the creator signed; the drop is this program's and opened; the two programs are the System
+  program and Metaplex Core; and the creator and the collection are the ones the drop recorded when it
+  opened (`HandBackChecked`).
+
+**What the instructions write** ([`LeanDrop/VerifyWrites.lean`](LeanDrop/VerifyWrites.lean)). The layers
+above, joined to the instructions themselves:
+
+- `claim_ok`: a claim that goes through passed its checks, read the drop's four counts from its account,
+  ran `claimStep` on them, and left exactly that function's two results in the account's `minted` and
+  `collected`.
+- `claim_is_the_model's`: so the counts before and after a claim are one step of the model. Everything
+  proven of the model is true of what the instruction leaves on chain.
+- `openDrop_ok`, `openDrop_opens`: an opening that goes through passed its checks and left the drop as the
+  model's opened drop: its cap and price as given, nothing minted, nothing collected.
+- `openDrop_records_treasury_and_creator`, `openDrop_records_root`: the treasury, the creator and the
+  allowlist's root an opening leaves in the drop are
+  the 32 bytes each that its instruction data holds for them, as that data is after the call to Core
+  that makes the collection. (That the call leaves the instruction's data alone is proven further on:
+  `openDrop_keeps_its_data`.) `openDrop_records_collection`: and the collection it records is the
+  address of the collection account it was given.
+
+These assume only that the first 48 bytes of the drop account's data, or for an opening the first 288,
+do not run off the end of the 64-bit address space.
+
+**The collection** ([`LeanDrop/VerifyCollection.lean`](LeanDrop/VerifyCollection.lean)). Of the opening as
+lean-svm runs it:
+
+- `isDropAuthority_ok`: if the check of the authority says yes, the address it was given is the SHA-256
+  of `"auth"`, the drop's address, the bump, the program's address and `"ProgramDerivedAddress"`: the
+  program's address for those seeds, worked out by hashing as Solana does.
+- `isDropAddress_ok`, `openDrop_checks_its_collection`: the same check with `"coll"` for `"auth"`, and
+  so the collection account of an opening that goes through is at the SHA-256 of `"coll"`, the drop's
+  address, the bump the opening gave, the program's address and `"ProgramDerivedAddress"`.
+  [`LeanDrop/VerifyAddress.lean`](LeanDrop/VerifyAddress.lean) carries that to what the drop records
+  (`openDrop_records_its_own_collection`: the address the drop keeps as its collection is that hash)
+  and through its life (`History.own_collection`: it stays that address, and it is the one every claim
+  and every handing back must be given). What is not said: that the hash is off Solana's curve, which
+  is what makes it an address nobody has a key for. For one on the curve an opening would need that
+  key's signature.
+- `openDrop_checks_what_it_made`: an opening that goes through was given such an authority, called
+  Metaplex Core, and in the state that call left found the collection to be an account of Core's, marked
+  as a collection, with the authority account's address where Core keeps a collection's update authority,
+  and, when no royalties were asked for, with no plugins at all (`Plain`).
+- `collectionData_spec`: the bytes the program writes for Core are exactly Core's `CreateCollectionV1`
+  for the name, URI, royalty and creators given: no plugins without creators, and with creators the one
+  plugin `Royalties`, whose authority is no one.
+
+What these do not say is what Metaplex Core does. A call to another program is, in these proofs, any
+change at all to what the call may write. So they establish what the opening read after the call, not
+that Core made the collection as asked: that is tested. Nor do they say that the authority account's
+address is the same after the call as before it, or that the bytes `collectionData` writes are the ones
+the call is made with; both are by reading the code.
+
+**The NFT's name and URI** ([`LeanDrop/VerifyNames.lean`](LeanDrop/VerifyNames.lean)). The bytes a claim
+hands Metaplex Core are built by `createData`, with the number written by `writeDigits`. Of those functions
+as lean-svm runs them:
+
+- `writeDigits_spec`: the digits written are exactly `decimal n`, the decimal numeral of the number with
+  no leading zeros, and nothing outside its 20-byte buffer changes.
+- `decimal_injective`, `decimal_eq_toString`: two different numbers never get the same numeral, so no
+  two NFTs of a drop get the same name; and the numeral is the one Lean's own `toString` gives.
+- `createData_spec`: the bytes built are exactly `createV1 name uri`, where the name is the drop's name
+  prefix followed by the numeral, the URI is its URI prefix, the numeral and `.json`, and `createV1` is
+  the layout of Core's `CreateV1`: `[0, 0]`, each string as a 32-bit length and its bytes, then `0` for
+  no plugins. They are at most 216 bytes, and building them leaves the drop's account as it was.
+- `createData_ok`: building them never fails.
+
+These assume that no address involved runs off the end of the 64-bit address space, and that the buffer
+being written, the drop's account and the stack's scratch space do not overlap. They also need the
+prefixes' recorded lengths to be within the 32 and 128 bytes a drop has for them (`Lengths`), which is
+not assumed of a drop but proven of every drop the program opened:
+
+- `openDrop_lengths`: an opening that goes through leaves the lengths it checked, which are in range.
+- `claim_keeps_lengths`, `handBack_keeps_lengths`: a claim or a handing back that goes through on a drop
+  whose lengths are in range leaves them in range.
+- `claim_names_the_nft`: so, of a whole claim: the bytes it has ready for Core when it calls it are
+  `createV1` of the drop's name prefix and the number of the NFT, and of its URI prefix, that number and
+  `.json`, the number being one more than the drop had minted.
+
+Each of these is about one instruction that goes through. They are put together, over any number of
+instructions, in [A drop's whole life](#a-drops-whole-life) below.
+
+**A claim changes nothing in a drop but its two counts** ([`LeanDrop/VerifyFrame.lean`](LeanDrop/VerifyFrame.lean)).
+Between reading a drop's counts and writing them back, a claim calls two other programs: the System
+program, to pay the treasury and to send the buyer whatever is at the new NFT's address, and Metaplex
+Core, to create the NFT.
+
+- `payAndMint_keeps_drop`: none of those calls, nor the stack writes around them, changes a single byte
+  of the drop's 352 bytes of data.
+- `claim_keeps_the_rest`, `claim_keeps_cap_and_price`: so a claim that goes through leaves everything
+  but `minted` and `collected` exactly as it was: the cap, the price, the treasury, the collection, the
+  name and URI prefixes and the bump.
+- `coreCreateSigned_keeps`: the part about Metaplex Core holds whatever Core does. Nothing is assumed of
+  it.
+- `claim_sweeps_the_asset`: when a claim comes to call Core, the new NFT's account holds no lamports, as
+  the program's memory has it: whatever was there, the System program's transfer took all of it. This is
+  about lean-svm's model of that transfer, and says what left the address, not that the buyer received
+  it; the tests check the buyer's balance.
+- `payAndMint_nothing_to_sweep`: with nothing at that address, a claim makes exactly the calls it made
+  before it looked.
+
+The reason is the runtime's own rule, as lean-svm models it: a called program can write only to the
+accounts it is handed, and of each only its balance, owner, length and data, with at most 10,240 bytes of
+growth. The drop is handed to neither call, and accounts sit one after another in the input with that
+much room between them.
+
+These assume:
+
+- that the System program's transfer behaves as lean-svm models it (`SystemModelled`). A claim on a free drop
+  with nothing at the new NFT's address makes no such call and needs no such assumption, and `systemModelled_with` shows the assumption leaves Core
+  free to do anything;
+- that no account's data is over Solana's limit of 10 MiB, that the stack lies below the input with 1,552
+  bytes free, and that the input is below 2^48, as on Solana (`Setting`);
+- that the prefix lengths recorded in the drop are in range (`Lengths`), which holds of every drop this
+  program opened: see above.
+
+**The lamports a claim moves** ([`LeanDrop/VerifyPayment.lean`](LeanDrop/VerifyPayment.lean)). Against
+lean-svm's model of the System program's transfer (`SystemModelled`), and with nothing assumed of Core:
+
+- `systemTransfer_moves`: a transfer that goes through takes exactly the amount from the one account
+  and adds exactly it to the other. The one had at least that much and the other does not pass 2^64:
+  the model refuses a transfer otherwise, it does not wrap.
+- `claim_moves_the_lamports`: of a claim that goes through, by a buyer who is not the drop's treasury.
+  When it comes to call Core, the treasury
+  has exactly the drop's recorded price more than when the claim began; the buyer has that price less,
+  and whatever was at the new NFT's address more; that address holds nothing; and no other account's
+  bytes have changed. And **at the end of the claim the treasury still has exactly the price more**,
+  whatever Core did, since Core is not handed the treasury.
+- `claim_collects_what_the_treasury_got`: so what such a claim adds to the drop's count of SOL
+  collected is what it added to the treasury: both are the recorded price. (A claim by the treasury
+  itself adds the price to the count and moves nothing: see
+  [The treasury's own claims](#the-treasurys-own-claims).)
+- `openDrop_sweeps_the_collection`: of an opening. When it comes to call Core, the collection's address
+  holds nothing and the payer has what was there.
+
+The buyer's balance after Core's call is not stated, nor the payer's after an opening's: Core is handed
+both, takes its rent and fee from them, and is not modelled. And these are about lean-svm's model of a
+transfer, which checks that both accounts are writable, that the one can pay and that the other does not
+overflow. It does not check that the payer signed, that the System program owns it, or that it holds no
+data, all of which the real System program does: a real validator can refuse a transfer the model lets
+through, which fails the instruction. It cannot move a different amount.
+
+**The time to start and the time to stop** ([`LeanDrop/VerifyWindow.lean`](LeanDrop/VerifyWindow.lean), with
+additions to the files above).
+
+- `openWindow_ok`, `open_at_some_time`: a drop only opens with times that leave it open at some moment.
+  If it has a stop, it starts before it.
+- `windowStep_succeeds_iff`, `windowStep_not_started`, `windowStep_stopped`: the program's check of the
+  time passes exactly when the drop is open at that time, refuses with error 6003 before the start, and
+  with error 6004 at or after the stop.
+- `windowRule_ok`: the time checked is the one the clock gives, and asking it writes only 40 bytes of
+  stack.
+- `claim_was_in_the_window`: a claim that goes through was made while the drop was open. At the time
+  Solana's clock gave, the drop had started, if it has a start, and had not stopped, if it has a stop.
+- `never_open_after_stop` (the model): once the time has reached a drop's stop, the drop is never open
+  again.
+- `openDrop_ok`, `claim_keeps_cap_and_price`: an opening records the start and the stop it was given, and
+  no claim changes them.
+
+Two things to know about the time. It is the one lean-svm's model of the clock gives the program, which
+the proofs take as it is. And Solana's clock is a signed number that the program reads as unsigned: for
+any time from 1970 on the two are the same.
+
+**The limit per wallet** ([`LeanDrop/VerifyReceipts.lean`](LeanDrop/VerifyReceipts.lean), with additions to
+the files above).
+
+- `never_over_limit`, `attempts_from_zero` (the model): a wallet's count goes up by one on each attempt
+  below the limit and never passes it. After `k` attempts it is `k` or the limit, whichever is less.
+- `receiptStep_ok`, `receiptStep_at_limit`: the program's own check is one step of that model, and
+  refuses with error 6002 at the limit.
+- `writeHex_spec`, `isReceiptKey_ok`: the address check, byte for byte. `writeHex` writes the first 16
+  bytes of the drop's address as 32 lower-case hexadecimal digits, and if `isReceiptKey` says yes then the
+  receipt's address is the SHA-256, as lean-svm defines it, of the buyer's address, that seed and the
+  program's address: how the System program derives a `create_with_seed` address.
+- `receiptCount_ok`: a receipt that passes is writable, this program's, 8 bytes, and at that address
+  (`ReceiptChecked`).
+- `claim_counts_the_wallet`, `claim_adds_one_to_the_receipt`: a claim that goes through on a drop with no
+  limit had eight accounts. On a drop with a limit it had nine, the ninth was the buyer's receipt for that
+  drop, its count was below the limit, and the claim left exactly one more in it.
+- `openDrop_ok`, `claim_keeps_cap_and_price`: an opening records the limit it was given, and no claim
+  changes it.
+
+These assume, beyond what the layers above do, that the addresses hashed are not in the 112 bytes of stack
+the check uses. They are in the instruction's input, which Solana puts well above the stack.
+
+**The allowlist** ([`LeanDrop/VerifyAllowlist.lean`](LeanDrop/VerifyAllowlist.lean), with additions to
+the files above). The tree is modelled over lists of bytes with SHA-256 as lean-svm defines it: `leaf`,
+`node`, and `climb`, which goes up from a hash by a path and a list of the hashes beside it.
+
+- `merkleUp_ok`: the program's loop is `climb`. After it, the hash in its buffer is `climb` of the hash
+  that was there, by the path and the hashes it was given, and it wrote nothing outside its 120 bytes of
+  stack.
+- `allowRule_ok`: if the rule passes, either the drop's root is zeros and nothing was done, or the data
+  is 5 bytes and at most 32 hashes of 32, and climbing from the leaf of the buyer's address by that path
+  and those hashes gives exactly the root in the drop. Either way it wrote only its own stack.
+- `allowRule_not_allowed`: on a drop with a root, well-formed data whose proof climbs anywhere else is
+  refused with error 6006.
+- `claim_was_allowed`, `claim_carried_a_proof`: a claim that goes through on a drop with a root carried
+  such a proof for its buyer, the instruction's first account, which signed.
+- `listed_wallet_has_proof` (the model): in a full tree of `2^n` wallets, the wallet at each place has a
+  proof that climbs to the root, the hashes beside its path. Nobody on a list can be locked out by how
+  the tree is built.
+
+What these do not say is that only a listed wallet has a proof. That is not a theorem about this
+program but the strength of SHA-256: someone who could find two different inputs with the same hash
+could make a proof for a wallet that is not on the list. `allowed_wallet_is_listed` is the usual
+reduction, for proofs as deep as the tree: a wallet with a proof either is the one at that place in the
+list, or two different inputs with the same SHA-256 exist. Since such inputs do exist, by counting, the
+statement alone rules nothing out; what it records is that there is no way around the list other than
+through the hash.
+
+These assume, as the limit per wallet does, that the drop's root, the buyer's address and the
+instruction's data are not in the stack the check uses (they are in the input, above it), and nothing
+ties the root an opening records to any list: it is the 32 bytes the opening was given.
+
+**Handing the collection back** ([`LeanDrop/VerifyHandBack.lean`](LeanDrop/VerifyHandBack.lean), with
+additions to the files above).
+
+- `handBackStep_succeeds_iff`, `handBackStep_not_over`: the program's check passes exactly when the drop
+  is over (it has minted its cap, or it has a stop and the time is at or past it), and refuses with error
+  6005 otherwise.
+- `over_no_claim_passes`, and `over_mints_no_more` of the model: once a drop is over it mints no more.
+  If the check passes at some time, then at that time and at every later one a claim is refused, by the
+  cap or by the stop. So a handing back never comes before a claim that would have gone through.
+- `handBackRule_ok`: the counts checked are the ones in the drop's account and the time is the one the
+  clock gives.
+- `handBack_ok`: a handing back that goes through passed its checks (so it was signed by the creator the
+  drop recorded, for the collection the drop recorded), was of a drop that was over, and ended with the
+  creator's address where Core keeps a collection's update authority. That last part is the program's own
+  check after its call to Core, so it assumes nothing about Core.
+- `handBack_keeps_the_drop`: it leaves all 352 bytes of the drop's account as they were, whatever Core
+  does, since the drop is not among the accounts Core is handed.
+- `handBack_gives_the_collection_to_the_recorded_creator`: and the address the collection ends with is
+  the one recorded in the drop before the instruction began.
+
+The last two assume the same of memory as a claim's do (no account over 10 MiB, the stack below the
+input with 576 bytes free, the input below 2^48: `HandBackSetting`), and are about lean-svm's model of
+what a called program may write. None of this needs the System program modelled: a handing back does not
+call it.
+
+<a name="a-drops-whole-life"></a>
+**A drop's whole life** ([`LeanDrop/VerifyHistory.lean`](LeanDrop/VerifyHistory.lean)). Everything above
+is about one instruction. This is about all of them: a drop taken as the 352 bytes of its account, and
+its **history** as an opening followed by any number of claims and handings back that went through, in
+any order, each one starting from the bytes the last one left.
+
+- `entrypoint_ok`: an instruction that goes through is exactly one of the three, chosen by its first
+  byte and with that instruction's number of accounts: an opening, a claim or a handing back, run on
+  what the validator handed the program. There is no fourth thing the program does.
+- `History.terms`: nothing a drop was opened with ever changes. Every byte but the two counts is as the
+  opening left it: the cap, the price, the treasury, the collection, the prefixes, the limit per wallet,
+  the start and stop, the creator, the allowlist's root.
+- `History.counts`: at every point of every history, the drop has minted no more than its cap, and what
+  it counts as collected is exactly its price times what it has minted.
+- `History.is_the_model's`, `History.numbered`: the drop is where the model says a drop with that cap and
+  price is after as many claims, and the NFTs its claims minted are numbered 1, 2, 3, … in order, no
+  number twice and none above the cap.
+- `History.fits`: the prefix lengths stay in range, derived from the history and not assumed.
+- `Steps.sold_out`: once a drop has minted its cap, no later instruction changes a byte of it.
+- `History.opened_once`: a drop with a history cannot be opened again.
+
+What is taken from Solana and not proven is in the definition of a history itself: that an account's
+data stays as it is between instructions, so each one starts from what the last one left. Also taken as
+given: an instruction that fails changes nothing; each step runs in memory laid out as a validator lays
+it out, with the System program as lean-svm models it unless the claim makes no call to it (the
+assumptions of the layers above, and `claims_setting_can_hold` shows they do not contradict each other);
+and an instruction that names a drop's account as anything but its drop cannot change it, which is
+Solana's rule that only the program owning an account writes its data. Nothing orders the steps in
+time, so "no claim after a handing back" is proven only for a drop that is sold out.
+
+<a name="if-core-is-as-modelled"></a>
+<a name="the-nft-whatever-core-does"></a>
+**The NFT, whatever Core does** ([`LeanDrop/VerifyMinted.lean`](LeanDrop/VerifyMinted.lean),
+[`LeanDrop/VerifyNft.lean`](LeanDrop/VerifyNft.lean)). A claim reads its NFT back after Core has
+answered (`checkMinted`), so this needs no model of Core at all:
+
+- `checkMinted_run`: if the check passes, the account is Core's, 64 bytes longer than the instruction's
+  data, and holds `[1, buyer, 2, collection]` and then the very bytes of the name and URI that were
+  sent. Nothing is assumed for this.
+- `claim_leaves_the_nft`: of a claim that goes through, of either kind, when it ends: the NFT's account
+  is owned by Core's address, and its data is exactly `[1, buyer, 2, collection, name, uri, 0]`, the
+  buyer and the collection being the claim's own and the name and URI the drop's prefixes and the next
+  number. **For any program answering at Core's address.**
+- `claim_leaves_an_nft_of_the_drop`: with the collection as the one the drop recorded, and the buyer as
+  the wallet that signed.
+
+These assume the layout of memory (`Setting`, `Lengths`) and, for a claim that makes any transfer, the
+System program as lean-svm models it. That last is again lean-svm's memory and not Solana: there, a
+System program that could do anything might enlarge what Core may write until it reached the claim's
+own stack, where the bytes it compares with are kept. Only what Core does with lamports, and with the
+collection's counts, still rests on the model below.
+
+**If Core is as modelled** ([`LeanDrop/VerifyCore.lean`](LeanDrop/VerifyCore.lean)). Every layer above
+takes Metaplex Core to do anything at all. This one takes it to do what
+[`LeanDrop/CoreModel.lean`](LeanDrop/CoreModel.lean) says (`CoreModelled`; see
+[A model of Metaplex Core](#a-model-of-metaplex-core)), and proves what an instruction that goes through
+then leaves in its accounts, from the program's first step to its last:
+
+- `claim_makes_the_nft`: a claim leaves, at the NFT's address, an account of Core's holding exactly
+  `[1, buyer, 2, collection, name, uri, 0]`, the name and the URI being the drop's prefixes and the next
+  number (which no longer needs the model: see just above). In it are the rent for those bytes and
+  Core's fee. The buyer, if it is not the treasury, has
+  less by the price and by what the NFT's account holds, to the lamport, and the treasury has the price
+  more; the collection's two counts are one more each. Every other byte of the accounts the claim names is as it was, apart from the drop's
+  own two counts. And for it to have gone through, the NFT's address held nothing and the drop's
+  authority was the collection's update authority.
+- `claim_counts_with_the_collection`: the drop's count and the collection's go up together, so if they
+  agreed before a claim they agree after it.
+- `handBack_changes_only_the_authority`: a handing back writes the creator's address over the
+  collection's update authority and changes nothing else from the stack up: not the rest of the
+  collection, and nobody's lamports.
+- `openDrop_makes_the_collection`, `openDrop_makes_the_collection_with_royalties`: an opening leaves, at
+  the collection's address, an account of Core's holding exactly `[5, authority, name, uri, 0, 0]` and,
+  if it was given royalty creators, Core's plugin header, the `Royalties` plugin and its registry after
+  that. In it is the rent for those bytes, which the payer paid. Nothing else changed from the stack up
+  but the drop's own 352 bytes.
+- `modelled_with_handler`: there is such a machine. lean-svm's System program and this model of Core
+  answer different calls, so assuming both assumes nothing contradictory.
+
+These assume of memory what the layers above do, and for an opening a little more (`OpenCallSetting`:
+1,408 bytes of stack free, the System program's account no larger than 10 MiB, the instruction's data
+after the accounts). They also assume two things that are always so on Solana and that lean-svm's
+memory does not rule out:
+
+- **The authority and the one paying are different addresses.** On Solana they are: the authority is an
+  address the program derives, which nobody has a key for, and the payer signed. But lean-svm's memory
+  can hold two accounts with one address, and the model, which finds an account by its address, would
+  then take the payment from the wrong one.
+- **The collection's data is long enough to hold its two counts** (`CollectionFits`), which the model
+  writes without looking. This is not left as an assumption: an opening leaves it so
+  (`openDrop_leaves_room_for_the_counts`, and the same with royalties), a claim keeps it
+  (`claim_counts_with_the_collection`) and so does a handing back
+  (`handBack_keeps_room_for_the_counts`, which also says both counts are untouched). These are not yet
+  joined into one theorem over a drop's whole life.
+
+A handing back has a second way through under the model: with an account bearing Core's own address
+where the authority should be, which Core reads as "no authority given", once the creator already holds
+the collection. On Solana that would be Core's program account named twice, which the program refuses
+(tested); lean-svm's memory allows it. It changes nothing, and the theorem says which of the two cases
+held.
+
+<a name="the-treasurys-own-claims"></a>
+**The treasury's own claims** ([`LeanDrop/VerifyOwn.lean`](LeanDrop/VerifyOwn.lean)). A claim's fourth
+account, the treasury, may be the buyer named a second time, which Solana hands a program as eight
+bytes saying "the same as the first" (`ClaimChecked` has both cases). Everything proven of the drop's
+own account holds of such a claim as it stands: what it writes, the counts, the numbers, the window,
+the allowlist, the limit, and every theorem of a drop's whole life, whose histories now include these
+claims. What differs is the money:
+
+- `claim_by_the_recorded_treasury`: the buyer of such a claim is the treasury the drop recorded, and
+  signed.
+- `claim_moves_nothing`: with nothing at the new NFT's address, the claim reaches its call to Core
+  without having changed one byte of any account: no price is taken. This needs no model of the System
+  program, which is not called.
+- `claim_moves_the_lamports` (this file's): otherwise, when it comes to call Core, the buyer holds what
+  it held and what was at the NFT's address, and nothing else has changed.
+- `claim_makes_the_nft` (this file's): with Core as modelled, the NFT is made as for any claim, and the
+  buyer ends with what it had, plus what was at the NFT's address, less what the NFT's account now
+  holds. There is no price in that sum.
+- `claim_counts_the_price`: the drop still counts one more minted and the price more collected. So
+  what a drop counts as collected is the price times the claims, not lamports that moved.
+- `checked_setting_can_hold`: the assumptions of these can all hold at once, shown on a written-out
+  input with seven full accounts and the eight bytes of the repeat.
+
+The four theorems above that are about a price reaching the treasury (`claim_moves_the_lamports`,
+`claim_collects_what_the_treasury_got` and `payAndMint_moves` in `VerifyPayment.lean`,
+`claim_makes_the_nft` in `VerifyCore.lean`) now say "if the buyer is not the treasury": of the
+treasury's own claim their conclusions are false, since nobody's lamports go up by the price.
+
+<a name="prefixes-are-text"></a>
+**Prefixes are text** ([`LeanDrop/VerifyUtf8.lean`](LeanDrop/VerifyUtf8.lean),
+[`LeanDrop/VerifyText.lean`](LeanDrop/VerifyText.lean)). "Text" here is no definition of ours. It is
+Lean's own, `ByteArray.IsValidUTF8`, the one a Lean `String` is made of: the bytes are the UTF-8
+encoding of some list of Unicode characters (`text_iff_chars`).
+
+- `utf8Loop_iff`: the program's check goes through exactly when the bytes are text. It refuses
+  everything that is not (`utf8Loop_sound`) and nothing that is (`utf8Loop_complete`).
+- `utf8Width_eq_zero_iff`, `utf8Width_eq_succ_iff`: the table the check reads a character's length from
+  is right. It gives 0 exactly when no character's encoding begins those four bytes, and otherwise the
+  length of the one that does.
+- The opening's checks (`OpenChecked`) now include that both prefixes in the instruction's data are
+  text, and `openDrop_prefixes_are_text` says the prefixes an opening records in the drop are text.
+- `nftName_text`, `nftUri_text`: so the name and the URI of every NFT, which are a prefix, a number and
+  `.json`, are text.
+- `History.text`, `History.nfts_are_text`: and they stay so. No instruction changes the prefixes, so
+  at every point of a history that began with text prefixes, the next NFT's name and URI are text.
+
+The opening checks its prefixes before it calls the System program and Core, and copies them into the
+drop after. So `openDrop_prefixes_are_text` needs those calls to leave the instruction's data alone
+(`openDrop_keeps_its_data`). On Solana no called program can write it. In lean-svm's model a called
+program may write the accounts it is given, so the theorem assumes, beyond what the opening's other
+theorems do, that the data lies after the last account, which is where a validator puts it. And
+`History.text` takes the drop's first bytes to have text prefixes, which
+`openDrop_leaves_text_prefixes` gives on such a machine: that is not part of what a history is, and
+is part of what a [life](#a-drop-and-its-collection) is (`Life.text`).
+
+<a name="what-the-calls-to-core-ask"></a>
+**What the calls to Core ask** ([`LeanDrop/VerifySends.lean`](LeanDrop/VerifySends.lean),
+[`LeanDrop/VerifyClaimSends.lean`](LeanDrop/VerifyClaimSends.lean)). Other layers
+say what bytes the program has built when it comes to a call, and what a call may leave. This one says
+what was sent. Of an opening, a claim and a handing back that go through, it gives the one call each
+makes to Core as Core reads it (`asked`: the program called, each account named and whether it is writable
+and whether it signs, the instruction's data, and the seeds signed with), in terms of the instruction's
+own accounts and data, and with nothing assumed of Core:
+
+| | an opening (`openDrop_sends`) | a handing back (`handBack_sends`) |
+|---|---|---|
+| program | Metaplex Core | Metaplex Core |
+| accounts | the collection (writable, signs), the drop's authority, the payer (writable, signs), the System program | the collection (writable), the creator (writable, signs), the drop's authority (signs), the creator again as the new update authority, the System program, Core for "no log wrapper" |
+| data | `CreateCollectionV1` of the collection's name, URI, royalty and creators, as the opening was given them | `[16, 0, 0]`: `UpdateCollectionV1`, no new name, no new URI |
+| seeds | `"coll"`, the drop's address, the collection's bump: the seeds of the collection named | `"auth"`, the drop's address, the bump the drop recorded |
+
+And a claim (`claim_sends`), whichever of the two kinds it is, since the treasury is not among the
+accounts Core is given:
+
+| | a claim |
+|---|---|
+| program | Metaplex Core |
+| accounts | the new NFT (writable, signs), the collection (writable), the drop's authority (signs), the buyer as payer (writable, signs), the buyer again as owner, Core for "no update authority of its own", the System program, Core for "no log wrapper" |
+| data | `CreateV1` of the name and the URI: the drop's prefixes, the next number, and `.json` for the URI; no plugins |
+| seeds | `"auth"`, the drop's address, the bump the drop recorded |
+
+`claim_sends` also says what the claim did before that call (`BeforeCore`: the price paid and the NFT's
+address swept, where the System program is as modelled) and after it (`AfterCore`: it wrote the answer
+of its check of the NFT on its own stack, the drop's two counts and, on a drop with a limit, the buyer's
+receipt, and nothing else).
+`claim_asks_for_the_recorded_collection`: the collection named is the one the drop recorded.
+
+- `Called`: "sent" means lean-svm's own call went through on that memory and that invocation, so Core
+  answered it with success, and what the instruction left is what Core wrote where it may write
+  (`Called.answered`, `Called.committed`).
+- `openDrop_needs_core`, `claim_needs_core`, `handBack_needs_core`: on a machine where no call to Core
+  succeeds, none of the three goes through. A program that skipped the call would not have these
+  theorems. `claim_fails_with_only_system`: such a machine exists with the System program as modelled.
+- `openDrop_asks_for_its_authority`: the authority an opening names to Core is the program's address
+  for `"auth"` and the drop, as a SHA-256. `openDrop_asks_for_its_collection`: and the collection it
+  names is the program's address for the very seeds it signs with, `"coll"` and the drop.
+  `handBack_asks_for_the_recorded_creator`: the collection and the creator a handing back names are
+  the ones the drop recorded.
+
+What these do not say. lean-svm does not model the runtime's check that a program may sign for what it
+marks as signing, so "signs" above is what the program asks for, not what the runtime grants. That is
+why the opening checks the collection's address itself and does not leave it to the signing. The
+authority account a handing back is given is not checked in that way: Core refuses one that is not the
+collection's update authority.
+
+Nothing is assumed of the System program for an opening or a handing back. A claim that both pays a
+price and sweeps its NFT's address calls it twice, and for that case alone `claim_sends` takes it to be
+as lean-svm models it: in lean-svm's memory a System program that did anything at all could, in the
+first call, enlarge what it may write in the second, and write over the address the claim goes on to
+call. Solana gives a called program no such reach.
+
+<a name="a-drop-and-its-collection"></a>
+**A drop and its collection, through their whole life**
+([`LeanDrop/VerifyLife.lean`](LeanDrop/VerifyLife.lean)). [A drop's whole life](#a-drops-whole-life)
+follows the drop's own account and takes Core to do anything at all.
+[If Core is as modelled](#if-core-is-as-modelled) is about one instruction. This joins them: the drop's
+352 bytes and the collection's data together, from an opening through any number of claims and
+handings back that went through, in any order, each on a machine where Core and the System program
+are as modelled (`Life`). At every point of every such life:
+
+- `Life.history`: it is a history, so everything proven of histories holds.
+- `Life.counts`: the collection's own count of NFTs minted, and its count of NFTs held, both equal the
+  number the drop has minted.
+- `Life.collection_fixed`, `Life.name`, `Life.uri`, `Life.plugins`: the collection is byte for byte
+  what the opening made, but for its update authority and those two counts. Its name, its URI and its
+  royalties never change (`OpenRun.stays`: they are the ones the opening was given).
+- `Life.authority_before`, `Life.authority_after`: the collection's update authority is the one the
+  opening gave it, the drop's authority (`OpenRun.authority_is_the_drop's`: the program's address for
+  `"auth"` and the drop), until a handing back, and the creator the drop recorded after one.
+- `Life.nfts`: the NFTs its claims made are as many as the drop has minted, no more than its cap, and
+  the one made by the `i`-th claim is exactly Core's asset `[1, buyer, 2, collection, name, uri, 0]`
+  with the drop's prefixes and the number `i`: 1, 2, 3, … in the order claimed.
+- `Life.text`, `Life.own_collection`: the prefixes are text and the collection recorded is the
+  program's address for `"coll"` and the drop, with nothing assumed of the opening: a life's opening
+  runs on a machine that gives both, where a history's needed them as hypotheses.
+- `opening_can_hold`, `claim_step_can_hold`, `handBack_step_can_hold`: what each kind of step assumes
+  of the machine can hold all at once. (These are not runs that go through: none is exhibited in Lean,
+  which would mean working SHA-256 out in the kernel. `make diff` makes such runs.)
+
+Three things are taken from outside the proofs. That Core is as modelled, which is tested. That the
+drop's account stays as it is between the program's instructions, which is Solana's rule. And that
+the **collection's** account does too, which is not Solana's rule alone: Core owns the collection and
+changes it whenever its own rules let someone ask. So read all of the above as: of a collection that
+nothing but this program's three instructions has changed. Two things can change one otherwise. An
+owner who burns their NFT has Core take one from the count held (the count minted and the drop's
+numbering are untouched: a test does it), so "held equals minted" is of a drop none of whose NFTs has
+been burnt. And after a handing back the creator can have Core change anything. Whether any other
+instruction of Core's lets someone who is not the update authority touch a collection is a question
+about Core that nothing here answers.
+
+**Not proven, and tested instead:**
+
+- That only the buyer can make their receipt, and that there is one for a wallet and a drop. That rests on
+  SHA-256 and on the System program's rules for `create_with_seed` addresses.
+
+- That the account checks are enough. Each is proven to do what it says; that no misuse gets past them is
+  a claim about every possible misuse, which these theorems do not make. The tests try the ones we know.
+- That the real Metaplex Core is the model of it. What an opening and a handing back leave in Core's
+  accounts, and what a claim leaves there beyond the NFT itself (lamports, the collection's counts), is
+  proven of the model ([above](#if-core-is-as-modelled)), which is our reading of Core. The NFT a
+  claim leaves is proven of [any Core](#the-nft-whatever-core-does). That the real Core does the same is tested: `make diff` compares every account after every
+  instruction that goes through, and the tests read each NFT and each collection back from the real Core.
+  Where the real Core refuses a call, nothing is proven of it.
+- That Lean's text is Rust's. The check is proven against Lean's definition of well-formed UTF-8, and
+  Core reads names with Rust's `str::from_utf8`. Both follow the Unicode Standard's table; the tests
+  compare the program with Rust's on 24 kinds of bytes that are not text and on 600 random prefixes.
+- That lean-svm's model of the runtime is the validator's: what a called program may write, and what the
+  System program's transfer does. The theorems about an instruction's calls are about that model; the
+  tests check balances on the real System program.
+- The compilation to sBPF. lean-svm validates its own translation, and `make diff` (below) tests it. See
+  [What the compiler is trusted for](#what-the-compiler-is-trusted-for).
+
+## Tests
+
+`make test` runs `build/lean_drop.so` in [LiteSVM](https://github.com/LiteSVM/litesvm) (Agave's runtime)
+beside the real Metaplex Core program, as it is on mainnet: 227 checks.
+
+The runtime is given the features active on mainnet: LiteSVM's own list of them, made on 2026-10-26, and
+the two activated since, which change how a program's memory is mapped and checked
+(`virtual_address_space_adjustments` and `account_data_direct_mapping`, live on mainnet from slots
+473,472,000 and 473,904,000). A new feature on mainnet has to be added by hand
+(`SINCE_LITESVM` in [`tests/src/main.rs`](tests/src/main.rs)).
+
+`make features` checks that this is still so: it asks a mainnet RPC node which of the features the tests
+know of are activated, and fails if mainnet has one on that the tests do not. A workflow
+([`.github/workflows/features.yml`](../.github/workflows/features.yml)) runs it every week. Today mainnet has
+254 of the 287 known features on, and the tests the same 254. It can only ask about features this
+version of Agave's crates knows: one newer than those is not seen until the crates are updated.
+
+- **A simple drop**: three NFTs at 0.1 SOL. Each claim's NFT is read back from Core's account: its owner,
+  collection, name and URI, what it cost its buyer, what the treasury received, and what the drop and the
+  collection count. The fourth claim is refused, and so is minting into the collection around the drop.
+- **Names and numbers**: a free drop of twelve, the longest name and URI there can be with a number of
+  twenty digits, and a drop with no prefixes.
+- **Prefixes are text**: a drop named in accented letters, another script and an emoji mints NFTs so
+  named. The first and last character of each length go through. Refused with error 6007, as the name
+  prefix and as the URI prefix: 24 kinds of bytes that are not text (a continuation byte alone, the
+  overlong forms, the surrogates, anything past U+10FFFF, characters cut short), and a prefix that ends
+  in the middle of a character which the next field goes on with. Then 600 openings with prefixes of
+  random characters and random bytes: each goes through exactly when Rust's `str::from_utf8` takes
+  both. And what Core itself does with a name that is not text, for the collection and for an NFT: it
+  refuses.
+- **The collection**: the opening made it, Core's, at the program's address, with the name and URI
+  given, the drop's authority as its update authority, empty and with no plugins. Refused: an opening that
+  names the creator, or another drop's authority, as the update authority; one on a collection made
+  beforehand, on another drop's collection, or with the wrong bump; and one whose collection is at a
+  keypair's address with the keypair signing the transaction, which the runtime would let through. An opening whose collection's address
+  someone sent a lamport to, or 5 SOL, goes through, and the payer has what was sent. With royalties of 5% to two
+  creators the collection has one plugin, `Royalties`, with no authority, and a claim on it goes through;
+  shares that do not add up to 100, or six creators, are refused. And what Core allows on a collection
+  made by someone else: its delegate mints into it directly.
+- **A start and a stop**: a drop that starts in 100 seconds and stops in 200. Claims before the start
+  and a second before it are refused, one at the start and one a second before the stop go through, and
+  one at the stop and one long after are refused. A drop with only a start, one with only a stop, and
+  openings refused because the stop is not after the start. The tests set the chain's clock.
+- **Handing the collection back**: a drop of two whose creator is also its treasury. Refused: handing
+  back with none or one of the two minted, by someone else once it is sold out, without the creator's
+  signature, with another drop's collection or authority, or another program in Core's place; and the
+  creator renaming the collection before it is theirs. Once it is sold out the creator takes the
+  collection: Core has them as its update authority, the drop's account and the rest of the collection,
+  royalties included, are as they were, and the creator can then rename the collection and an NFT in it.
+  A second handing back is refused by Core, and with Core's own account as the authority by the
+  program. A drop with a stop is handed back at its stop, with one of ten minted, and not a second
+  before; one with no stop is not, thirty years on. A sold out drop that names no creator is handed to
+  nobody. One wallet that pays for an opening and is its creator takes the collection back.
+- **An allowlist**: a drop with a list of five wallets records the root of their tree. Wallets on the
+  list claim with their proofs, more than once. Refused: a wallet not on the list with no proof, with
+  another wallet's, or with the proof of a place in the tree no wallet has; and a wallet on the list with
+  another path, another wallet's proof, a bit of its proof changed, a level short or a level too many, a
+  byte missing, or more hashes than a claim may carry. A list of one wallet, whose proof is empty. A list
+  and a limit together. A list of a thousand, where the 777th claims with ten hashes. On a drop with no
+  list, anyone claims, with a proof in the data or none. And `scripts/allowlist.py` on a list of seven:
+  the same root and the same claim data as the tree the tests make, a drop opened with its root takes a
+  claim with its data from that wallet and from no other, and it refuses a wallet not on the list, a
+  wallet named twice and an empty list.
+- **Lamports sent to a new NFT's address beforehand**: on a drop with a price and on a free one, a claim
+  whose new address someone sent a lamport to, or 5 SOL, goes through, and its buyer ends with exactly
+  what was sent more than after a claim nobody interfered with.
+- **The treasury claims from its own drop**: it gets the NFT and is out the NFT's rent and Core's fee
+  and nothing else, where another wallet is out the price as well; the drop and the collection count
+  the claim like any other. Refused: a buyer who is not the treasury named in its place, and the drop,
+  the collection or the new NFT named twice. On a drop with a limit and an allowlist the treasury claims
+  with its receipt and its proof, once. And from a free drop.
+- **A limit per wallet**: a drop of ten with two to a wallet. A wallet's first claim makes its receipt, its
+  second goes through, its third is refused and costs nothing, and another wallet is not held to its
+  count. Refused: a claim before the receipt exists, without it, with another wallet's, with the wallet's
+  own for another drop, with an account of the program's at no receipt's address, with a receipt that is
+  not writable or of the wrong size, and with a receipt on a drop that has no limit. A receipt whose
+  address someone sent a lamport to first is made in three steps and then works.
+- **A claim does not take Core's word**: Core's address is given to a stand-in
+  ([`LeanDrop/StandIn.lean`](LeanDrop/StandIn.lean), built for the tests and never deployed) that says
+  yes to everything and leaves at the NFT's address whatever the test tells it to. With the right NFT
+  the claim goes through. With any of 17 others it is refused with error 6008 and nothing is counted:
+  no account at all, an account that is no asset, another owner, an update authority of its own, no
+  collection or another one, another name, number or URI, a length that does not match, a byte more or
+  fewer, something after the URI.
+- **Who can change a claimed NFT**: nobody, while the collection is the program's. Renaming one is refused for whoever opened the drop and paid
+  for its collection, for its owner, and for a stranger. And what Core allows on a collection made with a
+  keypair: that key alone renames an NFT in it. What an owner can do is burn their own NFT: the
+  collection then holds one fewer and has minted as many as before, and the next claim is the next
+  number.
+- **The cap and Core's count**: Core counts a collection's NFTs in 32 bits. With a drop's accounts written
+  as they would be at the end of the largest drop there can be, its last NFT, number 4,294,967,295, is
+  minted, and the drop is then sold out. With the drop's own cap written one higher, Core refuses the mint.
+- **What must be refused**: a drop of nothing, of more NFTs than Core can count, a sale that does not fit
+  in 64 bits, prefixes too long, an
+  opening without the drop's signature, a second opening, a collection that is not Core's or is an asset;
+  claims that pay someone else, name another collection, another drop's authority or a fake Core or system
+  program, a buyer who did not sign or cannot pay, an asset address already in use, a drop never opened;
+  and openings on a collection whose update authority is another drop's or still its creator's, or with
+  the wrong bump.
+- **1,500 random claims** on six drops by five buyers, past the point all are sold out. After each: the
+  drop's counts, the treasury's balance, the collection's count and the NFT itself agree.
+
+### The compiled program beside the Lean definition
+
+Every theorem here is about the program as a Lean definition. What runs on chain is the sBPF lean-svm
+compiled it to, and no theorem says the two agree. `make diff` tests exactly that.
+
+lean-svm's `SolanaM` has a meaning in Lean itself, the one the proofs are about, and Lean can run it.
+[`Model.lean`](Model.lean) does: it takes the input a validator would hand the program and runs
+`LeanDrop.entrypoint` on it as Lean, with lean-svm's model of the System program and this repository's
+model of Metaplex Core ([`LeanDrop/CoreModel.lean`](LeanDrop/CoreModel.lean)) answering its calls.
+[`tests/src/diff.rs`](tests/src/diff.rs) makes random instructions,
+a third as they should be and the rest with one or two things done to them (an account replaced, a flag
+flipped, an account named twice, one left out or added, the data changed), gives each to
+`build/lean_drop.so` in LiteSVM, beside the real System program and the real Core, and to the Lean
+definition, and compares:
+
+- the return code, on every instruction the program accepts or refuses;
+- after one that goes through, **every account the instruction names**: its owner, its lamports, its
+  length and every byte of its data. That is the drop, and it is also everything the two other programs
+  did: the NFT Core made, the collection and its counts, the collection an opening made with its
+  royalties, the update authority a handing back wrote, Core's fee, the rent, the price paid.
+
+So the one test checks two things: that the compiled program does what the Lean definition says, and
+that the two models say what the real System program and the real Core do, on the calls this program
+makes.
+
+On 20,000 instructions, tried at ten different times around the drops' starts and stops, the two sides
+agreed on every one: 1,318 went through and left every account the same (372 openings, 709 claims, 68
+of them by the drop's own treasury, and 237 handings back) and 17,359 were refused with the same
+error, some 660 of them claims the allowlist turned away and some 100 openings whose prefixes were not
+text. One opening in three has prefixes of
+characters of several bytes, a third of those with bytes that are no character. One claim in eight is
+made on an address someone has sent lamports to. (The counts move a little
+from run to run: the keys are new each time.) The other 1,323 failed inside the System program or Core
+or at the runtime's checks on a call. There the Lean side must have got as far as the call, and may
+have gone on: the models refuse less than the real programs do (see
+[A model of Metaplex Core](#a-model-of-metaplex-core)). Breaking the Lean side on purpose was caught
+each time it could be: another error code, a count off by one, a letter of the URI, Core's fee off by a
+lamport, the rent off by a byte, a byte of the royalties' registry, the collection's count of NFTs held.
+`make diff N=20000` runs as many as asked for; 3,000 take about half a minute.
+
+This is a test, not a proof: it says the compiled program did what the Lean says on the instructions
+tried.
+
+### A model of Metaplex Core
+
+lean-svm models the System program and not Core, and until this model every theorem here took Core to do
+anything at all. [`LeanDrop/CoreModel.lean`](LeanDrop/CoreModel.lean) says what Core does with the three
+instructions this program sends it, and with nothing else:
+
+- **`CreateCollectionV1`**, with no plugins or one `Royalties` plugin with no rule set and no authority.
+  The collection's address must hold nothing. What is made is `[5, update authority, name, uri, 0, 0]`
+  and, with royalties, Core's plugin header, the plugin as given and its registry; the payer pays its
+  rent. Royalties over 100%, shares that do not add up to 100 and a creator named twice are refused.
+- **`CreateV1`**, of an NFT into a collection, with no plugins. The NFT's address must hold nothing, and
+  the authority must be the collection's update authority. What is made is
+  `[1, owner, 2, collection, name, uri, 0]`; the payer pays its rent and Core's fee of 0.0015 SOL, both
+  of which stay in the NFT's account; and the collection counts one more minted and one more held.
+- **`UpdateCollectionV1`**, with no new name or URI: the new update authority's address is written over
+  the old, and nothing else changes.
+
+It is our reading of Core, tested and not proven: nothing in this repository is a theorem about the
+program at `CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d`. What it is good for is this:
+
+- **Where the real Core goes through, the model does exactly the same**, as far as `make diff` has
+  tried: every byte, every lamport.
+- **Where the real Core refuses, the model may go through.** Core and the runtime check more than is
+  modelled (the runtime checks, before Core runs, that the caller may sign for what it marks as
+  signing, which lean-svm does not model). So what rests on the model is about calls that go through.
+- **It is only tested on what this program sends.** A handing back always names its creator both as
+  the one paying and as the new authority, so the test cannot tell whether the model takes the new
+  authority from the right one of the two; and it says nothing true of plugins, or of instructions,
+  that a drop never uses.
+- The rent an account needs is the cluster's to set, and is a parameter of the model (the tests take
+  it from LiteSVM).
+
+What the program's three instructions leave behind when Core is as this model says is proven:
+see [If Core is as modelled](#if-core-is-as-modelled).
+
+### What the compiler is trusted for
+
+Every theorem is about the Lean source, and lean-svm turns that source into the program. lean-svm is
+young, and it has compiled two kinds of Lean wrongly without saying so:
+
+- **A value that is one thing or another with something inside it**, such as an `Option`, handed on
+  through a branch. The commit this repository pinned at first kept only which it was and lost what was
+  inside. The commit pinned now refuses to compile it.
+- **Arithmetic on `Nat`.** Lean's `Nat` has no largest number, and lean-svm compiles its addition and
+  multiplication to 64-bit ones that wrap around. It still does.
+
+Both were found by [LEMMA](https://github.com/DosukaSOL/LEMMA), a fork of lean-svm, and pointed out to us
+by a review. The program has never used either: it is written with `UInt64` and its like and with
+`SolanaM` results. `make audit` ([`scripts/audit.py`](scripts/audit.py)) fails if that changes, and CI
+runs it before anything else. `make diff` is what would catch a wrong compilation that nobody knows of
+yet.
+
+## Build
+
+```sh
+make            # build/lean_drop.so, after checking every proof
+make fixtures   # Metaplex Core from mainnet, for the tests
+make features   # do the tests run under the features mainnet has on now?
+make test       # the LiteSVM checks (Rust)
+make proofs     # what each theorem rests on: Lean's three axioms at most, or it fails
+make audit      # that the program keeps to what lean-svm compiles faithfully
+make diff       # the compiled program beside the Lean definition, on 3,000 random instructions
+make onchain PROGRAM=<address>   # is that program this commit's build, and can it be replaced?
+make allowlist LIST=wallets.txt  # a drop's allowlist: its root and its wallets' proofs
+```
+
+Needs Lean 4.36 through [elan](https://github.com/leanprover/elan) (lean-svm is fetched by Lake), and for
+the tests Rust and Python 3 (`make fixtures` downloads Metaplex Core from a mainnet RPC node). Deploying,
+and `make onchain`, need the Solana CLI 4.x, the first to know sBPF v3.
+
+## Is a deployed program this source, and can it be replaced?
+
+The proofs are about this source. To check that a program on chain was built from it, and whether anyone
+can put another program in its place:
+
+```sh
+make onchain PROGRAM=<address> URL=devnet            # or mainnet-beta, or an RPC URL
+make onchain PROGRAM=<address> URL=devnet FINAL=1    # and fail unless it can never be replaced
+```
+
+It builds `build/lean_drop.so` from the commit checked out (which checks every proof), dumps what runs at
+that address and compares the two byte for byte. A program's account can be larger than its code, so the
+bytes past the build must all be zero. It answers "the same program" or "a different program", and fails
+on the second.
+
+That only means something if a commit gives the same bytes on every machine. CI
+([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) builds on Linux and on macOS on every push and
+fails unless the two builds are identical. It also runs every proof, refuses a `sorry`, and on Linux runs
+`make test` and `make diff`.
+
+**Who can replace it.** A program deployed in the usual way has an upgrade authority, and whoever holds
+that key can put another program at the same address at any time. Until that authority is removed, a
+match says what runs there now, and nothing about tomorrow. `make onchain` prints the authority, or that
+there is none ([`scripts/authority.py`](scripts/authority.py) reads it over RPC), and with `FINAL=1` fails
+unless there is none. `solana program set-upgrade-authority <address> --final` removes it, for good.
+
+**The explorers' "verified build".** Explorers mark a program as verified when
+[solana-verify](https://github.com/solana-foundation/solana-verifiable-build) can rebuild it from its
+repository: it runs `cargo build-sbf` in a pinned Docker image, in a folder that must hold a
+`Cargo.lock`, and compares the result with what is on chain. This program is not Rust. Lean and lean-svm
+build it, that pipeline has nothing here to build, and so Lean Drop cannot have that mark today. What
+the mark stands for can still be checked, in its three parts:
+
+- **A commit gives the same bytes on any machine**: CI, as above.
+- **The deployed bytes are those bytes**: `make onchain`, as above. So that this need not rest on this
+  repository's script, it ends with the program's hash as solana-verify computes it: the SHA-256 of the
+  code without the zeros after it ([`scripts/program-hash.py`](scripts/program-hash.py)).
+  `solana-verify get-program-hash -u <url> <address>` prints the same for the address, `make` prints
+  it for the build, and CI puts it in the summary of every run.
+- **Nobody can put another program there afterwards**: `FINAL=1`, as above.
+
+What this does not show is that the bytes do what the source says: that is the compiler's part, which is
+listed above as not proven and which `make diff` tests.
+
+## Limits
+
+- While a drop runs, nobody can change its collection or an NFT in it. That rules out a drop whose NFTs
+  are revealed or corrected while it is still minting.
+- **After a handing back, the creator is trusted.** They can rename the collection and every NFT in it,
+  change their URIs, add plugins, and mint more NFTs into the collection than the drop's cap. The cap,
+  the numbering and "nobody can change a claimed NFT" are promises of the drop while it runs, and for
+  good only on a drop opened with no creator. Royalties stay fixed either way.
+- A creator cannot be named or changed after the opening, and a drop with no stop that never sells out
+  never hands its collection back.
+- The opening does not check the treasury's address or the creator's: a wrong treasury is a drop that
+  pays the wrong address, or one no claim can go through on (if it is one of the claim's other accounts).
+- Royalties are the only plugin a drop's collection can have.
+- One NFT per claim.
+- "Text" means well-formed UTF-8 and nothing more. A prefix can still hold control characters,
+  characters that do not show, or letters that look like others.
+- An allowlist cannot be changed after the opening, and it is only as good as the tree it is the root
+  of: the program checks a proof against the root and knows nothing of the list. That only listed
+  wallets have proofs rests on SHA-256, as it does for every Merkle tree. The list itself is nowhere
+  on chain: whoever runs the drop has to keep it and hand out the proofs
+  ([`scripts/allowlist.py`](scripts/allowlist.py)).
+- A wallet on the allowlist can claim as often as it likes unless the drop also limits each wallet.
+- A limit per wallet is per wallet. Someone with many wallets has that many limits.
+- A wallet that makes its receipt the wrong size cannot claim from that drop: no one can resize or close
+  a receipt.
+- The treasury must be an account that already exists if the price is below an account's minimum rent.
+- What a drop counts as collected includes the price of claims its own treasury made, for which no
+  lamports moved.
+- A claim accepts exactly the asset Core makes today, byte for byte. If an upgrade of Core ever kept
+  a new asset differently, even by one more byte, every claim would be refused with error 6008 until
+  this program was changed: it fails closed.
+- All of this is what Metaplex Core does today. Core is an upgradeable program, and what it lets a
+  collection's update authority, plugins or address do could change. (`scripts/authority.py` on Core's
+  address shows its upgrade authority.)
+
+## Credits
+
+Built on [lean-svm](https://github.com/aeyakovenko/lean-svm) by Anatoly Yakovenko. The shape of the
+program, its proofs and its tests follows [Lean AMM](https://github.com/MidTermDev/lean-amm). Apache-2.0: see
+[LICENSE](../LICENSE) and [NOTICE](../NOTICE).
