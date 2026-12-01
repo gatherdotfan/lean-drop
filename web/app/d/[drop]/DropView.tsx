@@ -1,11 +1,16 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import Link from 'next/link';
 import { useParams, useSearchParams } from 'next/navigation';
 import { type Address, generateKeyPairSigner, isAddress } from '@solana/kit';
 import { useConnectedWallet } from '@solana/kit-plugin-wallet/react';
 import { useClient } from '@solana/react';
 import type { AppClient } from '@/app/providers';
+import { WaitingArt } from '@/components/Art';
+import { Alert, Check, Copy, Info, Lock } from '@/components/Icons';
+import { Meter } from '@/components/Meter';
+import { Print } from '@/components/Print';
 import { type LoadedDrop, exists, explain, loadDrop, rentFor } from '@/lib/chain';
 import { PROGRAM, explorer } from '@/lib/config';
 import { shortAddress, sol, when } from '@/lib/format';
@@ -14,6 +19,25 @@ import { fetchMetadata } from '@/lib/storage';
 import { useNow } from '@/lib/use-now';
 
 type Minted = { number: bigint; asset: Address };
+
+const HELD = ['History.counts', 'History.numbered', 'History.terms', 'claim_leaves_the_nft'];
+
+function Loading() {
+  return (
+    <div className="wrap page" aria-busy="true">
+      <div className="drop">
+        <div className="drop-art">
+          <div className="print"><div className="print-picture skeleton" /><div className="skeleton" style={{ height: '1.6rem', marginTop: '0.9rem', width: '60%' }} /></div>
+        </div>
+        <div className="drop-info">
+          <p className="muted">Reading the drop…</p>
+          <div className="skeleton" style={{ height: '4rem', width: '80%' }} />
+          <div className="skeleton" style={{ height: '12rem', borderRadius: 'var(--r-lg)' }} />
+        </div>
+      </div>
+    </div>
+  );
+}
 
 export function DropView() {
   const params = useParams<{ drop: string }>();
@@ -26,6 +50,8 @@ export function DropView() {
   const [loaded, setLoaded] = useState<LoadedDrop | null | undefined>(undefined);
   const [picture, setPicture] = useState<string>();
   const [description, setDescription] = useState<string>();
+  // whether Arweave has answered once: until then the picture is being fetched, not missing
+  const [looked, setLooked] = useState(false);
   const [busy, setBusy] = useState<'mint' | 'take' | ''>('');
   const [failure, setFailure] = useState('');
   const [minted, setMinted] = useState<Minted>();
@@ -61,6 +87,7 @@ export function DropView() {
     const look = async () => {
       const metadata = await fetchMetadata(`${uriPrefix}1.json`, abort.signal);
       if (abort.signal.aborted) return;
+      setLooked(true);
       if (metadata?.image) {
         setPicture(metadata.image);
         setDescription(metadata.description);
@@ -75,12 +102,15 @@ export function DropView() {
     };
   }, [address, uriPrefix]);
 
-  if (loaded === undefined) return <p className="muted">Reading the drop…</p>;
+  if (loaded === undefined) return <Loading />;
   if (!address || loaded === null) {
     return (
-      <div className="stack">
-        <h1>No drop here</h1>
-        <p>There is no drop at this address on devnet. Check the link, or <a href="/create">create one</a>.</p>
+      <div className="wrap page">
+        <div className="empty">
+          <div className="empty-art" aria-hidden="true" style={{ borderRadius: 'var(--r)', overflow: 'hidden', aspectRatio: '1' }}><WaitingArt seed={params.drop ?? ''} /></div>
+          <h1>No drop here</h1>
+          <p>There is no drop at this address on devnet. Check the link, or <Link href="/create">create one</Link>.</p>
+        </div>
       </div>
     );
   }
@@ -93,6 +123,15 @@ export function DropView() {
   const mine = me !== undefined && me === drop.creator;
   const handedBack = collection !== undefined && drop.creator !== undefined && collection.updateAuthority === drop.creator;
   const left = drop.cap - drop.minted;
+  const soldOut = left <= 0n;
+  const shareUrl = `${location.origin}/d/${address}`;
+  const status = state.ok
+    ? <span className="chip live">Minting now</span>
+    : soldOut
+      ? <span className="chip">Sold out</span>
+      : drop.start !== 0n && now < drop.start
+        ? <span className="chip">Opens {when(drop.start)}</span>
+        : <span className="chip">Ended</span>;
 
   async function mint() {
     if (!address || !connected) return;
@@ -137,85 +176,131 @@ export function DropView() {
 
   async function copyLink() {
     try {
-      await navigator.clipboard.writeText(`${location.origin}/d/${address}`);
+      await navigator.clipboard.writeText(shareUrl);
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     } catch {}
   }
 
   return (
-    <div className="drop">
-      <figure className="plate" style={{ margin: 0 }}>
-        <div className="picture">
-          {picture ? <img src={picture} alt={`The picture of ${name}`} /> : <p>The picture is not available yet. A new drop’s picture appears here within a few minutes of its creation.</p>}
-        </div>
-        <figcaption className="edition">
-          <span><strong>{drop.minted.toString()}</strong> of {drop.cap.toString()} minted</span>
-          <span className="muted">{left > 0n ? `${left} left` : 'Sold out'}</span>
-        </figcaption>
-        <div className="meter" aria-hidden="true"><span style={{ width: `${Number((drop.minted * 1000n) / drop.cap) / 10}%` }} /></div>
-      </figure>
-
-      <div className="stack" style={{ '--gap': '1.5rem' } as React.CSSProperties}>
-        {created && <p className="said good">Your drop is open. Share this page’s link: <button className="linkish" onClick={() => void copyLink()}>{copied ? 'Copied' : 'Copy the link'}</button></p>}
-        <div className="stack" style={{ '--gap': '0.6rem' } as React.CSSProperties}>
-          <h1>{name}</h1>
-          {description && <p>{description}</p>}
-        </div>
-
-        <dl className="facts">
-          <dt>Price</dt>
-          <dd>{drop.price === 0n ? 'Free' : `${sol(drop.price)} SOL`}, plus about 0.003 SOL that Solana and Metaplex take for the NFT itself</dd>
-          {drop.perWallet > 0 && (<><dt>Per wallet</dt><dd>At most {drop.perWallet}</dd></>)}
-          {drop.start !== 0n && (<><dt>Starts</dt><dd>{when(drop.start)}</dd></>)}
-          {drop.stop !== 0n && (<><dt>Ends</dt><dd>{when(drop.stop)}</dd></>)}
-          <dt>Next one</dt>
-          <dd>{left > 0n ? `${drop.namePrefix}${drop.minted + 1n}` : 'None: every one has been minted'}</dd>
-        </dl>
-
-        <div className="stack">
-          {state.ok ? (
-            <button className="button" disabled={!connected || busy !== ''} onClick={() => void mint()}>
-              {busy === 'mint' ? 'Minting…' : drop.price === 0n ? 'Mint one' : `Mint one for ${sol(drop.price)} SOL`}
-            </button>
-          ) : (
-            <p className="said">{state.why}</p>
-          )}
-          {state.ok && !connected && <p className="muted">Connect a wallet to mint. It needs a little devnet SOL, which <a href="https://faucet.solana.com">the faucet</a> gives away.</p>}
-          {minted && (
-            <p className="said good" role="status">
-              You minted {drop.namePrefix}{minted.number.toString()}. <a href={explorer('address', minted.asset)}>See it on the explorer</a>
-            </p>
-          )}
-          {failure && <p className="said bad" role="alert">{failure}</p>}
-        </div>
-
-        {mine && (
-          <div className="stack">
-            <h2>Your drop</h2>
-            <p>It has collected {sol(drop.collected)} SOL, paid to your wallet as each one was minted.</p>
-            {handedBack || taken ? (
-              <p className="said good">You control this drop’s collection.</p>
-            ) : over ? (
-              <p><button className="button quiet" disabled={busy !== ''} onClick={() => void take()}>{busy === 'take' ? 'Taking…' : 'Take control of the collection'}</button></p>
-            ) : (
-              <p className="muted">You can take control of the collection once every NFT is minted{drop.stop !== 0n ? ' or the drop has ended' : ''}. Until then nobody can change it.</p>
-            )}
-          </div>
+    <div className="wrap page">
+      <div className={created ? 'drop has-created' : 'drop'}>
+        {created && (
+          <section className="created" aria-labelledby="created-title">
+            <h2 id="created-title">Your drop is open.</h2>
+            <p>Share this page’s link. Anyone who opens it can mint the next one.</p>
+            <div className="share">
+              <label className="visually-hidden" htmlFor="share-link">The drop’s link</label>
+              <input id="share-link" type="text" readOnly value={shareUrl} onFocus={(e) => e.currentTarget.select()} />
+              <button className="button small" type="button" onClick={() => void copyLink()}>
+                {copied ? <><Check width={16} height={16} /> Copied</> : <><Copy width={16} height={16} /> Copy the link</>}
+              </button>
+            </div>
+          </section>
         )}
+        <div className="drop-art">
+          <Print
+            seed={address}
+            picture={picture}
+            alt={`The picture of ${name}`}
+            waiting={looked ? 'The picture is not available yet. A new drop’s picture appears here within a few minutes of its creation.' : <><span className="spinner" aria-hidden="true" style={{ display: 'inline-block', verticalAlign: '-0.15em', marginRight: '0.5rem' }} />Fetching the picture from Arweave…</>}
+            title={soldOut ? name : `${drop.namePrefix}${drop.minted + 1n}`}
+            subtitle={soldOut ? 'Every one has been minted' : 'The next one to mint'}
+            number={soldOut ? drop.cap.toString() : (drop.minted + 1n).toString()}
+            of={drop.cap.toString()}
+            stamp={soldOut ? 'Sold out' : undefined}
+          />
+        </div>
 
-        <div className="stack muted" style={{ '--gap': '0.5rem', fontSize: '0.95rem' } as React.CSSProperties}>
-          <p>
-            {drop.creator
-              ? handedBack
-                ? 'This drop is over and its creator now controls the collection: they can rename or change its NFTs.'
-                : 'While this drop runs, nobody can change its NFTs or mint outside it. Once it is over, its creator can take control of the collection and could then change them.'
-              : 'Nobody can ever change this drop’s NFTs or its collection.'}
-          </p>
-          <p>
-            Drop <a className="address" href={explorer('address', address)}>{shortAddress(address)}</a>
-            {drop.creator && (<>, created by <a className="address" href={explorer('address', drop.creator)}>{shortAddress(drop.creator)}</a></>)}
-          </p>
+        <div className="drop-info">
+
+          <div className="stack" style={{ '--gap': '0.9rem' } as React.CSSProperties}>
+            <p>{status}</p>
+            <h1>{name}</h1>
+            {description && <p className="drop-desc">{description}</p>}
+          </div>
+
+          <section className="buy" aria-label="Mint">
+            <div className="price-row">
+              <div>
+                <p className="price-label">Price of one</p>
+                <p className="price">{drop.price === 0n ? 'Free' : <>{sol(drop.price)}<small>SOL</small></>}</p>
+              </div>
+              <p className="count">
+                <b>{drop.minted.toString()}</b> of {drop.cap.toString()} minted
+                {left > 0n && <><br /><span className="muted">{left.toString()} left</span></>}
+              </p>
+            </div>
+            <Meter minted={drop.minted} cap={drop.cap} />
+            {state.ok ? (
+              <button className="button big wide" disabled={!connected || busy !== ''} onClick={() => void mint()}>
+                {busy === 'mint' ? <><span className="spinner" aria-hidden="true" />Minting…</> : drop.price === 0n ? 'Mint one' : `Mint one for ${sol(drop.price)} SOL`}
+              </button>
+            ) : (
+              <p className="note"><Lock /> <span>{state.why}</span></p>
+            )}
+            <p className="fee">
+              {drop.price === 0n ? 'Free' : `${sol(drop.price)} SOL`}, plus about 0.003 SOL that Solana and Metaplex take for the NFT itself.
+              {state.ok && !connected && <> Connect a wallet to mint. It needs a little devnet SOL, which <a href="https://faucet.solana.com">the faucet</a> gives away.</>}
+            </p>
+            {minted && (
+              <div className="got" role="status">
+                <span className="got-thumb" aria-hidden="true">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  {picture ? <img src={picture} alt="" /> : <WaitingArt seed={address} />}
+                  <b>#{minted.number.toString()}</b>
+                </span>
+                <p>
+                  You minted <strong>{drop.namePrefix}{minted.number.toString()}</strong>. <a href={explorer('address', minted.asset)}>See it on the explorer</a>
+                </p>
+              </div>
+            )}
+            {failure && <p className="note bad" role="alert"><Alert /> <span>{failure}</span></p>}
+          </section>
+
+          <dl className="facts">
+            <dt>Per wallet</dt>
+            <dd>{drop.perWallet > 0 ? `At most ${drop.perWallet}` : 'No limit'}</dd>
+            {drop.start !== 0n && (<><dt>Starts</dt><dd>{when(drop.start)}</dd></>)}
+            {drop.stop !== 0n && (<><dt>Ends</dt><dd>{when(drop.stop)}</dd></>)}
+            {drop.creator && (<><dt>Created by</dt><dd><a className="address" href={explorer('address', drop.creator)}>{shortAddress(drop.creator)}</a>{mine && <span className="muted" style={{ fontWeight: 400 }}> (you)</span>}</dd></>)}
+          </dl>
+
+          {mine && (
+            <section className="yours" aria-labelledby="yours-title">
+              <h2 id="yours-title">Your drop</h2>
+              <p>It has collected {sol(drop.collected)} SOL, paid to your wallet as each one was minted.</p>
+              {handedBack || taken ? (
+                <p className="note good"><Check /> <span>You control this drop’s collection.</span></p>
+              ) : over ? (
+                <p><button className="button" disabled={busy !== ''} onClick={() => void take()}>{busy === 'take' ? <><span className="spinner" aria-hidden="true" />Taking…</> : 'Take control of the collection'}</button></p>
+              ) : (
+                <p className="muted">You can take control of the collection once every NFT is minted{drop.stop !== 0n ? ' or the drop has ended' : ''}. Until then nobody can change it.</p>
+              )}
+            </section>
+          )}
+
+          <section className="held" aria-label="What holds for this drop">
+            <p className="note">
+              <Info />
+              <span>
+                {drop.creator
+                  ? handedBack
+                    ? 'This drop is over and its creator now controls the collection: they can rename or change its NFTs.'
+                    : 'While this drop runs, nobody can change its NFTs or mint outside it. Once it is over, its creator can take control of the collection and could then change them.'
+                  : 'Nobody can ever change this drop’s NFTs or its collection.'}
+              </span>
+            </p>
+            <p>The theorems behind this drop:</p>
+            <ul className="held-proofs">
+              {HELD.map((n) => (
+                <li key={n}><Link href="/#proofs"><Check /><code>{n}</code></Link></li>
+              ))}
+            </ul>
+            <p className="muted" style={{ fontSize: '0.9rem' }}>
+              Drop <a className="address" href={explorer('address', address)}>{shortAddress(address)}</a> on Solana devnet
+            </p>
+          </section>
         </div>
       </div>
     </div>
