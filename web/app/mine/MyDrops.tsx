@@ -6,10 +6,63 @@ import type { Address } from '@solana/kit';
 import { useConnectedWallet } from '@solana/kit-plugin-wallet/react';
 import { useClient } from '@solana/react';
 import type { AppClient } from '@/app/providers';
+import { SampleArt } from '@/components/Art';
+import { Alert } from '@/components/Icons';
+import { Meter } from '@/components/Meter';
+import { Print } from '@/components/Print';
+import { WalletControl } from '@/components/WalletControl';
 import { loadDropsBy } from '@/lib/chain';
 import { sol } from '@/lib/format';
 import { type Drop, isOver } from '@/lib/lean-drop';
+import { fetchMetadata } from '@/lib/storage';
 import { useNow } from '@/lib/use-now';
+
+/** A drop's picture for its card: the creator's own copy if this browser kept one, else Arweave's. */
+function usePicture(address: Address, uriPrefix: string) {
+  const [picture, setPicture] = useState<string>();
+  useEffect(() => {
+    try {
+      const kept = sessionStorage.getItem(`preview:${address}`);
+      if (kept) setPicture((p) => p ?? kept);
+    } catch {}
+    const abort = new AbortController();
+    void fetchMetadata(`${uriPrefix}1.json`, abort.signal).then((m) => { if (!abort.signal.aborted && m?.image) setPicture(m.image); });
+    return () => abort.abort();
+  }, [address, uriPrefix]);
+  return picture;
+}
+
+function Card({ address, drop, now }: { address: Address; drop: Drop; now: bigint }) {
+  const picture = usePicture(address, drop.uriPrefix);
+  const name = drop.namePrefix.replace(/\s*#$/, '') || 'A drop';
+  const over = isOver(drop, now);
+  return (
+    <li>
+      <Link href={`/d/${address}`} className="card">
+        <Print
+          seed={address}
+          picture={picture}
+          alt=""
+          title={null}
+          footer={
+            <div className="card-body">
+              <div className="card-top">
+                <strong>{name}</strong>
+                <span className={over ? 'chip' : 'chip live'}>{over ? 'Over' : 'Running'}</span>
+              </div>
+              <Meter minted={drop.minted} cap={drop.cap} />
+              <div className="card-nums">
+                <span><b>{drop.minted.toString()}</b> of {drop.cap.toString()} minted</span>
+                <span><b>{sol(drop.collected)}</b> SOL collected</span>
+              </div>
+            </div>
+          }
+          className="card-print"
+        />
+      </Link>
+    </li>
+  );
+}
 
 export function MyDrops() {
   const client = useClient<AppClient>();
@@ -32,26 +85,42 @@ export function MyDrops() {
     };
   }, [client, me]);
 
-  if (!me) return <p>Connect the wallet you created drops with to see them here.</p>;
-  if (failure) return <p className="said bad" role="alert">{failure}</p>;
-  if (!drops) return <p className="muted">Reading your drops…</p>;
+  if (!me) {
+    return (
+      <div className="empty">
+        <div className="empty-art" aria-hidden="true" style={{ borderRadius: 'var(--r)', overflow: 'hidden' }}><SampleArt id="mine-empty" /></div>
+        <p>Connect the wallet you created drops with to see them here.</p>
+        <WalletControl />
+      </div>
+    );
+  }
+  if (failure) return <p className="note bad" role="alert"><Alert /> <span>{failure}</span></p>;
+  if (!drops) {
+    return (
+      <div aria-busy="true">
+        <p className="muted" style={{ marginBottom: '1rem' }}>Reading your drops…</p>
+        <ul className="gallery" aria-hidden="true">
+          {[0, 1, 2].map((i) => (
+            <li key={i}><div className="print"><div className="print-picture skeleton" /><div className="skeleton" style={{ height: '1.2rem', marginTop: '0.9rem', width: '55%' }} /><div className="skeleton" style={{ height: '0.7rem', marginTop: '0.7rem' }} /></div></li>
+          ))}
+        </ul>
+      </div>
+    );
+  }
   if (drops.length === 0) {
     return (
-      <div className="stack">
+      <div className="empty">
+        <div className="empty-art" aria-hidden="true" style={{ borderRadius: 'var(--r)', overflow: 'hidden' }}><SampleArt id="mine-none" /></div>
+        <h2>No drops yet</h2>
         <p>This wallet has not created a drop yet.</p>
-        <p><Link href="/create" className="button">Create a drop</Link></p>
+        <Link href="/create" className="button">Create a drop</Link>
       </div>
     );
   }
   return (
-    <ul className="rows">
+    <ul className="gallery">
       {drops.map(({ address, drop }) => (
-        <li key={address}>
-          <Link href={`/d/${address}`}><strong>{drop.namePrefix.replace(/\s*#$/, '') || 'A drop'}</strong></Link>
-          <span>{drop.minted.toString()} of {drop.cap.toString()} minted</span>
-          <span>{sol(drop.collected)} SOL collected</span>
-          <span className="muted">{isOver(drop, now) ? 'Over' : 'Running'}</span>
-        </li>
+        <Card key={address} address={address} drop={drop} now={now} />
       ))}
     </ul>
   );

@@ -78,7 +78,7 @@ What to know about it:
 ## Built with
 
 Next.js and TypeScript, wallets through the Wallet Standard (`@solana/kit-plugin-wallet`), and
-`@solana/kit`. No database and no server-side state. The two typefaces are served by the app itself.
+`@solana/kit`. No database and no server-side state. The typefaces (Bricolage Grotesque, Atkinson Hyperlegible Next and JetBrains Mono) are served by the app itself.
 
 ```sh
 npm install

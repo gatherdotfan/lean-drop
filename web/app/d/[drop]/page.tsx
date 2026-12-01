@@ -6,7 +6,7 @@ export const metadata: Metadata = { title: 'A drop' };
 
 export default function DropPage() {
   return (
-    <Suspense fallback={<p className="muted">Reading the drop…</p>}>
+    <Suspense fallback={<p className="wrap page muted">Reading the drop…</p>}>
       <DropView />
     </Suspense>
   );
