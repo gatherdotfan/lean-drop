@@ -21,3 +21,4 @@ import LeanDrop.VerifyOwn
 import LeanDrop.VerifySends
 import LeanDrop.VerifyAddress
 import LeanDrop.VerifyClaimSends
+import LeanDrop.VerifyLife
