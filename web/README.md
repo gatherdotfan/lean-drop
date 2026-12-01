@@ -1,9 +1,9 @@
 # Lean Drop: the web app
 
 A self-service launchpad on top of the [contract](../contract): someone uploads one image, fills in a
-few fields, and gets a drop of NFTs of that image with a link to share. The pages are not built yet:
-this file is the agreed specification for the first version. What exists is the piece every page will
-sit on, the [client library](#the-client-library), and it has been run against the program on devnet.
+few fields, and gets a drop of NFTs of that image with a link to share. This file says what the first
+version is. It runs on your own machine against Solana devnet (`npm run dev`); it is not published
+anywhere yet.
 
 ## What the first version is
 
@@ -19,14 +19,14 @@ sit on, the [client library](#the-client-library), and it has been run against t
 1. **Create a drop.** The creator connects a wallet, uploads an image, and enters:
    - the collection's name and the NFTs' name (the NFTs are named with the name and their number,
      "Name #7");
-   - how many NFTs (1 to 1,000 in the app; the contract allows far more);
+   - how many NFTs;
    - the price of one, in SOL (0 for a free drop);
    - optionally, how many one wallet may claim;
    - optionally, when claims start and when they stop.
 
-   On "Create", the app uploads the image and one metadata file per NFT to permanent storage, then asks
-   the wallet to approve one transaction that creates the drop. It ends on the drop's page with a link
-   to share.
+   On "Create", the app stores the picture and one small metadata file on Arweave, then asks the
+   wallet to approve one transaction that creates the drop. It ends on the drop's page with a link to
+   share.
 2. **A drop's page** (`/d/<drop address>`), which is the link buyers open. It shows the image, the name,
    the price, how many are left, when claims open or close, the per-wallet limit, and a mint button.
    It says plainly that the creator can take control of the collection once the drop is over.
@@ -46,31 +46,48 @@ Not in the first version: allowlists, royalties, a public gallery of all drops, 
 | My drops | The program's accounts whose recorded creator is the connected wallet. |
 
 The NFT a claim makes is named with the drop's name prefix and its number, and its metadata address is
-the URI prefix, the number and `.json`. So the app's upload must put file `7.json` under one folder
-whose address is the URI prefix.
+the URI prefix, the number and `.json`.
 
 ## Storage
 
-The image and the metadata go to Arweave through Irys, paid by the creator's wallet at creation:
+A drop's picture and its metadata are stored on **Arweave**, for good, even though the drop itself is
+on devnet. They go through Turbo (by ar.io / ArDrive), which stores any file of up to 105 KiB without
+charge ([`lib/storage.ts`](lib/storage.ts)):
 
-- the image once;
-- a folder with `1.json` to `N.json`, each naming the NFT ("Name #7"), pointing at the image and at
-  the collection;
-- a `collection.json` for the collection itself.
+- **The picture, once.** A picture over 100 KB is redrawn smaller in the browser until it fits
+  ([`lib/image.ts`](lib/image.ts)), so storing it costs nothing.
+- **One metadata file for the whole drop**: the name, the description and the picture's address.
+  Every NFT of the drop points at this same file. The drop's URI prefix is
+  `https://arweave.net/<file>?n=`, so NFT number 7 has the address `https://arweave.net/<file>?n=7.json`,
+  and a gateway answers that with the file whatever the number, since it does not look past the `?`.
+  So the file says "Name" and not "Name #7": the number is in each NFT's own name on chain.
+- **Signed by a throwaway key.** Each upload is a signed data item, built with the browser's own
+  cryptography. The key is made for the one drop and thrown away, so the creator's wallet is asked to
+  approve only the transaction that creates the drop.
 
-The folder's address ends up as the drop's URI prefix, and the prefixes are fixed for good at the
-opening. That is why a drop is capped at 1,000 NFTs in the app: one small file each has to be uploaded
-before the drop can open.
+What to know about it:
 
-On devnet, Irys's devnet node is used, whose uploads are free of real cost and are not kept forever.
-The banner says so.
+- **It is public and permanent.** A picture, a name and a description stored this way cannot be
+  removed, and the create page says so before anything is sent.
+- **It takes a few minutes to show.** `arweave.net` serves a new file about five minutes after it is
+  stored. Until then the creator's browser shows its own copy, and anyone else sees a note that the
+  picture is on its way.
+- **It rests on Turbo's free tier**: 105 KiB a file and 10 MiB a key at the time of writing. If that
+  changed, creating a drop would need a paid upload or another store.
 
 ## Built with
 
-Next.js and TypeScript, the standard wallet adapters, and `@solana/kit`. The instruction encoders and
-the account decoder for the contract live in one small module, written from the layout in
-[`contract/LeanDrop/Program.lean`](../contract/LeanDrop/Program.lean) and checked against the
-contract's own tests.
+Next.js and TypeScript, wallets through the Wallet Standard (`@solana/kit-plugin-wallet`), and
+`@solana/kit`. No database and no server-side state. The two typefaces are served by the app itself.
+
+```sh
+npm install
+npm run dev          # http://localhost:3000, against devnet
+npm run build
+```
+
+A wallet set to devnet is needed to create or mint, with a little devnet SOL from
+[the faucet](https://faucet.solana.com).
 
 ## The client library
 
