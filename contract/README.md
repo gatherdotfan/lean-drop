@@ -616,22 +616,28 @@ These assume of memory what the layers above do, and for an opening a little mor
 after the accounts). They also assume two things that are always so on Solana and that lean-svm's
 memory does not rule out:
 
-- **The authority and the one paying are different addresses.** On Solana they are: the authority is an
-  address the program derives, which nobody has a key for, and the payer signed. But lean-svm's memory
-  can hold two accounts with one address, and the model, which finds an account by its address, would
-  then take the payment from the wrong one.
+- **No two full accounts of an instruction's input have the same address** (`DistinctAccounts`, in
+  [`LeanDrop/VerifyChecks.lean`](LeanDrop/VerifyChecks.lean)). On Solana none do: a transaction lists
+  each address once, and the runtime writes an account that an instruction names twice in full once,
+  and after that as eight bytes pointing back at it. But lean-svm's memory can hold two full accounts
+  with one address, and the model, which finds an account by its address, could then find the wrong
+  one. It is stated once, and each case the proofs use follows from it and the instruction's own
+  checks: the authority is not the buyer (a claim) or the payer (an opening), and in a handing back it
+  is neither Core's own account nor the creator's.
 - **The collection's data is long enough to hold its two counts** (`CollectionFits`), which the model
   writes without looking. This is not left as an assumption: an opening leaves it so
   (`openDrop_leaves_room_for_the_counts`, and the same with royalties), a claim keeps it
   (`claim_counts_with_the_collection`) and so does a handing back
-  (`handBack_keeps_room_for_the_counts`, which also says both counts are untouched). These are not yet
-  joined into one theorem over a drop's whole life.
+  (`handBack_keeps_room_for_the_counts`, which also says both counts are untouched). Over a drop's
+  whole life it is `Life.room`, [further on](#a-drop-and-its-collection).
 
-A handing back has a second way through under the model: with an account bearing Core's own address
-where the authority should be, which Core reads as "no authority given", once the creator already holds
-the collection. On Solana that would be Core's program account named twice, which the program refuses
-(tested); lean-svm's memory allows it. It changes nothing, and the theorem says which of the two cases
-held.
+With that assumption a handing back has one way through under the model: the account given as the
+authority is at the collection's update authority's address, and that is not yet the creator's
+(`handBack_takes_the_collection_from_its_authority`). Without it there is a second, and
+`handBack_changes_only_the_authority` says which of the two held: an account bearing Core's own
+address where the authority should be, which Core reads as "no authority given", once the creator
+already holds the collection. On Solana that would be Core's program account named twice, which the
+program refuses (tested).
 
 <a name="the-treasurys-own-claims"></a>
 **The treasury's own claims** ([`LeanDrop/VerifyOwn.lean`](LeanDrop/VerifyOwn.lean)). A claim's fourth
@@ -654,7 +660,7 @@ claims. What differs is the money:
 - `claim_counts_the_price`: the drop still counts one more minted and the price more collected. So
   what a drop counts as collected is the price times the claims, not lamports that moved.
 - `checked_setting_can_hold`: the assumptions of these can all hold at once, shown on a written-out
-  input with seven full accounts and the eight bytes of the repeat.
+  input with seven full accounts, each with an address of its own, and the eight bytes of the repeat.
 
 The four theorems above that are about a price reaching the treasury (`claim_moves_the_lamports`,
 `claim_collects_what_the_treasury_got` and `payAndMint_moves` in `VerifyPayment.lean`,
@@ -761,7 +767,9 @@ are as modelled (`Life`). At every point of every such life:
   royalties never change (`OpenRun.stays`: they are the ones the opening was given).
 - `Life.authority_before`, `Life.authority_after`: the collection's update authority is the one the
   opening gave it, the drop's authority (`OpenRun.authority_is_the_drop's`: the program's address for
-  `"auth"` and the drop), until a handing back, and the creator the drop recorded after one.
+  `"auth"` and the drop), until a handing back, and the creator the drop recorded after one. A life
+  has at most one handing back (`Life.hands_back_once`): once the collection is the creator's, none
+  goes through.
 - `Life.nfts`: the NFTs its claims made are as many as the drop has minted, no more than its cap, and
   the one made by the `i`-th claim is exactly Core's asset `[1, buyer, 2, collection, name, uri, 0]`
   with the drop's prefixes and the number `i`: 1, 2, 3, … in the order claimed.
@@ -769,7 +777,7 @@ are as modelled (`Life`). At every point of every such life:
   program's address for `"coll"` and the drop, with nothing assumed of the opening: a life's opening
   runs on a machine that gives both, where a history's needed them as hypotheses.
 - `opening_can_hold`, `claim_step_can_hold`, `handBack_step_can_hold`: what each kind of step assumes
-  of the machine can hold all at once. (These are not runs that go through: none is exhibited in Lean,
+  of the machine, `DistinctAccounts` among it, can hold all at once. (These are not runs that go through: none is exhibited in Lean,
   which would mean working SHA-256 out in the kernel. `make diff` makes such runs.)
 
 Three things are taken from outside the proofs. That Core is as modelled, which is tested. That the

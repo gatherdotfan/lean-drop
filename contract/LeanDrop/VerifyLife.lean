@@ -26,15 +26,23 @@ everything the theorems about that one instruction assume, written out as a stru
 
 * `OpenRun`: an opening, leaving a world. It carries `OpenSetting`, `OpenCallSetting`,
   `CollectionSetting`, the instruction's data after the last account, `SystemModelled`,
-  `CoreModelled r` and that the authority's address is not the payer's: what
+  `CoreModelled r` and `DistinctAccounts` of its six accounts: what
   `openDrop_makes_the_collection`, `openDrop_leaves_text_prefixes` and
   `openDrop_leaves_its_own_collection` take.
 * `ClaimRun`: a claim, from a world to a world, making an NFT. It carries `Setting`,
-  `SystemModelled`, `CoreModelled r` and that the authority's address is not the buyer's. The state
+  `SystemModelled`, `CoreModelled r` and `DistinctAccounts` of its eight accounts. The state
   it begins in has the world's drop bytes in the drop's account, and exactly the world's collection
   data in the account its checks found as the collection.
-* `HandBackRun`: a handing back, from a world to a world. It carries `HandBackSetting` and
-  `CoreModelled r`.
+* `HandBackRun`: a handing back, from a world to a world. It carries `HandBackSetting`,
+  `CoreModelled r` and `DistinctAccounts` of its six accounts.
+
+`DistinctAccounts` (`LeanDrop.VerifyChecks.DistinctAccounts`) is one assumption, the same of all
+three: no two full entries of the instruction's input hold the same address. It is so of every input
+Solana gives a program, which writes an account an instruction names twice in full only once;
+lean-svm's memory does not enforce it, and the model of Core, which finds an account by its address,
+needs it. What each kind of step uses of it follows from it and the step's checks: that the
+authority account's address is not the payer's (an opening), not the buyer's (a claim), and not
+Core's own or the creator's (a handing back).
 
 `Opening`, `Claiming` and `HandingBack` are that there is such a run, at some rent `r`, which may
 differ from step to step. `Life w0 handedBack nfts w` is an opening that left `w0` and then any
@@ -108,7 +116,10 @@ Of every `Life w0 handedBack nfts w`:
   are those in the opening's data.
 * (d) `Life.authority_before`: with no handing back yet, the update authority is the one the opening
   gave. `Life.authority_after`: after one, it is the creator the drop records, whatever went through
-  since, a second handing back among it. `Life.authority`: so it is always one of the two.
+  since. `Life.authority`: so it is always one of the two. `Life.hands_back_once`: and there is at
+  most one handing back in a life: once the collection is the creator's no handing back goes
+  through. `HandBackRun.first`: so the handing back of a life, if it has one, was given the account
+  at the address the opening made the update authority, and that address is not the creator's.
 * (e) `Life.text`, `Life.nfts_are_text`: the drop's prefixes are text, and so are the name and the
   URI of the next NFT. `OpenRun.own_collection`, `Life.own_collection`: the collection the drop
   records is the program's address for "coll" and the drop's address, with the addresses the opening
@@ -653,8 +664,11 @@ structure OpenRun (r : UInt64) (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : 
   system : SystemModelled s
   /-- Metaplex Core is as `LeanDrop.CoreModel` models it, at `r` lamports of rent a byte -/
   core : CoreModelled r s
-  /-- the authority's address is not the payer's -/
-  authority_not_payer : ¬ SameKey s (AccountView.keyPtr o.authority) (AccountView.keyPtr o.payer)
+  /-- no two full entries of the opening's input, which has six accounts, hold the same address:
+  Solana's layout of an instruction's accounts, which lean-svm's memory does not enforce
+  (`LeanDrop.VerifyChecks.DistinctAccounts`). So the authority's address is not the payer's
+  (`OpenChecked.authority_is_not_the_payer`) -/
+  distinct : DistinctAccounts s a0 6
   /-- the drop's account holds `w.drop` when the opening ends -/
   drop : w.drop = s'.readBytes (AccountView.dataPtr o.drop) 352
   /-- and the collection's account holds `w.coll` -/
@@ -691,8 +705,12 @@ structure ClaimRun (r : UInt64) (a0 : AccountView) (n : UInt64) (progId ixPtr : 
   system : SystemModelled s
   /-- Metaplex Core is as `LeanDrop.CoreModel` models it, at `r` lamports of rent a byte -/
   core : CoreModelled r s
-  /-- the authority's address is not the buyer's -/
-  authority_not_buyer : ¬ SameKey s (AccountView.keyPtr c.auth) (AccountView.keyPtr c.buyer)
+  /-- no two full entries of the claim's input, of its eight accounts, hold the same address:
+  Solana's layout of an instruction's accounts, which lean-svm's memory does not enforce
+  (`LeanDrop.VerifyChecks.DistinctAccounts`). So the authority's address is not the buyer's
+  (`ClaimChecked.authority_is_not_the_buyer`). A treasury that is the buyer is no exception: its
+  entry is a reference back to the buyer's, and not a full one -/
+  distinct : DistinctAccounts s a0 8
   /-- the drop's account holds `w.drop` when the claim begins -/
   drop_before : w.drop = s.readBytes (AccountView.dataPtr c.drop) 352
   /-- and the collection's account holds `w.coll`, and no more -/
@@ -715,7 +733,12 @@ def Claiming (w : World) (nft : Nft) (w' : World) : Prop :=
 `LeanDrop.VerifyCore.handBack_changes_only_the_authority` is about, from the world `w` to the world
 `w'`.** `handBack` ran from `s` and ended in `.ok`, in `s'`; `b` is the accounts its checks found. In
 `s` the drop's account holds `w.drop` and the collection's account exactly `w.coll`; `w'` is what the
-two hold in `s'`. -/
+two hold in `s'`.
+
+`distinct` is what `LeanDrop.VerifyCore.handBack_takes_the_collection_from_its_authority` takes
+beside those. What a handing back does to the two accounts (`HandBackRun.step`) is proven without
+it; what it found of them (`HandBackRun.found`), and so that a life has one handing back at most
+(`Life.hands_back_once`), is proven from it. -/
 structure HandBackRun (r : UInt64) (a0 : AccountView) (progId : Ptr) (s s' : SvmState)
     (b : HandBackAccounts) (w w' : World) : Prop where
   /-- the handing back went through -/
@@ -727,6 +750,11 @@ structure HandBackRun (r : UInt64) (a0 : AccountView) (progId : Ptr) (s s' : Svm
   setting : HandBackSetting s b
   /-- Metaplex Core is as `LeanDrop.CoreModel` models it, at `r` lamports of rent a byte -/
   core : CoreModelled r s
+  /-- no two full entries of the handing back's input, which has six accounts, hold the same
+  address: Solana's layout of an instruction's accounts, which lean-svm's memory does not enforce
+  (`LeanDrop.VerifyChecks.DistinctAccounts`). So the authority's address is not Core's own, nor the
+  creator's (`HandBackChecked.authority_is_not_core`, `HandBackChecked.authority_is_not_the_creator`) -/
+  distinct : DistinctAccounts s a0 6
   /-- the drop's account holds `w.drop` when the handing back begins -/
   drop_before : w.drop = s.readBytes (AccountView.dataPtr b.drop) 352
   /-- and the collection's account holds `w.coll`, and no more -/
@@ -809,7 +837,7 @@ theorem OpenRun.collection (h : OpenRun r a0 progId ixPtr ixLen s s' o w) (hz : 
   obtain ⟨o', ho', hmk⟩ :=
     VerifyCore.openDrop_makes_the_collection r a0 progId ixPtr ixLen s s' h.ran
   obtain rfl := openChecked_unique h.checked ho'
-  have O := hmk h.setting h.call_setting h.system h.core h.authority_not_payer hz
+  have O := hmk h.setting h.call_setting h.system h.core h.distinct hz
   rw [h.coll]
   unfold dataOf
   rw [O.len]
@@ -825,7 +853,7 @@ theorem OpenRun.collection_with_royalties (h : OpenRun r a0 progId ixPtr ixLen s
   obtain ⟨o', ho', hmk⟩ :=
     VerifyCore.openDrop_makes_the_collection_with_royalties r a0 progId ixPtr ixLen s s' h.ran
   obtain rfl := openChecked_unique h.checked ho'
-  have O := hmk h.setting h.call_setting h.system h.core h.authority_not_payer hz
+  have O := hmk h.setting h.call_setting h.system h.core h.distinct hz
   rw [h.coll]
   unfold dataOf
   rw [O.len]
@@ -985,7 +1013,7 @@ theorem ClaimRun.mints (h : ClaimRun r a0 n progId ixPtr ixLen s s' c w nft w')
     (hf : Fits w.drop) (hr : HasRoom w.coll) : Minted r s s' c := by
   obtain ⟨c', hc', hm⟩ := VerifyCore.claim_mints r a0 n progId ixPtr ixLen s s' h.ran
   obtain rfl := claimChecked_unique h.checked hc'
-  refine hm h.setting ((fits_readBytes s _).mp ?_) h.system h.core h.authority_not_buyer
+  refine hm h.setting ((fits_readBytes s _).mp ?_) h.system h.core h.distinct
     ((hasRoom_iff_collectionFits h.collection_in_range).mp ?_)
   · rw [← h.drop_before]; exact hf
   · rw [← h.coll_before]; exact hr
@@ -1049,7 +1077,7 @@ is the NFT of the drop the claim began with (`nftOf`: owned by the buyer, in the
 records, named and with a URI by the drop's prefixes) with the number one more than the drop had
 minted. This is `LeanDrop.VerifyNft.claim_leaves_the_nft`, said of the drop's 352 bytes; of the System
 program it takes what that does. It is what `ClaimRun.makes` says of the asset, without the model of
-Core, the room for the collection's counts, or the condition on the buyer's address. -/
+Core, the room for the collection's counts, or `DistinctAccounts`. -/
 theorem claim_leaves_nftOf {a0 : AccountView} {n : UInt64} {progId ixPtr : Ptr} {ixLen : UInt64}
     {s s' : SvmState} {c : ClaimAccounts} (h : claim a0 n progId ixPtr ixLen s = .ok () s')
     (hc : ClaimChecked s a0 progId c) (hs : Setting s c)
@@ -1128,9 +1156,10 @@ theorem HandBackRun.collection_was_cores (h : HandBackRun r a0 progId s s' b w w
 data is at least the 33 bytes that hold an update authority: it is a handing back of a history
 (`LeanDrop.VerifyHistory.HandsBack`), which changes nothing of the drop; it changes nothing of the
 collection's data but the update authority, nor how long that data is; and the update authority it
-leaves is the creator the drop records. This holds of a second handing back as of a first: whichever
-of the two cases of `LeanDrop.VerifyCore.handBack_changes_only_the_authority` the model went through
-on, what it left is the same. -/
+leaves is the creator the drop records. This is proven from
+`LeanDrop.VerifyCore.handBack_changes_only_the_authority`, whichever of its two cases the model went
+through on, and does not use `HandBackRun.distinct`. With that there is the one case
+(`HandBackRun.found`), and no second handing back in a life (`Life.hands_back_once`). -/
 theorem HandBackRun.step (h : HandBackRun r a0 progId s s' b w w') (hlen : 33 ≤ w.coll.length) :
     HandsBack w.drop w'.drop ∧ SameOutside 1 33 w'.coll w.coll ∧
     updateAuthority w'.coll = creatorOf w.drop := by
@@ -1163,6 +1192,33 @@ theorem HandBackRun.step (h : HandBackRun r a0 progId s s' b w w') (hlen : 33 �
   refine ⟨⟨a0, progId, s, s', b, h.ran, h.checked, h.setting, rfl, rfl⟩, hsame, ?_⟩
   rw [updateAuthority_dataOf (by rw [hlen']; exact hlen0), hbytes, ecre]
   exact (sameKey_bytes h.checked.creator_recorded).symm
+
+/-- **What a handing back found**, with Core as modelled, of a collection whose data is at least the
+33 bytes that hold an update authority: the collection's update authority was the address of the
+account the handing back was given as the drop's authority; and it was not the creator the drop
+records. So a handing back that goes through is of a collection that is not yet the creator's.
+
+This is `LeanDrop.VerifyCore.handBack_takes_the_collection_from_its_authority`, said of the two
+accounts' bytes, and it is where `HandBackRun.distinct` is used: the authority's entry, Core's own and
+the creator's are three full entries of the input, so the authority account's address is not Core's,
+which leaves the model the one way through, and is not the creator's. -/
+theorem HandBackRun.found (h : HandBackRun r a0 progId s s' b w w') (hlen : 33 ≤ w.coll.length) :
+    updateAuthority w.coll = s.readBytes (AccountView.keyPtr b.auth) 32 ∧
+    updateAuthority w.coll ≠ creatorOf w.drop := by
+  obtain ⟨b', hb', hk⟩ :=
+    VerifyCore.handBack_takes_the_collection_from_its_authority r a0 progId s s' h.ran
+  obtain rfl := handBackChecked_unique h.checked hb'
+  obtain ⟨-, hauth, hnot, -, -⟩ := hk h.setting h.core h.distinct
+  have hlen0 : 33 ≤ lenOf s b.collection := by
+    rw [h.coll_before, dataOf_length] at hlen; exact hlen
+  have ecre : creatorOf (s.readBytes (AccountView.dataPtr b.drop) 352)
+      = s.readBytes (AccountView.dataPtr b.drop + offCreator) 32 := by
+    show ((s.readBytes (AccountView.dataPtr b.drop) 352).drop 288).take 32
+      = s.readBytes (AccountView.dataPtr b.drop + UInt64.ofNat 288) 32
+    rw [drop_readBytes s _ (by omega), take_readBytes _ _ (by omega)]
+  rw [h.coll_before, h.drop_before, updateAuthority_dataOf hlen0, ecre]
+  refine ⟨(sameKey_bytes hauth).symm, fun e => hnot ?_⟩
+  exact sameKey_of_bytes ((sameKey_bytes h.checked.creator_recorded).symm.trans e.symm)
 
 end handBack
 
@@ -1316,7 +1372,8 @@ theorem Life.authority_before (h : Life w0 false ns w) :
     updateAuthority w.coll = updateAuthority w0.coll := h.invariant.2.2.2.2.2.1 rfl
 
 /-- **After a handing back, it is the creator the drop records**, and stays so: in a life with a
-handing back in it, whatever claims and further handings back went through after. -/
+handing back in it, whatever went through after. (What can go through after is claims: no further
+handing back does, `Life.hands_back_once`.) -/
 theorem Life.authority_after (h : Life w0 true ns w) :
     updateAuthority w.coll = creatorOf w.drop := by
   rw [h.invariant.2.2.2.2.2.2 rfl]
@@ -1334,6 +1391,42 @@ theorem Life.authority (h : Life w0 k ns w) :
 /-- The creator a drop records never changes: it is among a drop's terms. -/
 theorem Life.creator (h : Life w0 k ns w) : creatorOf w.drop = creatorOf w0.drop :=
   h.history.slice 288 32 (Or.inr (by omega))
+
+/-- **A collection is handed back at most once.** In a life with a handing back in it, with Core as
+modelled, no further handing back goes through from the world the life has reached: there is no run
+of `handBack` that is a step from it (`HandingBack`).
+
+The first handing back left the creator the drop records as the collection's update authority
+(`Life.authority_after`). The model of Core goes through for a handing back only if the account it
+is given as the authority is at the update authority's address, so a second would need the authority
+account at the creator's address. The creator's own account is in the same input, at that address,
+and no two full entries of an input hold one address (`HandBackRun.distinct`, `HandBackRun.found`).
+
+Without that assumption there was a second way through, in lean-svm's memory and not on Solana: an
+authority entry bearing Core's own address beside Core's own entry, which the model reads as no
+authority given (`LeanDrop.VerifyCore.handBack_changes_only_the_authority`). -/
+theorem Life.hands_back_once (h : Life w0 true ns w) {w' : World} : ¬ HandingBack w w' := by
+  rintro ⟨r, a0, progId, s, s', b, run⟩
+  exact (run.found h.room.authority_within).2 h.authority_after
+
+/-- **The handing back of a life.** Of a handing back that went through from the world a life had
+reached, with Core as modelled: the life had no handing back in it before; the account the handing
+back was given as the drop's authority is at the address the opening gave the collection as its
+update authority (the drop's own, `OpenRun.authority_is_the_drop's`); and that address is not the
+creator the drop recorded when it opened. (So a drop opened with its own authority's address as its
+creator is never handed back in a life.) -/
+theorem HandBackRun.first {r : UInt64} {a0 : AccountView} {progId : Ptr} {s s' : SvmState}
+    {b : HandBackAccounts} {w' : World} (hb : HandBackRun r a0 progId s s' b w w')
+    (h : Life w0 k ns w) :
+    k = false ∧ s.readBytes (AccountView.keyPtr b.auth) 32 = updateAuthority w0.coll ∧
+    updateAuthority w0.coll ≠ creatorOf w0.drop := by
+  obtain ⟨hfound, hnot⟩ := hb.found h.room.authority_within
+  cases k with
+  | true => exact absurd ⟨r, a0, progId, s, s', b, hb⟩ h.hands_back_once
+  | false =>
+    rw [h.authority_before] at hfound hnot
+    rw [h.creator] at hnot
+    exact ⟨rfl, hfound.symm, hnot⟩
 
 /-! ### (e) Text, and the drop's own collection, with nothing more assumed of the opening -/
 
@@ -1471,7 +1564,9 @@ end life
 Each kind of step assumes several things at once of the machine it ran on. They do not contradict
 one another: for each kind there is a state of lean-svm's machine, written out below, of which all of
 them hold together, and with them the instruction's own checks (`OpenChecked`, `ClaimChecked`,
-`HandBackChecked`), which a run that goes through has passed.
+`HandBackChecked`), which a run that goes through has passed. `DistinctAccounts` is among them, and
+is not so of these states for want of full entries: every account of each input is a full entry with
+an address of its own, but for the one a claim may name twice, which is there as a reference back.
 
 These are not states in which the instruction goes through. That is a longer run, of the whole of
 `openDrop`, `claim` or `handBack` and of the model of Metaplex Core, and no theorem here exhibits one;
@@ -1504,16 +1599,17 @@ local macro "compute" bytes:term:max r:term:max : tactic =>
 
 /-- **A claim's.** For any rent `r` there are a state of the machine, accounts and a world of which
 all of these hold at once: the claim's checks (`ClaimChecked`); `Setting`; `SystemModelled`;
-`CoreModelled`; the authority's address not the buyer's; the drop's account holding the world's drop
-bytes and the collection's exactly the world's collection data; and, of that world, what a life
+`CoreModelled`; `DistinctAccounts` of the input's eight entries; the drop's account holding the
+world's drop bytes and the collection's exactly the world's collection data; and, of that world, what a life
 supplies of every world it reaches: lengths that fit and a collection with room for its counts. Those
 are everything `ClaimRun` assumes but that the claim went through, and with them the hypotheses of
 `ClaimRun.mints`. (The state is `LeanDrop.VerifyOwn.checked_setting_can_hold`'s, in which the
-treasury is the buyer.) -/
+treasury is the buyer: seven full entries with seven addresses, and in the fourth place a reference
+back to the buyer's, which is not a full entry.) -/
 theorem claim_step_can_hold (r : UInt64) :
     ∃ (s : SvmState) (a0 : AccountView) (progId : Ptr) (c : ClaimAccounts) (w : World),
       ClaimChecked s a0 progId c ∧ Setting s c ∧ SystemModelled s ∧ CoreModelled r s ∧
-      ¬ SameKey s (AccountView.keyPtr c.auth) (AccountView.keyPtr c.buyer) ∧
+      DistinctAccounts s a0 8 ∧
       w.drop = s.readBytes (AccountView.dataPtr c.drop) 352 ∧ w.coll = dataOf s c.collection ∧
       Fits w.drop ∧ HasRoom w.coll := by
   obtain ⟨s, a0, progId, c, hc, -, hs, hl, hsys, hcm, hd, hfits⟩ :=
@@ -1526,16 +1622,24 @@ theorem claim_step_can_hold (r : UInt64) :
 
 /-- The bytes of a handing back's input that are not zero: six full entries, each where the one
 before it ends (10336 bytes on from an entry with no data, 10688 from the drop's, which has 352
-bytes, and 10392 from the collection's, which has 49). -/
+bytes, and 10392 from the collection's, which has 49). Each has an address of its own: the first
+byte of it is 1 for the creator, 2 for the drop, 3 for the authority and 4 for the collection, the
+System program's is all zeros, and Metaplex Core's is Core's. -/
 def handBackBytes : List (UInt64 × UInt8) :=
-  [ -- the creator, at 0x400000008: a full entry, which signed
-    (17179869192, 0xFF), (17179869193, 1),
-    -- the drop: a full entry, writable, of 352 bytes, opened ("LEANDROP")
-    (17179879528, 0xFF), (17179879530, 1), (17179879608, 0x60), (17179879609, 0x01),
+  [ -- the creator, at 0x400000008: a full entry, which signed, with an address that begins with 1
+    (17179869192, 0xFF), (17179869193, 1), (17179869200, 1),
+    -- the drop: a full entry, writable, with an address that begins with 2, of 352 bytes, opened
+    -- ("LEANDROP"), and recording the collection's address as its collection's and the creator's as
+    -- its creator's
+    (17179879528, 0xFF), (17179879530, 1), (17179879536, 2), (17179879608, 0x60),
+    (17179879609, 0x01),
     (17179879616, 0x4c), (17179879617, 0x45), (17179879618, 0x41), (17179879619, 0x4e),
     (17179879620, 0x44), (17179879621, 0x52), (17179879622, 0x4f), (17179879623, 0x50),
-    -- the authority; the collection, of 49 bytes; the System program, whose address is zeros
-    (17179890216, 0xFF), (17179900552, 0xFF), (17179900632, 49), (17179910944, 0xFF),
+    (17179879696, 4), (17179879904, 1),
+    -- the authority, with an address that begins with 3; the collection, with one that begins with
+    -- 4, of 49 bytes; the System program, whose address is zeros
+    (17179890216, 0xFF), (17179890224, 3), (17179900552, 0xFF), (17179900560, 4),
+    (17179900632, 49), (17179910944, 0xFF),
     -- Metaplex Core, and its address
     (17179921280, 0xFF),
     (17179921288, 0xaf), (17179921289, 0x54), (17179921290, 0xab), (17179921291, 0x10),
@@ -1553,11 +1657,13 @@ def handBackEntries : HandBackAccounts :=
 
 /-- **A handing back's.** For any rent `r` there are a state of the machine and accounts of which
 all of these hold at once: the handing back's checks (`HandBackChecked`); `HandBackSetting`;
-`CoreModelled`; and a collection whose data has room for its counts, as a life supplies. Those are
-everything `HandBackRun` assumes but that the handing back went through. -/
+`CoreModelled`; `DistinctAccounts` of the input's six entries, all of them full and with six
+different addresses; and a collection whose data has room for its counts, as a life supplies. Those
+are everything `HandBackRun` assumes but that the handing back went through. -/
 theorem handBack_step_can_hold (r : UInt64) :
     ∃ (s : SvmState) (a0 : AccountView) (progId : Ptr) (b : HandBackAccounts) (w : World),
       HandBackChecked s a0 progId b ∧ HandBackSetting s b ∧ CoreModelled r s ∧
+      DistinctAccounts s a0 6 ∧
       w.drop = s.readBytes (AccountView.dataPtr b.drop) 352 ∧ w.coll = dataOf s b.collection ∧
       HasRoom w.coll := by
   have hchk : HandBackChecked (machineOf handBackBytes r) 17179869192 0 handBackEntries := by
@@ -1575,8 +1681,19 @@ theorem handBack_step_can_hold (r : UInt64) :
       decide
     · show (0x200001000 : UInt64).toNat ≤ (17179869192 : UInt64).toNat
       decide
+  have hdist : DistinctAccounts (machineOf handBackBytes r) 17179869192 6 := by
+    refine distinctAccounts_of_entries (l := [17179879528, 17179890216, 17179900552, 17179910944,
+      17179921280]) ?_ ?_
+    · refine ⟨VerifyOwn.follows_full ?_ ?_, VerifyOwn.follows_full ?_ ?_,
+        VerifyOwn.follows_full ?_ ?_, VerifyOwn.follows_full ?_ ?_, VerifyOwn.follows_full ?_ ?_,
+        trivial⟩
+      all_goals first | decide | compute handBackBytes r
+    · simp only [List.pairwise_cons, List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp,
+        forall_eq, List.Pairwise.nil, and_true, false_imp_iff, implies_true]
+      and_intros
+      all_goals (intro _ _ hk; exact absurd hk.1 (by compute handBackBytes r))
   refine ⟨machineOf handBackBytes r, 17179869192, 0, handBackEntries, ⟨_, _⟩, hchk, hset,
-    (VerifyCore.modelled_with_handler r (machineOf handBackBytes 0)).2, rfl, rfl, ?_⟩
+    (VerifyCore.modelled_with_handler r (machineOf handBackBytes 0)).2, hdist, rfl, rfl, ?_⟩
   refine (hasRoom_iff_collectionFits ?_).mpr ?_
   · compute handBackBytes r
   · compute handBackBytes r
@@ -1584,14 +1701,18 @@ theorem handBack_step_can_hold (r : UInt64) :
 /-- The bytes of an opening's input that are not zero: six full entries, each where the one before
 it ends, and after them the instruction's data, at 17179931560, of which only the cap is not zero.
 It asks for a drop of one NFT, free, with no prefixes, no limit, no window, and a collection with no
-name, no URI and no royalty creators: 144 bytes. -/
+name, no URI and no royalty creators: 144 bytes. Each entry has an address of its own: the first
+byte of it is 2 for the drop, 3 for the collection, 4 for the authority and 1 for the payer, the
+System program's is all zeros, and Metaplex Core's is Core's. -/
 def openBytes : List (UInt64 × UInt8) :=
-  [ -- the drop, at 0x400000008: a full entry, which signed, writable, of 352 bytes, all zeros
-    (17179869192, 0xFF), (17179869193, 1), (17179869194, 1), (17179869272, 0x60),
-    (17179869273, 0x01),
-    -- the collection, and the authority
-    (17179879880, 0xFF), (17179890216, 0xFF),
-    -- the payer: a full entry, which signed, with an address that is not zeros
+  [ -- the drop, at 0x400000008: a full entry, which signed, writable, with an address that begins
+    -- with 2, of 352 bytes, all zeros
+    (17179869192, 0xFF), (17179869193, 1), (17179869194, 1), (17179869200, 2),
+    (17179869272, 0x60), (17179869273, 0x01),
+    -- the collection, with an address that begins with 3, and the authority, with one that begins
+    -- with 4
+    (17179879880, 0xFF), (17179879888, 3), (17179890216, 0xFF), (17179890224, 4),
+    -- the payer: a full entry, which signed, with an address that begins with 1
     (17179900552, 0xFF), (17179900553, 1), (17179900560, 1),
     -- the System program, whose address is zeros
     (17179910888, 0xFF),
@@ -1616,15 +1737,16 @@ def openEntries : OpenArgs :=
 /-- **An opening's.** For any rent `r` there are a state of the machine, an instruction's data and
 arguments of which all of these hold at once: the opening's checks (`OpenChecked`); `OpenSetting`;
 `OpenCallSetting`; `CollectionSetting`; the instruction's data after the whole entry of the last
-account; `SystemModelled`; `CoreModelled`; and the authority's address not the payer's. Those are
-everything `OpenRun` assumes but that the opening went through. -/
+account; `SystemModelled`; `CoreModelled`; and `DistinctAccounts` of the input's six entries, all of
+them full and with six different addresses. Those are everything `OpenRun` assumes but that the
+opening went through. -/
 theorem opening_can_hold (r : UInt64) :
     ∃ (s : SvmState) (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (o : OpenArgs),
       OpenChecked s a0 progId ixPtr ixLen o ∧ OpenSetting s o ixPtr ∧ OpenCallSetting s o ixPtr ∧
       CollectionSetting s o progId ∧
       o.coreProg.toNat + 88 + lenOf s o.coreProg + 10240 ≤ ixPtr.toNat ∧
       SystemModelled s ∧ CoreModelled r s ∧
-      ¬ SameKey s (AccountView.keyPtr o.authority) (AccountView.keyPtr o.payer) := by
+      DistinctAccounts s a0 6 := by
   have hchk : OpenChecked (machineOf openBytes r) 17179869192 0 17179931560 144 openEntries := by
     refine ⟨⟨rfl, ?_⟩, ⟨VerifyOwn.follows_full ?_ ?_, ?_⟩, ⟨VerifyOwn.follows_full ?_ ?_, ?_⟩,
       ⟨VerifyOwn.follows_full ?_ ?_, ?_⟩, ⟨VerifyOwn.follows_full ?_ ?_, ?_⟩,
@@ -1664,10 +1786,20 @@ theorem opening_can_hold (r : UInt64) :
     · decide
     · show (0 : UInt64).toNat + 32 ≤ (0x200001000 : UInt64).toNat - 288
       decide
+  have hdist : DistinctAccounts (machineOf openBytes r) 17179869192 6 := by
+    refine distinctAccounts_of_entries (l := [17179879880, 17179890216, 17179900552, 17179910888,
+      17179921224]) ?_ ?_
+    · refine ⟨VerifyOwn.follows_full ?_ ?_, VerifyOwn.follows_full ?_ ?_,
+        VerifyOwn.follows_full ?_ ?_, VerifyOwn.follows_full ?_ ?_, VerifyOwn.follows_full ?_ ?_,
+        trivial⟩
+      all_goals first | decide | compute openBytes r
+    · simp only [List.pairwise_cons, List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp,
+        forall_eq, List.Pairwise.nil, and_true, false_imp_iff, implies_true]
+      and_intros
+      all_goals (intro _ _ hk; exact absurd hk.1 (by compute openBytes r))
   refine ⟨machineOf openBytes r, 17179869192, 0, 17179931560, 144, openEntries, hchk, hset, hcall,
     hcoll, ?_, (VerifyCore.modelled_with_handler r (machineOf openBytes 0)).1,
-    (VerifyCore.modelled_with_handler r (machineOf openBytes 0)).2, fun h => absurd h.1 ?_⟩
-  · compute openBytes r
-  · compute openBytes r
+    (VerifyCore.modelled_with_handler r (machineOf openBytes 0)).2, hdist⟩
+  compute openBytes r
 
 end LeanDrop.VerifyLife

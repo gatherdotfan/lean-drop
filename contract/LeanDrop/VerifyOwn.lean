@@ -47,10 +47,12 @@ is those theorems for the other kind, a claim with `c.treasury = c.buyer`:
 What the theorems they mirror assume, and nothing more: `ClaimChecked`, which every claim that goes
 through has passed; `Setting`, which is about the machine; `Lengths`, which is an invariant of a drop;
 `SystemModelled` where the sweep of the asset's address is spoken of; and for `claim_makes_the_nft`,
-`CoreModelled`, `CollectionFits` and that the buyer's address is not the authority's, exactly as
-`LeanDrop.VerifyCore.claim_makes_the_nft` does and for the reason given there. No assumption is added
-about two entries of the input holding one address: Metaplex Core is not given the treasury in either
-kind of claim, so naming the buyer as the treasury puts no new account before the model.
+`CoreModelled`, `CollectionFits` and `LeanDrop.VerifyChecks.DistinctAccounts` (no two full entries of
+the input hold the same address), exactly as `LeanDrop.VerifyCore.claim_makes_the_nft` does and for
+the reason given there. Nothing more is assumed for the account named twice. Its second naming is a
+reference back and not a full entry, so `DistinctAccounts` says nothing against it; and Metaplex Core
+is not given the treasury in either kind of claim, so naming the buyer as the treasury puts no new
+account before the model.
 
 ## What these do not say
 
@@ -319,9 +321,11 @@ ends in and against the state `s` it began in:
 * and nothing else changed of the instruction's accounts but the drop's two counts.
 
 What is assumed is what `LeanDrop.VerifyCore.claim_makes_the_nft` assumes, for the reasons given
-there, and that the treasury is the buyer in place of that it is not: among them that the buyer's
-address is not the authority's, and `CollectionFits`. Nothing more is assumed for the account named
-twice. Core is given the same six accounts in either kind of claim, the treasury not among them.
+there, and that the treasury is the buyer in place of that it is not: among them `DistinctAccounts`
+of the claim's eight accounts (no two full entries of its input hold the same address) and
+`CollectionFits`. Nothing more is assumed for the account named twice: the fourth entry is then a
+reference back to the first, which is not a full entry, and Core is given the same six accounts in
+either kind of claim, the treasury not among them.
 
 This is about Core *as modelled*, and about a claim that goes through: it says what such a claim
 left, not that a claim goes through. -/
@@ -329,7 +333,7 @@ theorem claim_makes_the_nft (r : UInt64) (a0 : AccountView) (n : UInt64) (progId
     (ixLen : UInt64) (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧
       (Setting s c → Lengths s (AccountView.dataPtr c.drop) → SystemModelled s → CoreModelled r s →
-        ¬ SameKey s (AccountView.keyPtr c.auth) (AccountView.keyPtr c.buyer) →
+        DistinctAccounts s a0 8 →
         CollectionFits s c.collection → c.treasury = c.buyer → Claimed r s s' c) := by
   obtain ⟨c, hc, hmints⟩ := claim_mints r a0 n progId ixPtr ixLen s s' h
   exact ⟨c, hc, fun hs hl hsys hcorem hdist hfits hown =>
@@ -390,21 +394,28 @@ a claim goes through. That is a longer run, of the whole of `claim`.) -/
 /-- The bytes of an instruction's input that are not zero: seven full entries and, in the fourth
 place, the 8 bytes of a reference back to the first, which are zeros. Each entry is where the one
 before it ends: 10336 bytes on from an entry with no data, 10688 from the drop's, which has 352 bytes,
-8 from the reference, and 10392 from the collection's, which has 49. -/
+8 from the reference, and 10392 from the collection's, which has 49. Each of the seven full entries
+has an address of its own: the first byte of it is 1 for the buyer, 2 for the drop, 3 for the
+authority, 4 for the collection and 5 for the asset, the System program's is all zeros, and Metaplex
+Core's is Core's. -/
 def ownBytes : List (UInt64 × UInt8) :=
-  [ -- the buyer, at 0x400000008: a full entry, which signed, with an address that is not zeros
+  [ -- the buyer, at 0x400000008: a full entry, which signed, with an address that begins with 1
     (17179869192, 0xFF), (17179869193, 1), (17179869200, 1),
-    -- the drop: a full entry, writable, of 352 bytes, opened ("LEANDROP"), and recording the buyer's
-    -- address as its treasury's
-    (17179879528, 0xFF), (17179879530, 1), (17179879608, 0x60), (17179879609, 0x01),
+    -- the drop: a full entry, writable, with an address that begins with 2, of 352 bytes, opened
+    -- ("LEANDROP"), and recording the buyer's address as its treasury's and the collection's as its
+    -- collection's
+    (17179879528, 0xFF), (17179879530, 1), (17179879536, 2), (17179879608, 0x60),
+    (17179879609, 0x01),
     (17179879616, 0x4c), (17179879617, 0x45), (17179879618, 0x41), (17179879619, 0x4e),
     (17179879620, 0x44), (17179879621, 0x52), (17179879622, 0x4f), (17179879623, 0x50),
-    (17179879664, 1),
-    -- the authority
-    (17179890216, 0xFF),
+    (17179879664, 1), (17179879696, 4),
+    -- the authority, with an address that begins with 3
+    (17179890216, 0xFF), (17179890224, 3),
     -- the fourth entry, at 17179900552, is the reference back to account 0: its first byte is 0
-    -- the collection, of 49 bytes; the asset; the System program, whose address is zeros
-    (17179900560, 0xFF), (17179900640, 49), (17179910952, 0xFF), (17179921288, 0xFF),
+    -- the collection, with an address that begins with 4, of 49 bytes; the asset, with one that
+    -- begins with 5; the System program, whose address is zeros
+    (17179900560, 0xFF), (17179900568, 4), (17179900640, 49), (17179910952, 0xFF),
+    (17179910960, 5), (17179921288, 0xFF),
     -- Metaplex Core, and its address
     (17179931624, 0xFF),
     (17179931632, 0xaf), (17179931633, 0x54), (17179931634, 0xab), (17179931635, 0x10),
@@ -438,6 +449,11 @@ theorem follows_full {s : SvmState} {acc next : AccountView} (hfull : Full s acc
   unfold Follows
   rw [AccountView.nextCursor_exact, ite_eq_left hfull', h]
 
+/-- The entry after a reference back, which is 8 bytes on, by where it is. -/
+theorem follows_reference {s : SvmState} {acc next : AccountView} {i : UInt8}
+    (hrep : Repeats s acc i) (h : acc + 8 = next) : Follows s acc next :=
+  h ▸ follows_repeat hrep
+
 /-- A statement about the bytes of `ownMachine r`, which are the same whatever `r` is: said of
 `ownMachine 0`, it is a statement about numerals, which Lean's kernel computes. -/
 local macro "compute" r:term : tactic =>
@@ -453,8 +469,12 @@ local macro "compute" r:term : tactic =>
 everything else these theorems assume.** For any rent `r`, there are a state of lean-svm's machine and
 accounts of which all of these hold at once: `ClaimChecked`, with the treasury the buyer and so the
 fourth entry of the input a reference back to the first; `Setting`; `Lengths`; `SystemModelled`;
-`CoreModelled`; the buyer's address not the authority's; and `CollectionFits`. Those are the
+`CoreModelled`; `DistinctAccounts` of the input's eight entries; and `CollectionFits`. Those are the
 hypotheses of `claim_makes_the_nft`, and among them those of every other theorem here.
+
+`DistinctAccounts` is not so of this state for want of full entries: seven of the eight are full, and
+they hold seven different addresses. The fourth is the reference back to the buyer, which is not a
+full entry, and so is no second entry with the buyer's address.
 
 The state is written out (`ownBytes`), and each of the conditions is computed on it by Lean's kernel:
 `decide`, not `native_decide`. -/
@@ -462,11 +482,26 @@ theorem checked_setting_can_hold (r : UInt64) :
     ∃ (s : SvmState) (a0 : AccountView) (progId : Ptr) (c : ClaimAccounts),
       ClaimChecked s a0 progId c ∧ c.treasury = c.buyer ∧ Setting s c ∧
       Lengths s (AccountView.dataPtr c.drop) ∧ SystemModelled s ∧ CoreModelled r s ∧
-      ¬ SameKey s (AccountView.keyPtr c.auth) (AccountView.keyPtr c.buyer) ∧
+      DistinctAccounts s a0 8 ∧
       CollectionFits s c.collection := by
+  have hdist : DistinctAccounts (ownMachine r) 17179869192 8 := by
+    refine distinctAccounts_of_entries (l := [17179879528, 17179890216, 17179900552, 17179900560,
+      17179910952, 17179921288, 17179931624]) ?_ ?_
+    · refine ⟨follows_full ?_ ?_, follows_full ?_ ?_, follows_full ?_ ?_,
+        follows_reference (i := 0) ⟨?_, ?_⟩ ?_, follows_full ?_ ?_, follows_full ?_ ?_,
+        follows_full ?_ ?_,
+        trivial⟩
+      all_goals first | decide | compute r
+    · simp only [List.pairwise_cons, List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp,
+        forall_eq, List.Pairwise.nil, and_true, false_imp_iff, implies_true]
+      and_intros
+      all_goals first
+        | (intro _ _ hk; exact absurd hk.1 (by compute r))
+        | (intro hf _; exact absurd hf (by compute r))
+        | (intro _ hf; exact absurd hf (by compute r))
   refine ⟨ownMachine r, 17179869192, 0, ownAccounts, ?_, rfl, ?_, ⟨?_, ?_⟩,
     (VerifyCore.modelled_with_handler r (ownMachine 0)).1,
-    (VerifyCore.modelled_with_handler r (ownMachine 0)).2, fun h => absurd h.1 ?_, ?_⟩
+    (VerifyCore.modelled_with_handler r (ownMachine 0)).2, hdist, ?_⟩
   · refine ⟨⟨rfl, ?_⟩, ⟨follows_full ?_ ?_, ?_⟩, ⟨follows_full ?_ ?_, ?_⟩,
       Or.inr ⟨rfl, 17179900552, follows_full ?_ ?_, ⟨?_, ?_⟩, ?_⟩, ?_,
       ⟨follows_full ?_ ?_, ?_⟩, ⟨follows_full ?_ ?_, ?_⟩, ⟨follows_full ?_ ?_, ?_⟩, ?_,
@@ -482,7 +517,6 @@ theorem checked_setting_can_hold (r : UInt64) :
       decide
     · show (0x200001000 : UInt64).toNat ≤ (17179869192 : UInt64).toNat
       decide
-  · compute r
   · compute r
   · compute r
   · compute r

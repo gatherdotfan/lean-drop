@@ -604,4 +604,359 @@ theorem openChecks_ok (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (
     rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, hn, hu, hcn, hcu, hcc, by simpa using hixlen,
     hname, huri, hsome, hsale, hcapfits, hwindow⟩⟩
 
+/-! ## No two full entries hold one address
+
+What Solana keeps of every instruction's input and lean-svm's memory does not: `DistinctAccounts`.
+It is assumed where it is needed, which is where Metaplex Core is taken to be as modelled, and
+nowhere else; nothing above this section uses it. Below it are the cases that follow from it and an
+instruction's checks: no two of the instruction's own accounts hold the same address. -/
+
+/-- `acc` is entry number `k`, counting from 0, of the instruction's input whose first entry is `a0`.
+The first entry is `a0`, and each one after it is the entry that follows the one before (`Follows`,
+which is `AccountView.nextCursor`: past a full entry's header, its data and the room it may grow by,
+or past the 8 bytes of a reference back). This is the walk an instruction's checks make of their
+accounts, and it reads nothing but the input. -/
+inductive EntryAt (s : SvmState) (a0 : AccountView) : Nat → AccountView → Prop
+  /-- the first entry is `a0` -/
+  | first : EntryAt s a0 0 a0
+  /-- and after entry `k` comes the entry that follows it -/
+  | next {k : Nat} {acc nxt : AccountView} :
+      EntryAt s a0 k acc → Follows s acc nxt → EntryAt s a0 (k + 1) nxt
+
+/-- **No two full entries of an instruction's input hold the same address.** Of the input whose first
+entry is `a0`, in the state `s`, and of its first `n` entries as the checks walk them (`EntryAt`): any
+two of them, in different places, that are both full entries (`Full`: the first byte is the mark of an
+account not named before) hold different addresses (`SameKey` of the 32 bytes each keeps its address
+in).
+
+**This is an assumption about the input, and it is true of every input Solana gives a program.** The
+runtime writes an instruction's accounts one after another, and it writes an account in full only the
+first time the instruction names it: for an account named again it writes 8 bytes in its place, the
+first of them the number of the entry where the account already is (`Repeats`). So an account has at
+most one full entry. And two accounts are two addresses: an instruction names its accounts out of
+the transaction's list of them, in which no address is twice. So two full entries never hold one
+address. With `n` the number of accounts the instruction was given this is all of its input; a
+smaller `n` says less (`DistinctAccounts.mono`).
+
+**lean-svm's memory does not enforce it.** A state of lean-svm's machine is any memory at all
+(`SvmState.mem`), and a memory can hold two full entries with the same 32 bytes where their addresses
+are. The program's own checks cannot rule that out either: they refuse a reference back where none is
+allowed (`requireNonDup`), which on Solana is all it takes, and they do not compare one account's
+address with another's.
+
+Nothing the program itself does depends on this, and no theorem about the program alone takes it. The
+model of Metaplex Core (`LeanDrop.CoreModel`) does depend on it: like Core, it finds an account among
+those it was handed by its address, and of two entries with one address it would find the first. So
+the theorems about Core as modelled take `DistinctAccounts` of the instruction's accounts (six for an
+opening and for a handing back, eight for a claim), and get from it and the instruction's checks each
+case they need: `ClaimChecked.authority_is_not_the_buyer`, `OpenChecked.authority_is_not_the_payer`,
+`HandBackChecked.authority_is_not_core`, `HandBackChecked.authority_is_not_the_creator`; and, of all
+of an instruction's accounts at once, `ClaimChecked.distinct`, `OpenChecked.distinct` and
+`HandBackChecked.distinct`.
+
+A reference back is not a full entry, so this says nothing of one: a claim whose treasury is its
+buyer has such a reference as its fourth entry, and that is no two entries with one address. -/
+def DistinctAccounts (s : SvmState) (a0 : AccountView) (n : Nat) : Prop :=
+  ∀ (i j : Nat) (p q : AccountView), i < j → j < n → EntryAt s a0 i p → EntryAt s a0 j q →
+    Full s p → Full s q → ¬ SameKey s (AccountView.keyPtr p) (AccountView.keyPtr q)
+
+theorem SameKey.symm {s : SvmState} {p q : Ptr} (h : SameKey s p q) : SameKey s q p :=
+  ⟨h.1.symm, h.2.1.symm, h.2.2.1.symm, h.2.2.2.symm⟩
+
+theorem SameKey.trans {s : SvmState} {p q r : Ptr} (h : SameKey s p q) (h' : SameKey s q r) :
+    SameKey s p r :=
+  ⟨h.1.trans h'.1, h.2.1.trans h'.2.1, h.2.2.1.trans h'.2.2.1, h.2.2.2.trans h'.2.2.2⟩
+
+/-- Two addresses that are both Metaplex Core's are the same address. -/
+theorem IsCore.sameKey {s : SvmState} {p q : Ptr} (hp : IsCore s p) (hq : IsCore s q) :
+    SameKey s p q := by
+  obtain ⟨p0, p1, p2, p3⟩ := hp
+  obtain ⟨q0, q1, q2, q3⟩ := hq
+  rw [UInt64.add_zero] at p0 q0
+  exact ⟨p0.trans q0.symm, p1.trans q1.symm, p2.trans q2.symm, p3.trans q3.symm⟩
+
+/-- And an address that is the same as Core's is Core's. -/
+theorem IsCore.of_sameKey {s : SvmState} {p q : Ptr} (hq : IsCore s q) (h : SameKey s p q) :
+    IsCore s p := by
+  obtain ⟨q0, q1, q2, q3⟩ := hq
+  obtain ⟨h0, h1, h2, h3⟩ := h
+  rw [UInt64.add_zero] at q0
+  exact ⟨by rw [UInt64.add_zero]; exact h0.trans q0, h1.trans q1, h2.trans q2, h3.trans q3⟩
+
+/-- Likewise two addresses that are both the System program's. -/
+theorem IsSystem.sameKey {s : SvmState} {p q : Ptr} (hp : IsSystem s p) (hq : IsSystem s q) :
+    SameKey s p q := by
+  obtain ⟨p0, p1, p2, p3⟩ := hp
+  obtain ⟨q0, q1, q2, q3⟩ := hq
+  rw [UInt64.add_zero] at p0 q0
+  exact ⟨p0.trans q0.symm, p1.trans q1.symm, p2.trans q2.symm, p3.trans q3.symm⟩
+
+/-- Each place of the input has one entry. -/
+theorem EntryAt.unique {s : SvmState} {a0 : AccountView} {k : Nat} {p q : AccountView}
+    (hp : EntryAt s a0 k p) (hq : EntryAt s a0 k q) : p = q := by
+  induction hp generalizing q with
+  | first => cases hq; rfl
+  | next _ f ih =>
+    cases hq with
+    | next hq' f' =>
+      obtain rfl := ih hq'
+      exact f.unique f'
+
+/-- What is so of an instruction's first `n` entries is so of fewer of them. -/
+theorem DistinctAccounts.mono {s : SvmState} {a0 : AccountView} {m n : Nat}
+    (h : DistinctAccounts s a0 n) (hmn : m ≤ n) : DistinctAccounts s a0 m :=
+  fun i j p q hij hj => h i j p q hij (Nat.lt_of_lt_of_le hj hmn)
+
+/-- **The entries in two different places, both full, hold different addresses**: whichever of the
+two comes first. -/
+theorem DistinctAccounts.apart {s : SvmState} {a0 : AccountView} {n i j : Nat} {p q : AccountView}
+    (h : DistinctAccounts s a0 n) (hp : EntryAt s a0 i p) (hq : EntryAt s a0 j q) (hi : i < n)
+    (hj : j < n) (hne : i ≠ j) (fp : Full s p) (fq : Full s q) :
+    ¬ SameKey s (AccountView.keyPtr p) (AccountView.keyPtr q) := by
+  rcases Nat.lt_or_gt_of_ne hne with hlt | hgt
+  · exact h i j p q hlt hj hp hq fp fq
+  · exact fun hk => h j i q p hgt hi hq hp fq fp hk.symm
+
+/-- **Full entries in places that go up hold addresses no two of which are the same.** `l` lists
+some of the first `n` entries, each with its place, the places going up and every one a full entry. -/
+theorem DistinctAccounts.pairwise {s : SvmState} {a0 : AccountView} {n : Nat}
+    (h : DistinctAccounts s a0 n) :
+    ∀ {l : List (Nat × AccountView)},
+      (∀ x ∈ l, x.1 < n ∧ EntryAt s a0 x.1 x.2 ∧ Full s x.2) →
+      l.Pairwise (fun x y => x.1 < y.1) →
+      (l.map Prod.snd).Pairwise
+        fun p q => ¬ SameKey s (AccountView.keyPtr p) (AccountView.keyPtr q) := by
+  intro l
+  induction l with
+  | nil => intro _ _; exact List.Pairwise.nil
+  | cons x l ih =>
+    intro hall hsorted
+    obtain ⟨hx, hrest⟩ := List.pairwise_cons.mp hsorted
+    rw [List.map_cons]
+    refine List.pairwise_cons.mpr ⟨fun q hq => ?_, ih (fun y hy => hall y (List.mem_cons_of_mem _ hy)) hrest⟩
+    obtain ⟨y, hy, rfl⟩ := List.mem_map.mp hq
+    obtain ⟨-, ex, fx⟩ := hall x List.mem_cons_self
+    obtain ⟨ny, ey, fy⟩ := hall y (List.mem_cons_of_mem _ hy)
+    exact h x.1 y.1 x.2 y.2 (hx y hy) ny ex ey fx fy
+
+/-! ### The entries a claim's checks found, and that they are apart -/
+
+/-- **Where a claim's accounts are in its input**: the buyer is entry 0, the drop 1, the authority 2,
+the collection 4, the asset 5, the System program 6 and Metaplex Core 7. Entry 3 is the treasury's
+own, when the treasury is not the buyer, and otherwise the reference back to the buyer. -/
+theorem ClaimChecked.entries {s : SvmState} {a0 : AccountView} {progId : Ptr} {c : ClaimAccounts}
+    (hc : ClaimChecked s a0 progId c) :
+    EntryAt s a0 0 c.buyer ∧ EntryAt s a0 1 c.drop ∧ EntryAt s a0 2 c.auth ∧
+    (∃ fourth : AccountView, EntryAt s a0 3 fourth ∧
+      ((Full s fourth ∧ c.treasury = fourth) ∨ (Repeats s fourth 0 ∧ c.treasury = c.buyer))) ∧
+    EntryAt s a0 4 c.collection ∧ EntryAt s a0 5 c.asset ∧ EntryAt s a0 6 c.sysProg ∧
+    EntryAt s a0 7 c.coreProg := by
+  have e0 : EntryAt s a0 0 c.buyer := by rw [hc.buyer.1]; exact .first
+  have e1 := e0.next hc.drop.1
+  have e2 := e1.next hc.auth.1
+  obtain ⟨fourth, f3, f4, hcase⟩ := hc.fourth
+  have e3 := e2.next f3
+  have e4 := e3.next f4
+  have e5 := e4.next hc.asset.1
+  have e6 := e5.next hc.sysProg.1
+  exact ⟨e0, e1, e2, ⟨fourth, e3, hcase⟩, e4, e5, e6, e6.next hc.coreProg.1⟩
+
+/-- **No two of a claim's accounts hold the same address**, if no two full entries of its input do:
+the seven that are full entries in every claim, the buyer, the drop, the authority, the collection,
+the asset, the System program and Metaplex Core. -/
+theorem ClaimChecked.distinct {s : SvmState} {a0 : AccountView} {progId : Ptr} {c : ClaimAccounts}
+    (hc : ClaimChecked s a0 progId c) (hd : DistinctAccounts s a0 8) :
+    [c.buyer, c.drop, c.auth, c.collection, c.asset, c.sysProg, c.coreProg].Pairwise
+      fun p q => ¬ SameKey s (AccountView.keyPtr p) (AccountView.keyPtr q) := by
+  obtain ⟨e0, e1, e2, -, e4, e5, e6, e7⟩ := hc.entries
+  refine hd.pairwise (l := [(0, c.buyer), (1, c.drop), (2, c.auth), (4, c.collection), (5, c.asset),
+    (6, c.sysProg), (7, c.coreProg)]) (fun x hx => ?_) (by simp [List.pairwise_cons])
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at hx
+  rcases hx with rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  · exact ⟨by omega, e0, hc.buyer.2⟩
+  · exact ⟨by omega, e1, hc.drop.2⟩
+  · exact ⟨by omega, e2, hc.auth.2⟩
+  · exact ⟨by omega, e4, hc.collection⟩
+  · exact ⟨by omega, e5, hc.asset.2⟩
+  · exact ⟨by omega, e6, hc.sysProg.2⟩
+  · exact ⟨by omega, e7, hc.coreProg.2⟩
+
+/-- And when the treasury is not the buyer, so that it has an entry of its own, no two of all eight
+do. -/
+theorem ClaimChecked.distinct_paid {s : SvmState} {a0 : AccountView} {progId : Ptr}
+    {c : ClaimAccounts} (hc : ClaimChecked s a0 progId c) (hd : DistinctAccounts s a0 8)
+    (hne : c.treasury ≠ c.buyer) :
+    [c.buyer, c.drop, c.auth, c.treasury, c.collection, c.asset, c.sysProg, c.coreProg].Pairwise
+      fun p q => ¬ SameKey s (AccountView.keyPtr p) (AccountView.keyPtr q) := by
+  obtain ⟨e0, e1, e2, ⟨fourth, e3, hcase⟩, e4, e5, e6, e7⟩ := hc.entries
+  have h3 : EntryAt s a0 3 c.treasury ∧ Full s c.treasury := by
+    rcases hcase with ⟨hf, ht⟩ | ⟨-, ht⟩
+    · rw [ht]; exact ⟨e3, hf⟩
+    · exact absurd ht hne
+  refine hd.pairwise (l := [(0, c.buyer), (1, c.drop), (2, c.auth), (3, c.treasury),
+    (4, c.collection), (5, c.asset), (6, c.sysProg), (7, c.coreProg)]) (fun x hx => ?_)
+    (by simp [List.pairwise_cons])
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at hx
+  rcases hx with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  · exact ⟨by omega, e0, hc.buyer.2⟩
+  · exact ⟨by omega, e1, hc.drop.2⟩
+  · exact ⟨by omega, e2, hc.auth.2⟩
+  · exact ⟨by omega, h3.1, h3.2⟩
+  · exact ⟨by omega, e4, hc.collection⟩
+  · exact ⟨by omega, e5, hc.asset.2⟩
+  · exact ⟨by omega, e6, hc.sysProg.2⟩
+  · exact ⟨by omega, e7, hc.coreProg.2⟩
+
+/-- **The authority account's address is not the buyer's**: the case the theorems about a claim with
+Core as modelled need. The model finds the payer, who is the buyer, by its address among the accounts
+it is handed, and the authority's entry is handed to it before the buyer's. -/
+theorem ClaimChecked.authority_is_not_the_buyer {s : SvmState} {a0 : AccountView} {progId : Ptr}
+    {c : ClaimAccounts} (hc : ClaimChecked s a0 progId c) (hd : DistinctAccounts s a0 8) :
+    ¬ SameKey s (AccountView.keyPtr c.auth) (AccountView.keyPtr c.buyer) := by
+  obtain ⟨e0, -, e2, -⟩ := hc.entries
+  exact hd.apart e2 e0 (by omega) (by omega) (by omega) hc.auth.2 hc.buyer.2
+
+/-! ### An opening's -/
+
+/-- **Where an opening's accounts are in its input**: the drop is entry 0, the collection 1, the
+authority 2, the payer 3, the System program 4 and Metaplex Core 5. -/
+theorem OpenChecked.entries {s : SvmState} {a0 : AccountView} {progId ixPtr : Ptr} {ixLen : UInt64}
+    {o : OpenArgs} (ho : OpenChecked s a0 progId ixPtr ixLen o) :
+    EntryAt s a0 0 o.drop ∧ EntryAt s a0 1 o.collection ∧ EntryAt s a0 2 o.authority ∧
+    EntryAt s a0 3 o.payer ∧ EntryAt s a0 4 o.sysProg ∧ EntryAt s a0 5 o.coreProg := by
+  have e0 : EntryAt s a0 0 o.drop := by rw [ho.drop.1]; exact .first
+  have e1 := e0.next ho.collection.1
+  have e2 := e1.next ho.authority.1
+  have e3 := e2.next ho.payer.1
+  have e4 := e3.next ho.sysProg.1
+  exact ⟨e0, e1, e2, e3, e4, e4.next ho.coreProg.1⟩
+
+/-- **No two of an opening's six accounts hold the same address**, if no two full entries of its
+input do. -/
+theorem OpenChecked.distinct {s : SvmState} {a0 : AccountView} {progId ixPtr : Ptr} {ixLen : UInt64}
+    {o : OpenArgs} (ho : OpenChecked s a0 progId ixPtr ixLen o) (hd : DistinctAccounts s a0 6) :
+    [o.drop, o.collection, o.authority, o.payer, o.sysProg, o.coreProg].Pairwise
+      fun p q => ¬ SameKey s (AccountView.keyPtr p) (AccountView.keyPtr q) := by
+  obtain ⟨e0, e1, e2, e3, e4, e5⟩ := ho.entries
+  refine hd.pairwise (l := [(0, o.drop), (1, o.collection), (2, o.authority), (3, o.payer),
+    (4, o.sysProg), (5, o.coreProg)]) (fun x hx => ?_) (by simp [List.pairwise_cons])
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at hx
+  rcases hx with rfl | rfl | rfl | rfl | rfl | rfl
+  · exact ⟨by omega, e0, ho.drop.2⟩
+  · exact ⟨by omega, e1, ho.collection.2⟩
+  · exact ⟨by omega, e2, ho.authority.2⟩
+  · exact ⟨by omega, e3, ho.payer.2⟩
+  · exact ⟨by omega, e4, ho.sysProg.2⟩
+  · exact ⟨by omega, e5, ho.coreProg.2⟩
+
+/-- **The authority account's address is not the payer's**: the case the theorems about an opening
+with Core as modelled need. The model finds the payer by its address among the accounts it is handed,
+and the authority's entry is handed to it before the payer's. -/
+theorem OpenChecked.authority_is_not_the_payer {s : SvmState} {a0 : AccountView} {progId ixPtr : Ptr}
+    {ixLen : UInt64} {o : OpenArgs} (ho : OpenChecked s a0 progId ixPtr ixLen o)
+    (hd : DistinctAccounts s a0 6) :
+    ¬ SameKey s (AccountView.keyPtr o.authority) (AccountView.keyPtr o.payer) := by
+  obtain ⟨-, -, e2, e3, -⟩ := ho.entries
+  exact hd.apart e2 e3 (by omega) (by omega) (by omega) ho.authority.2 ho.payer.2
+
+/-! ### A handing back's -/
+
+/-- **Where a handing back's accounts are in its input**: the creator is entry 0, the drop 1, the
+authority 2, the collection 3, the System program 4 and Metaplex Core 5. -/
+theorem HandBackChecked.entries {s : SvmState} {a0 : AccountView} {progId : Ptr}
+    {b : HandBackAccounts} (hb : HandBackChecked s a0 progId b) :
+    EntryAt s a0 0 b.creator ∧ EntryAt s a0 1 b.drop ∧ EntryAt s a0 2 b.auth ∧
+    EntryAt s a0 3 b.collection ∧ EntryAt s a0 4 b.sysProg ∧ EntryAt s a0 5 b.coreProg := by
+  have e0 : EntryAt s a0 0 b.creator := by rw [hb.creator.1]; exact .first
+  have e1 := e0.next hb.drop.1
+  have e2 := e1.next hb.auth.1
+  have e3 := e2.next hb.collection.1
+  have e4 := e3.next hb.sysProg.1
+  exact ⟨e0, e1, e2, e3, e4, e4.next hb.coreProg.1⟩
+
+/-- **No two of a handing back's six accounts hold the same address**, if no two full entries of its
+input do. -/
+theorem HandBackChecked.distinct {s : SvmState} {a0 : AccountView} {progId : Ptr}
+    {b : HandBackAccounts} (hb : HandBackChecked s a0 progId b) (hd : DistinctAccounts s a0 6) :
+    [b.creator, b.drop, b.auth, b.collection, b.sysProg, b.coreProg].Pairwise
+      fun p q => ¬ SameKey s (AccountView.keyPtr p) (AccountView.keyPtr q) := by
+  obtain ⟨e0, e1, e2, e3, e4, e5⟩ := hb.entries
+  refine hd.pairwise (l := [(0, b.creator), (1, b.drop), (2, b.auth), (3, b.collection),
+    (4, b.sysProg), (5, b.coreProg)]) (fun x hx => ?_) (by simp [List.pairwise_cons])
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at hx
+  rcases hx with rfl | rfl | rfl | rfl | rfl | rfl
+  · exact ⟨by omega, e0, hb.creator.2⟩
+  · exact ⟨by omega, e1, hb.drop.2⟩
+  · exact ⟨by omega, e2, hb.auth.2⟩
+  · exact ⟨by omega, e3, hb.collection.2⟩
+  · exact ⟨by omega, e4, hb.sysProg.2⟩
+  · exact ⟨by omega, e5, hb.coreProg.2⟩
+
+/-- **The authority account's address is not Metaplex Core's.** Core's own entry is another full
+entry of the input, the sixth, and its address is Core's (`HandBackChecked.core`); so no other full
+entry holds that address, the authority's among them. This is what leaves the model of Core one way
+through a handing back and not two (`LeanDrop.VerifyCore.handBack_changes_only_the_authority`). -/
+theorem HandBackChecked.authority_is_not_core {s : SvmState} {a0 : AccountView} {progId : Ptr}
+    {b : HandBackAccounts} (hb : HandBackChecked s a0 progId b) (hd : DistinctAccounts s a0 6) :
+    ¬ IsCore s (AccountView.keyPtr b.auth) := by
+  obtain ⟨-, -, e2, -, -, e5⟩ := hb.entries
+  exact fun hk => hd.apart e2 e5 (by omega) (by omega) (by omega) hb.auth.2 hb.coreProg.2
+    (hk.sameKey hb.core)
+
+/-- **Nor is it the creator's.** The creator's entry is the first, and the authority's the third. -/
+theorem HandBackChecked.authority_is_not_the_creator {s : SvmState} {a0 : AccountView}
+    {progId : Ptr} {b : HandBackAccounts} (hb : HandBackChecked s a0 progId b)
+    (hd : DistinctAccounts s a0 6) :
+    ¬ SameKey s (AccountView.keyPtr b.auth) (AccountView.keyPtr b.creator) := by
+  obtain ⟨e0, -, e2, -⟩ := hb.entries
+  exact hd.apart e2 e0 (by omega) (by omega) (by omega) hb.auth.2 hb.creator.2
+
+/-- **And the creator's address is not the System program's**, which is all zeros: the System
+program's own entry is the fifth. So the creator a handing back was given is not "no one". -/
+theorem HandBackChecked.creator_is_not_system {s : SvmState} {a0 : AccountView} {progId : Ptr}
+    {b : HandBackAccounts} (hb : HandBackChecked s a0 progId b) (hd : DistinctAccounts s a0 6) :
+    ¬ IsSystem s (AccountView.keyPtr b.creator) := by
+  obtain ⟨e0, -, -, -, e4, -⟩ := hb.entries
+  exact fun hk => hd.apart e0 e4 (by omega) (by omega) (by omega) hb.creator.2 hb.sysProg.2
+    (hk.sameKey hb.system)
+
+/-! ### That it can be so of a state -/
+
+/-- The entries listed are one after another in the input. -/
+def InOrder (s : SvmState) : List AccountView → Prop
+  | p :: q :: l => Follows s p q ∧ InOrder s (q :: l)
+  | _ => True
+
+theorem InOrder.follows {s : SvmState} : ∀ {l : List AccountView}, InOrder s l →
+    ∀ (k : Nat) (hk : k + 1 < l.length), Follows s l[k] l[k + 1]
+  | _ :: _ :: _, h, 0, _ => h.1
+  | _ :: q :: l, h, k + 1, hk => InOrder.follows (l := q :: l) h.2 k (by simpa using hk)
+
+/-- Entries listed one after another from the first are the input's entries 0, 1, 2, … -/
+theorem InOrder.entryAt {s : SvmState} {a0 : AccountView} {l : List AccountView}
+    (h : InOrder s (a0 :: l)) :
+    ∀ (k : Nat) (hk : k < (a0 :: l).length), EntryAt s a0 k (a0 :: l)[k]
+  | 0, _ => .first
+  | k + 1, hk => (InOrder.entryAt h k (by omega)).next (h.follows k hk)
+
+/-- **A way to see `DistinctAccounts` of a state**: list the entries from the first, one after
+another (`InOrder`), and see that no two of them are both full and hold the same address. It is then
+so of as many entries as were listed. -/
+theorem distinctAccounts_of_entries {s : SvmState} {a0 : AccountView} {l : List AccountView}
+    (h : InOrder s (a0 :: l))
+    (hp : (a0 :: l).Pairwise fun p q =>
+      Full s p → Full s q → ¬ SameKey s (AccountView.keyPtr p) (AccountView.keyPtr q)) :
+    DistinctAccounts s a0 (l.length + 1) := by
+  intro i j p q hij hj ei ej fp fq
+  have hj' : j < (a0 :: l).length := by simpa using hj
+  have hi' : i < (a0 :: l).length := by omega
+  obtain rfl := ei.unique (h.entryAt i hi')
+  obtain rfl := ej.unique (h.entryAt j hj')
+  exact List.pairwise_iff_getElem.mp hp i j hi' hj' hij fp fq
+
+/-- And it is so of any input with no full entry at all, for want of two. -/
+theorem distinctAccounts_of_none {s : SvmState} {a0 : AccountView} {n : Nat}
+    (h : ∀ p : AccountView, ¬ Full s p) : DistinctAccounts s a0 n :=
+  fun _ _ p _ _ _ _ _ fp _ => absurd fp (h p)
+
 end LeanDrop.VerifyChecks

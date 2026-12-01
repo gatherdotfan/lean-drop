@@ -23,7 +23,8 @@ the program that answers at Core's address:
 
 These three facts are `LeanDrop.VerifyCore.Claimed`'s `owner`, `len` and `data` (and `Minted`'s, and
 `LeanDrop.VerifyOwn.Claimed`'s), word for word, without `CoreModelled`, without `CollectionFits`, and
-without assuming the buyer's address is not the authority's.
+without `LeanDrop.VerifyChecks.DistinctAccounts`: nothing is assumed here of two entries of the input
+holding one address.
 
 ## Why it holds
 

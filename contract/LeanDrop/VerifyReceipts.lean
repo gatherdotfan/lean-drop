@@ -343,6 +343,35 @@ theorem sameKey_bytes {s : SvmState} {p q : Ptr} (h : SameKey s p q) :
   rw [readU64_bytes h0, readU64_bytes (a := p + UInt64.ofNat 8) (b := q + UInt64.ofNat 8) h1,
     readU64_bytes h2, readU64_bytes h3]
 
+/-- Two 64-bit words read from memory are equal if their eight bytes are: `readU64_bytes`, the other
+way. -/
+theorem readU64_of_bytes {s t : SvmState} {a b : UInt64} (h : s.readBytes a 8 = t.readBytes b 8) :
+    s.readU64 a = t.readU64 b := by
+  have e2 : ∀ x : UInt64, x + 1 + 1 = x + 2 := fun x => by rw [UInt64.add_assoc]; rfl
+  have e3 : ∀ x : UInt64, x + 2 + 1 = x + 3 := fun x => by rw [UInt64.add_assoc]; rfl
+  have e4 : ∀ x : UInt64, x + 3 + 1 = x + 4 := fun x => by rw [UInt64.add_assoc]; rfl
+  simp only [SvmState.readBytes, SvmState.readU8, e2, e3, e4, List.cons.injEq, and_true] at h
+  obtain ⟨h0, h1, h2, h3, h4, h5, h6, h7⟩ := h
+  simp only [SvmState.readU64, SvmState.readU32, h0, h1, h2, h3, h4, h5, h6, h7]
+
+/-- And two addresses that are the same 32 bytes are ones `pubkeyEq` finds the same: `sameKey_bytes`,
+the other way. -/
+theorem sameKey_of_bytes {s : SvmState} {p q : Ptr} (h : s.readBytes p 32 = s.readBytes q 32) :
+    SameKey s p q := by
+  have e16 : ∀ x : UInt64, x + UInt64.ofNat 8 + UInt64.ofNat 8 = x + 16 := fun x => by
+    rw [UInt64.add_assoc]; rfl
+  have e24 : ∀ x : UInt64, x + 16 + UInt64.ofNat 8 = x + 24 := fun x => by
+    rw [UInt64.add_assoc]; rfl
+  replace h : s.readBytes p (8 + (8 + (8 + 8))) = s.readBytes q (8 + (8 + (8 + 8))) := h
+  rw [readBytes_append, readBytes_append, readBytes_append, readBytes_append, readBytes_append,
+    readBytes_append, e16, e16, e24, e24] at h
+  obtain ⟨h0, h⟩ := List.append_inj h (by rw [readBytes_length, readBytes_length])
+  obtain ⟨h1, h⟩ := List.append_inj h (by rw [readBytes_length, readBytes_length])
+  obtain ⟨h2, h3⟩ := List.append_inj h (by rw [readBytes_length, readBytes_length])
+  exact ⟨readU64_of_bytes h0,
+    readU64_of_bytes (a := p + UInt64.ofNat 8) (b := q + UInt64.ofNat 8) h1,
+    readU64_of_bytes h2, readU64_of_bytes h3⟩
+
 /-! ## Hexadecimal -/
 
 /-- A number below 16 as its hexadecimal digit, in lower case: `'0'` to `'9'`, then `'a'` to `'f'`. -/

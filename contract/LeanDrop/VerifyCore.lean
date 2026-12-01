@@ -17,7 +17,8 @@ kept, the treasury has the price, and so on. This file takes Core to be as `Lean
   (`LeanDrop.VerifyOwn.claim_makes_the_nft`). `claim_counts_with_the_collection`: so, in either case,
   the drop's count and the collection's go up together.
 * `handBack_changes_only_the_authority`: a handing back changes the collection's update authority and
-  nothing else.
+  nothing else. `handBack_takes_the_collection_from_its_authority`: and it takes it from the account
+  it was given as the drop's authority, and gives it to a creator who did not have it.
 * `openDrop_makes_the_collection`, `openDrop_makes_the_collection_with_royalties`: an opening leaves a
   new collection of Core's with the drop's authority as its update authority, the name and the URI it
   was given and, if it was given royalty creators, the Royalties plugin; holding its rent, which the
@@ -36,6 +37,19 @@ so (`LeanDrop.checkMinted`), and `LeanDrop.VerifyNft.claim_leaves_the_nft` prove
 that goes through, whatever program answers at Core's address. The model is still what the rest is
 known by: the lamports of the asset and of the buyer, the collection's counts, and what the model went
 through on.
+
+## What is assumed of the input
+
+One thing, of a claim and of an opening, and of a handing back where it is said to have one way
+through: `LeanDrop.VerifyChecks.DistinctAccounts`, that no two full entries of the instruction's
+input hold the same address. It is so of every input Solana gives a program, which writes an account
+an instruction names twice in full only once; lean-svm's memory does not enforce it. The model finds
+an account by its address, as Core does, so with two entries holding one address it could find the
+wrong one. Each theorem uses one case of it, which follows from it and the instruction's checks: that
+the authority account's address is not the buyer's (a claim), not the payer's (an opening), and not
+Core's own or the creator's (a handing back). `claim_mints_where_the_authority_is_not_the_buyer` and
+`openDrop_makes_where_the_authority_is_not_the_payer` are the two theorems the others here come from,
+stated with that one case in place of the general assumption.
 
 ## What lean-svm commits of what a called program writes
 
@@ -1915,12 +1929,14 @@ theorem Minted.claimed {r : UInt64} {s s' : SvmState} {c : ClaimAccounts} (M : M
   ⟨M.asset_was_new, M.collection_was_cores, M.authority, M.owner, M.len, M.data, M.asset_lamports,
     M.buyer_lamports hne, M.treasury_lamports hne, M.minted, M.held, M.collection_rest, M.rest⟩
 
-/-- **A claim, end to end, with Core as modelled, whichever account its treasury is.** What
-`claim_makes_the_nft` says of a claim whose treasury is not its buyer and
-`LeanDrop.VerifyOwn.claim_makes_the_nft` of one whose treasury is, as one theorem, and under the same
-assumptions as either: `Minted`. The asset, the collection and what the model went through on are the
-same in the two cases; the lamports are not, and are said of each. -/
-theorem claim_mints (r : UInt64) (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
+/-- `claim_mints`, taking of the input only the one case of `DistinctAccounts` its proof uses: that
+the authority account's address is not the buyer's. The model, as Core does, finds the payer, who is
+the buyer, among the accounts it was given by its address, and the authority's entry is given to it
+before the buyer's: if it held the buyer's address the model would take the asset's rent from it.
+`claim_mints` is this with that case had from the general assumption
+(`LeanDrop.VerifyChecks.ClaimChecked.authority_is_not_the_buyer`). -/
+theorem claim_mints_where_the_authority_is_not_the_buyer (r : UInt64) (a0 : AccountView)
+    (n : UInt64) (progId ixPtr : Ptr)
     (ixLen : UInt64) (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧
       (Setting s c → Lengths s (AccountView.dataPtr c.drop) → SystemModelled s → CoreModelled r s →
@@ -2150,6 +2166,27 @@ theorem claim_mints (r : UInt64) (a0 : AccountView) (n : UInt64) (progId ixPtr :
     exact ((hafter x h2 h7).trans (hfrs x (Or.inr (by omega)))).trans
       ((mframe x (by omega) h3 h4 h6).trans (hpu x h1 h4 h5 (by omega)))
 
+/-- **A claim, end to end, with Core as modelled, whichever account its treasury is.** What
+`claim_makes_the_nft` says of a claim whose treasury is not its buyer and
+`LeanDrop.VerifyOwn.claim_makes_the_nft` of one whose treasury is, as one theorem, and under the same
+assumptions as either: `Minted`. The asset, the collection and what the model went through on are the
+same in the two cases; the lamports are not, and are said of each.
+
+Of the input it assumes `DistinctAccounts`, of the claim's eight accounts: that no two full entries
+hold the same address, which is so of every input Solana gives a program and which lean-svm's memory
+does not enforce (`LeanDrop.VerifyChecks.DistinctAccounts`). A claim with a receipt has nine
+accounts, and what is so of nine is so of the first eight (`DistinctAccounts.mono`). -/
+theorem claim_mints (r : UInt64) (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
+    (ixLen : UInt64) (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
+    ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧
+      (Setting s c → Lengths s (AccountView.dataPtr c.drop) → SystemModelled s → CoreModelled r s →
+        DistinctAccounts s a0 8 →
+        CollectionFits s c.collection → Minted r s s' c) := by
+  obtain ⟨c, hc, hmints⟩ :=
+    claim_mints_where_the_authority_is_not_the_buyer r a0 n progId ixPtr ixLen s s' h
+  exact ⟨c, hc, fun hs hl hsys hcorem hdist hfits =>
+    hmints hs hl hsys hcorem (hc.authority_is_not_the_buyer hdist) hfits⟩
+
 /-- **A claim, end to end, with Core as modelled.** On the machine a claim runs on (`Setting`), on a
 drop whose lengths are a drop's (`Lengths`), with the System program as lean-svm models it and
 Metaplex Core as `LeanDrop.CoreModel` models it (`CoreModelled`), a claim that goes through passed its
@@ -2169,14 +2206,16 @@ It also says what the model went through on, which is so of every claim that goe
 the asset's address had no data and was the System program's, the collection was Core's and a
 collection, and its update authority was the address of the account given as the drop's authority.
 
-Two things are assumed beside the machine and the models. That the buyer's address is not the
-authority's: the model, as Core does, finds the payer among the accounts it was given by its address,
-and in lean-svm's machine two entries of the input can hold the same address, which on Solana they
-cannot (the runtime writes an address named twice once, and a claim's checks refuse the mark it
-leaves anywhere but in the treasury's place). The authority's entry comes first, so if it held the
-buyer's address the model would take the asset's rent from it. And `CollectionFits`: that the
-collection's data has room for its counts where its name's and its URI's lengths say they are, which
-the model does not look at.
+Two things are assumed beside the machine and the models. `DistinctAccounts`, of the claim's eight
+accounts: that no two full entries of its input hold the same address. On Solana none do (the runtime
+writes an account named twice in full once, and a claim's checks refuse the mark it leaves in place
+of the second anywhere but in the treasury's place); in lean-svm's machine two entries can, and the
+model, as Core does, finds the payer among the accounts it was given by its address. What is used of
+it is one case, that the buyer's address is not the authority's
+(`LeanDrop.VerifyChecks.ClaimChecked.authority_is_not_the_buyer`): the authority's entry comes first,
+so if it held the buyer's address the model would take the asset's rent from it. And
+`CollectionFits`: that the collection's data has room for its counts where its name's and its URI's
+lengths say they are, which the model does not look at.
 
 That the treasury is not the buyer is needed for the lamports and for nothing else: a buyer who is
 the drop's treasury pays no price, so there the buyer is not the less for the price and no account is
@@ -2187,13 +2226,13 @@ This is about Core *as modelled*, and about a claim that goes through: it says w
 left, not that a claim goes through. The first of the three points above, but for the lamports, is no
 longer the model's alone: that the asset's account is Core's, how long its data is and what its data is
 (`Claimed.owner`, `.len`, `.data`) are proven of any program at Core's address by
-`LeanDrop.VerifyNft.claim_leaves_the_nft`, with none of `CoreModelled`, `CollectionFits` or the
-condition on the buyer's address. -/
+`LeanDrop.VerifyNft.claim_leaves_the_nft`, with none of `CoreModelled`, `CollectionFits` or
+`DistinctAccounts`. -/
 theorem claim_makes_the_nft (r : UInt64) (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
     (ixLen : UInt64) (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧
       (Setting s c → Lengths s (AccountView.dataPtr c.drop) → SystemModelled s → CoreModelled r s →
-        ¬ SameKey s (AccountView.keyPtr c.auth) (AccountView.keyPtr c.buyer) →
+        DistinctAccounts s a0 8 →
         CollectionFits s c.collection → c.treasury ≠ c.buyer → Claimed r s s' c) := by
   obtain ⟨c, hc, hmints⟩ := claim_mints r a0 n progId ixPtr ixLen s s' h
   exact ⟨c, hc, fun hs hl hsys hcorem hdist hfits hne =>
@@ -2220,7 +2259,7 @@ theorem claim_counts_with_the_collection (r : UInt64) (a0 : AccountView) (n : UI
     (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧
       (Setting s c → Lengths s (AccountView.dataPtr c.drop) → SystemModelled s → CoreModelled r s →
-        ¬ SameKey s (AccountView.keyPtr c.auth) (AccountView.keyPtr c.buyer) →
+        DistinctAccounts s a0 8 →
         CollectionFits s c.collection →
         CollectionFits s' c.collection ∧
         collCounts s' (AccountView.dataPtr c.collection)
@@ -2662,7 +2701,10 @@ models it (`CoreModelled`), a handing back that goes through passed its checks a
   back does not look at the authority account's address; the model goes through for such an account
   only if the collection's update authority was already the creator's address. (On Solana the
   runtime refuses that call before Core runs: the program marks the account as signing, and can sign
-  only for the drop's authority. lean-svm does not model that, and nor does the model of Core);
+  only for the drop's authority. lean-svm does not model that, and nor does the model of Core. Nor is
+  there such an account to give on Solana: Core's own account is another of the six, and no two full
+  entries of an input hold one address. With that assumed, `DistinctAccounts`, there is the first
+  case and no other: `handBack_takes_the_collection_from_its_authority`);
 * left, where the collection keeps its update authority, the creator account's address
   (`LeanDrop.VerifyHandBack.handBack_ok`, which needs no model);
 * and changed nothing else: every byte from the stack pointer up, which is all six accounts, is as
@@ -2734,6 +2776,47 @@ theorem handBack_changes_only_the_authority (r : UInt64) (a0 : AccountView) (pro
       hfin x (by revert h1; aw) (by left; revert h2; aw)
   · intro x hx hout
     exact hfin x hx (by omega)
+
+open LeanDrop.VerifyHandBack in
+/-- **A handing back, with Core as modelled, takes the collection from the authority it was given and
+gives it to the creator, who did not have it.** This is `handBack_changes_only_the_authority` with
+one case where that has two. Under what it assumes and `DistinctAccounts` of the handing back's six
+accounts (no two full entries of its input hold the same address, which is so of every input Solana
+gives a program and which lean-svm's memory does not enforce:
+`LeanDrop.VerifyChecks.DistinctAccounts`), a handing back that goes through passed its checks and:
+
+* found the collection Core's, and a collection;
+* found its update authority to be the address of the account it was given as the drop's authority.
+  There is no other way through: the authority account's address is not Core's own, Core's own entry
+  being another full entry of the input (`HandBackChecked.authority_is_not_core`), so the model reads
+  an authority as given, and goes through only for the collection's;
+* found that update authority not to be the creator's address, the creator's entry being another
+  full entry again (`HandBackChecked.authority_is_not_the_creator`). So a handing back that goes
+  through is never of a collection the creator already has: it changes whose the collection is;
+* left, where the collection keeps its update authority, the creator account's address;
+* and changed nothing else from the stack pointer up, as in
+  `handBack_changes_only_the_authority`.
+
+This is about Core *as modelled*, and about a handing back that goes through. -/
+theorem handBack_takes_the_collection_from_its_authority (r : UInt64) (a0 : AccountView)
+    (progId : Ptr) (s s' : SvmState) (h : handBack a0 progId s = .ok () s') :
+    ∃ b : HandBackAccounts, HandBackChecked s a0 progId b ∧
+      (HandBackSetting s b → CoreModelled r s → DistinctAccounts s a0 6 →
+        (IsCore s (AccountView.ownerPtr b.collection) ∧
+          s.mem (AccountView.dataPtr b.collection) = 5) ∧
+        SameKey s (AccountView.keyPtr b.auth) (AccountView.dataPtr b.collection + 1) ∧
+        ¬ SameKey s (AccountView.keyPtr b.creator) (AccountView.dataPtr b.collection + 1) ∧
+        s'.readBytes (AccountView.dataPtr b.collection + 1) 32
+          = s.readBytes (AccountView.keyPtr b.creator) 32 ∧
+        (∀ x : UInt64, s.stackSp.toNat ≤ x.toNat →
+          (x.toNat < (AccountView.dataPtr b.collection).toNat + 1 ∨
+            (AccountView.dataPtr b.collection).toNat + 33 ≤ x.toNat) → s'.mem x = s.mem x)) := by
+  obtain ⟨b, hc, hk⟩ := handBack_changes_only_the_authority r a0 progId s s' h
+  refine ⟨b, hc, fun hs hcm hd => ?_⟩
+  obtain ⟨hcoll, hauth, -, hbytes, hframe⟩ := hk hs hcm
+  have ha := hauth (hc.authority_is_not_core hd)
+  exact ⟨hcoll, ha, fun hcr => hc.authority_is_not_the_creator hd (ha.trans hcr.symm), hbytes,
+    hframe⟩
 
 /-! ## An opening: the model's `createCollection`, when it goes through -/
 
@@ -3955,13 +4038,14 @@ structure OpenCallSetting (s : SvmState) (o : OpenArgs) (ixPtr : Ptr) : Prop whe
   name and URI are not where the sweep of the collection's address writes -/
   data_after : o.coreProg.toNat ≤ ixPtr.toNat
 
-/-- **An opening, end to end, with Core as modelled, for any data the model makes.** `tail` is what
-the model's `createCollection` puts after `5` and the update authority's address when the
-instruction's data is `createCollectionV1` of the name, the URI and the creators this opening was
-given and of its royalty (`htail`). Then an opening that goes through left `Opened` of `5`, the
-authority account's address and `tail`. `openDrop_makes_the_collection` is this for an opening with
-no royalty creators. -/
-theorem openDrop_makes (r : UInt64) (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64)
+/-- `openDrop_makes`, taking of the input only the one case of `DistinctAccounts` its proof uses: that
+the authority account's address is not the payer's. The model, as Core does, finds the payer among
+the accounts it was given by its address, and the authority's entry is given to it before the
+payer's: if it held the payer's address the model would take the collection's rent from it.
+`openDrop_makes` is this with that case had from the general assumption
+(`LeanDrop.VerifyChecks.OpenChecked.authority_is_not_the_payer`). -/
+theorem openDrop_makes_where_the_authority_is_not_the_payer (r : UInt64) (a0 : AccountView)
+    (progId ixPtr : Ptr) (ixLen : UInt64)
     (s s' : SvmState) (h : openDrop a0 progId ixPtr ixLen s = .ok () s') :
     ∃ o : OpenArgs, OpenChecked s a0 progId ixPtr ixLen o ∧
       (OpenSetting s o ixPtr → OpenCallSetting s o ixPtr → SystemModelled s → CoreModelled r s →
@@ -4076,6 +4160,33 @@ theorem openDrop_makes (r : UInt64) (a0 : AccountView) (progId ixPtr : Ptr) (ixL
   · intro x hx h1 h2 h3
     exact (hafter x h3).trans ((mframe x (by omega) h1 h2).trans (hfr x hx (by omega) h2))
 
+/-- **An opening, end to end, with Core as modelled, for any data the model makes.** `tail` is what
+the model's `createCollection` puts after `5` and the update authority's address when the
+instruction's data is `createCollectionV1` of the name, the URI and the creators this opening was
+given and of its royalty (`htail`). Then an opening that goes through left `Opened` of `5`, the
+authority account's address and `tail`. `openDrop_makes_the_collection` is this for an opening with
+no royalty creators.
+
+Of the input it assumes `DistinctAccounts`, of the opening's six accounts: that no two full entries
+hold the same address, which is so of every input Solana gives a program and which lean-svm's memory
+does not enforce (`LeanDrop.VerifyChecks.DistinctAccounts`). -/
+theorem openDrop_makes (r : UInt64) (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64)
+    (s s' : SvmState) (h : openDrop a0 progId ixPtr ixLen s = .ok () s') :
+    ∃ o : OpenArgs, OpenChecked s a0 progId ixPtr ixLen o ∧
+      (OpenSetting s o ixPtr → OpenCallSetting s o ixPtr → SystemModelled s → CoreModelled r s →
+        DistinctAccounts s a0 6 →
+        ∀ tail : List UInt8, tail.length ≤ 10000 →
+        (∀ (t : SvmState) (inv : CpiInvocation) (payer : CpiAccountInfo) (len : Nat),
+          t.readBytes inv.dataPtr len = VerifyCollection.createCollectionV1 (collName s o ixPtr)
+            (collUri s o ixPtr) (s.readU16 (ixPtr + ixRoyalty)).toNat (collCreators s o ixPtr) →
+          collData t.mem inv payer
+            = [5] ++ CoreModel.bytes t.mem (collAuth t.mem inv payer) 32 ++ tail) →
+        Opened r s s' o ([5] ++ s.readBytes (AccountView.keyPtr o.authority) 32 ++ tail)) := by
+  obtain ⟨o, ho, hmk⟩ :=
+    openDrop_makes_where_the_authority_is_not_the_payer r a0 progId ixPtr ixLen s s' h
+  exact ⟨o, ho, fun hs hcs hsys hcm hdist =>
+    hmk hs hcs hsys hcm (ho.authority_is_not_the_payer hdist)⟩
+
 /-- **An opening, end to end, with Core as modelled.** On the machine an opening runs on
 (`OpenSetting`, and `OpenCallSetting` for its call to Core), with the System program as lean-svm
 models it and Metaplex Core as `LeanDrop.CoreModel` models it (`CoreModelled`), an opening with no
@@ -4096,12 +4207,14 @@ in and against the state `s` it began in:
 It also says what the model went through on, which is so of every such opening that goes through
 under it: the collection's address had no data and was the System program's.
 
-One thing is assumed beside the machine and the models: that the payer's address is not the
-authority's. The model, as Core does, finds the payer among the accounts it was given by its address,
-and in lean-svm's machine two entries of the input can hold the same address, which on Solana they
-cannot (the runtime writes an address named twice once, and an opening's checks refuse the mark it
-leaves). The authority's entry comes before the payer's, so if it held the payer's address the model
-would take the collection's rent from it.
+One thing is assumed beside the machine and the models: `DistinctAccounts`, of the opening's six
+accounts, that no two full entries of its input hold the same address. On Solana none do (the runtime
+writes an account named twice in full once, and an opening's checks refuse the mark it leaves in
+place of the second); in lean-svm's machine two entries can, and the model, as Core does, finds the
+payer among the accounts it was given by its address. What is used of it is one case, that the
+payer's address is not the authority's
+(`LeanDrop.VerifyChecks.OpenChecked.authority_is_not_the_payer`): the authority's entry comes before
+the payer's, so if it held the payer's address the model would take the collection's rent from it.
 
 The model takes the update authority to be the payer when the authority account's own address is
 Core's. That is not assumed away: after its call an opening checks that the collection's update
@@ -4113,7 +4226,7 @@ theorem openDrop_makes_the_collection (r : UInt64) (a0 : AccountView) (progId ix
     (ixLen : UInt64) (s s' : SvmState) (h : openDrop a0 progId ixPtr ixLen s = .ok () s') :
     ∃ o : OpenArgs, OpenChecked s a0 progId ixPtr ixLen o ∧
       (OpenSetting s o ixPtr → OpenCallSetting s o ixPtr → SystemModelled s → CoreModelled r s →
-        ¬ SameKey s (AccountView.keyPtr o.authority) (AccountView.keyPtr o.payer) →
+        DistinctAccounts s a0 6 →
         o.creators = 0 →
         Opened r s s' o (collectionV1 (s.readBytes (AccountView.keyPtr o.authority) 32)
           (collName s o ixPtr) (collUri s o ixPtr))) := by
@@ -4374,7 +4487,7 @@ theorem openDrop_makes_the_collection_with_royalties (r : UInt64) (a0 : AccountV
     (h : openDrop a0 progId ixPtr ixLen s = .ok () s') :
     ∃ o : OpenArgs, OpenChecked s a0 progId ixPtr ixLen o ∧
       (OpenSetting s o ixPtr → OpenCallSetting s o ixPtr → SystemModelled s → CoreModelled r s →
-        ¬ SameKey s (AccountView.keyPtr o.authority) (AccountView.keyPtr o.payer) →
+        DistinctAccounts s a0 6 →
         o.creators ≠ 0 →
         Opened r s s' o (collectionWithRoyalties (s.readBytes (AccountView.keyPtr o.authority) 32)
           (collName s o ixPtr) (collUri s o ixPtr) (s.readU16 (ixPtr + ixRoyalty)).toNat
@@ -4546,7 +4659,7 @@ theorem openDrop_leaves_room_for_the_counts (r : UInt64) (a0 : AccountView) (pro
     (ixLen : UInt64) (s s' : SvmState) (h : openDrop a0 progId ixPtr ixLen s = .ok () s') :
     ∃ o : OpenArgs, OpenChecked s a0 progId ixPtr ixLen o ∧
       (OpenSetting s o ixPtr → OpenCallSetting s o ixPtr → SystemModelled s → CoreModelled r s →
-        ¬ SameKey s (AccountView.keyPtr o.authority) (AccountView.keyPtr o.payer) →
+        DistinctAccounts s a0 6 →
         o.creators = 0 → CollectionFits s' o.collection) := by
   obtain ⟨o, ho, hmk⟩ := openDrop_makes_the_collection r a0 progId ixPtr ixLen s s' h
   refine ⟨o, ho, fun hs hcs hsys hcm hdist hz => ?_⟩
@@ -4563,7 +4676,7 @@ theorem openDrop_with_royalties_leaves_room_for_the_counts (r : UInt64) (a0 : Ac
     (h : openDrop a0 progId ixPtr ixLen s = .ok () s') :
     ∃ o : OpenArgs, OpenChecked s a0 progId ixPtr ixLen o ∧
       (OpenSetting s o ixPtr → OpenCallSetting s o ixPtr → SystemModelled s → CoreModelled r s →
-        ¬ SameKey s (AccountView.keyPtr o.authority) (AccountView.keyPtr o.payer) →
+        DistinctAccounts s a0 6 →
         o.creators ≠ 0 → CollectionFits s' o.collection) := by
   obtain ⟨o, ho, hmk⟩ := openDrop_makes_the_collection_with_royalties r a0 progId ixPtr ixLen s s' h
   refine ⟨o, ho, fun hs hcs hsys hcm hdist hz => ?_⟩
