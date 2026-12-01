@@ -361,14 +361,21 @@ theorem readU64_of_no_memory (a : UInt64) :
   simp [SvmState.readU64, SvmState.readU32]
 
 /-- A claim's: the stack where lean-svm puts it, the input where Solana does, accounts with no data,
-and lean-svm's own model of the System program. -/
+and lean-svm's own model of the System program.
+
+With them holds `LeanDrop.VerifyChecks.DistinctAccounts` of the eight entries from the buyer's, which
+no step of a history assumes and the theorems about a claim with Metaplex Core as modelled do. Of
+this state it says little: the memory is all zeros, so no entry of the input is a full one, and it
+holds for want of two (`distinctAccounts_of_none`). `LeanDrop.VerifyOwn.checked_setting_can_hold` is
+the state to look at for it: a whole input, with seven full entries holding seven addresses. -/
 theorem claims_setting_can_hold : ∃ (s : SvmState) (c : ClaimAccounts),
-    Setting s c ∧ SystemModelled s := by
+    Setting s c ∧ SystemModelled s ∧ DistinctAccounts s c.buyer 8 := by
   have ea : (0x400000008 : UInt64).toNat = 17179869192 := rfl
   have esp : (0x200001000 : UInt64).toNat = 8589938688 := rfl
   refine ⟨{ mem := fun _ => 0 },
     ⟨0x400000008, 0x400000008, 0x400000008, 0x400000008, 0x400000008, 0x400000008, 0x400000008,
-      0x400000008⟩, ⟨fun A _ => ?_, ?_, ?_, ?_⟩, fun _ _ _ _ _ _ => rfl⟩
+      0x400000008⟩, ⟨fun A _ => ?_, ?_, ?_, ?_⟩, fun _ _ _ _ _ _ => rfl,
+    distinctAccounts_of_none fun _ (hp : (0 : UInt8) = ABI.nonDupMarker) => absurd hp (by decide)⟩
   · rw [readU64_of_no_memory]
     exact Nat.zero_le _
   · show (0x400000008 : UInt64).toNat ≤ 2 ^ 48

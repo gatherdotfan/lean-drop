@@ -77,6 +77,30 @@ import LeanDrop.VerifyLife
 #print axioms LeanDrop.VerifyChecks.resolveDup_ok
 #print axioms LeanDrop.VerifyChecks.ClaimChecked.paid
 #print axioms LeanDrop.VerifyChecks.ClaimChecked.fourth
+-- No two full entries of an instruction's input hold the same address (`DistinctAccounts`, a
+-- definition: Solana's layout of an instruction's accounts, which lean-svm's memory does not enforce,
+-- assumed only where Metaplex Core is taken to be as modelled). What follows from it and each
+-- instruction's checks: where the instruction's accounts are in its input, that no two of them hold
+-- one address, and the cases the theorems about Core as modelled use; and how it is seen of a state
+#print axioms LeanDrop.VerifyChecks.EntryAt.unique
+#print axioms LeanDrop.VerifyChecks.DistinctAccounts.mono
+#print axioms LeanDrop.VerifyChecks.DistinctAccounts.apart
+#print axioms LeanDrop.VerifyChecks.DistinctAccounts.pairwise
+#print axioms LeanDrop.VerifyChecks.ClaimChecked.entries
+#print axioms LeanDrop.VerifyChecks.ClaimChecked.distinct
+#print axioms LeanDrop.VerifyChecks.ClaimChecked.distinct_paid
+#print axioms LeanDrop.VerifyChecks.ClaimChecked.authority_is_not_the_buyer
+#print axioms LeanDrop.VerifyChecks.OpenChecked.entries
+#print axioms LeanDrop.VerifyChecks.OpenChecked.distinct
+#print axioms LeanDrop.VerifyChecks.OpenChecked.authority_is_not_the_payer
+#print axioms LeanDrop.VerifyChecks.HandBackChecked.entries
+#print axioms LeanDrop.VerifyChecks.HandBackChecked.distinct
+#print axioms LeanDrop.VerifyChecks.HandBackChecked.authority_is_not_core
+#print axioms LeanDrop.VerifyChecks.HandBackChecked.authority_is_not_the_creator
+#print axioms LeanDrop.VerifyChecks.HandBackChecked.creator_is_not_system
+#print axioms LeanDrop.VerifyChecks.InOrder.entryAt
+#print axioms LeanDrop.VerifyChecks.distinctAccounts_of_entries
+#print axioms LeanDrop.VerifyChecks.distinctAccounts_of_none
 -- The limit per wallet (LeanDrop.VerifyReceipts): the seed in hexadecimal, the receipt's address by SHA-256
 -- (lean-svm's `Sha256.hash`), the checks of a receipt, and the rule as a claim applies it
 #print axioms LeanDrop.VerifyReceipts.hex_injective
@@ -298,8 +322,10 @@ import LeanDrop.VerifyLife
 #print axioms LeanDrop.VerifyHistory.entrypoint_ok
 #print axioms LeanDrop.VerifyHistory.entrypoint_step
 -- What the calls to Metaplex Core leave if Core is as LeanDrop.CoreModel models it (LeanDrop.VerifyCore).
--- These are about Core as modelled, and about instructions that go through. That a machine can be so:
--- the System program as lean-svm models it and Core as modelled do not clash
+-- These are about Core as modelled, and about instructions that go through. Of the input they assume
+-- one thing, `LeanDrop.VerifyChecks.DistinctAccounts` (above): the model finds an account by its
+-- address. That a machine can be so: the System program as lean-svm models it and Core as modelled
+-- do not clash
 #print axioms LeanDrop.VerifyCore.modelled_with_handler
 -- the model's writes, and reading them back as lean-svm reads memory
 #print axioms LeanDrop.VerifyCore.write_outside
@@ -325,16 +351,22 @@ import LeanDrop.VerifyLife
 #print axioms LeanDrop.VerifyCore.createAsset_zero
 #print axioms LeanDrop.VerifyCore.asset_commit
 #print axioms LeanDrop.VerifyCore.coreCreateSigned_made
+-- (`claim_mints` assumes `DistinctAccounts` of the claim's input; the theorem it comes from takes
+-- the one case of it its proof uses, that the authority account's address is not the buyer's)
+#print axioms LeanDrop.VerifyCore.claim_mints_where_the_authority_is_not_the_buyer
 #print axioms LeanDrop.VerifyCore.claim_mints
 #print axioms LeanDrop.VerifyCore.claim_makes_the_nft
 -- that the drop's count and the collection's go up together, which uses `claim_is_the_model's` above
 #print axioms LeanDrop.VerifyCore.claim_counts_with_the_collection
--- a handing back: the call it makes to Core, the model's `updateCollection` when it goes through, and
--- that it changes nothing but the collection's update authority
+-- a handing back: the call it makes to Core, the model's `updateCollection` when it goes through,
+-- that it changes nothing but the collection's update authority; and, with `DistinctAccounts` of its
+-- input, that it found that authority to be the address of the account it was given as the drop's
+-- authority, with no second case, and not the creator's
 #print axioms LeanDrop.VerifyCore.coreUpdateCollectionSigned_call
 #print axioms LeanDrop.VerifyCore.updateCollection_zero
 #print axioms LeanDrop.VerifyCore.coreUpdateCollectionSigned_made
 #print axioms LeanDrop.VerifyCore.handBack_changes_only_the_authority
+#print axioms LeanDrop.VerifyCore.handBack_takes_the_collection_from_its_authority
 -- an opening: the call it makes to Core in full, the model's `createCollection` when it goes through,
 -- what lean-svm commits of what it writes, the opening around its call, and the opening end to end,
 -- with no royalty creators and with some
@@ -346,6 +378,10 @@ import LeanDrop.VerifyLife
 #print axioms LeanDrop.VerifyCore.openDrop_around_its_call
 #print axioms LeanDrop.VerifyCore.collData_plain
 #print axioms LeanDrop.VerifyCore.collData_royalties
+-- (`openDrop_makes` and the theorems after it assume `DistinctAccounts` of the opening's input; the
+-- theorem they come from takes the one case of it its proof uses, that the authority account's
+-- address is not the payer's)
+#print axioms LeanDrop.VerifyCore.openDrop_makes_where_the_authority_is_not_the_payer
 #print axioms LeanDrop.VerifyCore.openDrop_makes
 #print axioms LeanDrop.VerifyCore.openDrop_makes_the_collection
 #print axioms LeanDrop.VerifyCore.openDrop_makes_the_collection_with_royalties
@@ -398,7 +434,8 @@ import LeanDrop.VerifyLife
 -- what it moves, which is the sweep and no price, and nothing at all with no lamports at the new
 -- asset's address; with Core as modelled, the NFT it leaves and what its buyer is left with; that the
 -- drop counts it as any claim (through `claim_is_the_model's`); that it is a step of a drop's life;
--- and that a state of the machine meets everything these assume, computed by the kernel (`decide`)
+-- and that a state of the machine meets everything these assume, `DistinctAccounts` among it (seven
+-- full entries with seven addresses, and the reference back), computed by the kernel (`decide`)
 #print axioms LeanDrop.VerifyOwn.claim_by_the_recorded_treasury
 #print axioms LeanDrop.VerifyOwn.claim_moves_the_lamports
 #print axioms LeanDrop.VerifyOwn.claim_moves_nothing
@@ -508,6 +545,7 @@ import LeanDrop.VerifyLife
 #print axioms LeanDrop.VerifyLife.claim_leaves_nftOf
 #print axioms LeanDrop.VerifyLife.HandBackRun.collection_was_cores
 #print axioms LeanDrop.VerifyLife.HandBackRun.step
+#print axioms LeanDrop.VerifyLife.HandBackRun.found
 #print axioms LeanDrop.VerifyLife.Life.opening
 #print axioms LeanDrop.VerifyLife.Life.invariant
 #print axioms LeanDrop.VerifyLife.Life.history
@@ -526,6 +564,10 @@ import LeanDrop.VerifyLife
 #print axioms LeanDrop.VerifyLife.Life.authority_before
 #print axioms LeanDrop.VerifyLife.Life.authority_after
 #print axioms LeanDrop.VerifyLife.Life.authority
+-- and, each step's input having no two full entries with one address (`DistinctAccounts`): a life
+-- has one handing back at most, and what that one was given as the drop's authority
+#print axioms LeanDrop.VerifyLife.Life.hands_back_once
+#print axioms LeanDrop.VerifyLife.HandBackRun.first
 #print axioms LeanDrop.VerifyLife.Life.text
 #print axioms LeanDrop.VerifyLife.Life.nfts_are_text
 #print axioms LeanDrop.VerifyLife.Life.names_are_text
