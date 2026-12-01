@@ -9,10 +9,13 @@ Every other file here takes Metaplex Core to be unknown: whatever Core does, the
 kept, the treasury has the price, and so on. This file takes Core to be as `LeanDrop.CoreModel` says
 (`CoreModelled`), and proves what each of the program's three instructions then leaves in its accounts:
 
-* `claim_makes_the_nft`: a claim leaves a new asset of Core's, owned by the buyer, in the drop's
-  collection, with the drop's name and URI for it; the asset holding its rent and Core's fee, the buyer
-  the less for them and for the price, the treasury the price more; and the collection counting one
-  more. `claim_counts_with_the_collection`: so the drop's count and the collection's go up together.
+* `claim_makes_the_nft`: a claim whose treasury is not its buyer leaves a new asset of Core's, owned
+  by the buyer, in the drop's collection, with the drop's name and URI for it; the asset holding its
+  rent and Core's fee, the buyer the less for them and for the price, the treasury the price more; and
+  the collection counting one more. `claim_mints` is that and the other case together (`Minted`): a
+  buyer who is the drop's treasury is the less for the asset's rent and Core's fee and for no price
+  (`LeanDrop.VerifyOwn.claim_makes_the_nft`). `claim_counts_with_the_collection`: so, in either case,
+  the drop's count and the collection's go up together.
 * `handBack_changes_only_the_authority`: a handing back changes the collection's update authority and
   nothing else.
 * `openDrop_makes_the_collection`, `openDrop_makes_the_collection_with_royalties`: an opening leaves a
@@ -1685,8 +1688,8 @@ theorem Layout.of_lamports {s t : SvmState} {c : ClaimAccounts} (L : Layout s c)
   have e6 := hlen c.asset (by omega) (by omega) (by omega) (by omega) (by omega)
   have e7 := hlen c.sysProg (by omega) (by omega) (by omega) (by omega) (by omega)
   have e8 := hlen c.coreProg (by omega) (by omega) (by omega) (by omega) (by omega)
-  exact ⟨by rw [e1]; exact l1, l2, by rw [e3]; exact l3, by rw [e4]; exact l4, by rw [e5]; exact l5,
-    by rw [e6]; exact l6, by rw [e7]; exact l7, by rw [e8]; exact l8⟩
+  exact ⟨by rw [e1]; exact l1, l2, by rw [e3, e4]; exact l3, by rw [e3]; exact l4,
+    by rw [e5]; exact l5, by rw [e6]; exact l6, by rw [e7]; exact l7, by rw [e8]; exact l8⟩
 
 /-- A collection that has room for its counts still has, and keeps them in the same place, in a state
 where its length and its data, but for the counts themselves, are as they were. -/
@@ -1737,8 +1740,9 @@ def nftUri (s : SvmState) (d : UInt64) : List UInt8 :=
   s.readBytes (d + offUri) (s.readU8 (d + offUriLen)).toNat
     ++ decimal ((s.readU64 (d + offMinted)).toNat + 1) ++ dotJson
 
-/-- What a claim that goes through leaves, with Core as modelled: `s` is the state the claim began in
-and `s'` the state it ended in. -/
+/-- What a claim that goes through leaves, with Core as modelled, when its treasury is not its buyer:
+`s` is the state the claim began in and `s'` the state it ended in. (What a claim whose buyer is the
+treasury leaves is `LeanDrop.VerifyOwn.Claimed`: the same, but that no price is paid.) -/
 structure Claimed (r : UInt64) (s s' : SvmState) (c : ClaimAccounts) : Prop where
   /-- What the model's `createAsset` went through on. The asset's address had no data and was the
   System program's; and it held no lamports when Core was called, the claim having sent the buyer
@@ -1806,40 +1810,103 @@ structure Claimed (r : UInt64) (s s' : SvmState) (c : ClaimAccounts) : Prop wher
     (x.toNat < (AccountView.dataPtr c.drop).toNat + 32 ∨
       (AccountView.dataPtr c.drop).toNat + 48 ≤ x.toNat) → s'.mem x = s.mem x
 
-/-- **A claim, end to end, with Core as modelled.** On the machine a claim runs on (`Setting`), on a
-drop whose lengths are a drop's (`Lengths`), with the System program as lean-svm models it and
-Metaplex Core as `LeanDrop.CoreModel` models it (`CoreModelled`), a claim that goes through passed its
-checks and left (`Claimed`), in the state `s'` it ends in and against the state `s` it began in:
+/-- What a claim that goes through leaves, with Core as modelled, whichever account its treasury is:
+`s` is the state the claim began in and `s'` the state it ended in. It is `Claimed` with the lamports
+said of each of the two cases: a treasury that is not the buyer is paid the price by the buyer; a
+buyer who is the treasury pays no price. Everything else is said once, of both. -/
+structure Minted (r : UInt64) (s s' : SvmState) (c : ClaimAccounts) : Prop where
+  /-- What the model's `createAsset` went through on. The asset's address had no data and was the
+  System program's; and it held no lamports when Core was called, the claim having sent the buyer
+  whatever was there (`LeanDrop.VerifyFrame.claim_sweeps_the_asset`). -/
+  asset_was_new : s.readU64 (c.asset + ABI.accDataLenOffset) = 0 ∧
+    IsSystem s (AccountView.ownerPtr c.asset)
+  /-- The collection was Core's, and a collection. -/
+  collection_was_cores : IsCore s (AccountView.ownerPtr c.collection) ∧
+    s.mem (AccountView.dataPtr c.collection) = 5
+  /-- Its update authority was the address of the account the claim was given as the drop's
+  authority. -/
+  authority : SameKey s (AccountView.keyPtr c.auth) (AccountView.dataPtr c.collection + 1)
+  /-- The asset is Core's. -/
+  owner : IsCore s' (AccountView.ownerPtr c.asset)
+  /-- Its data is 75 bytes and its name and its URI. -/
+  len : (s'.readU64 (c.asset + ABI.accDataLenOffset)).toNat
+    = 75 + (nftName s (AccountView.dataPtr c.drop)).length
+      + (nftUri s (AccountView.dataPtr c.drop)).length
+  /-- And it is an asset owned by the buyer, in the drop's collection, with that name and URI. -/
+  data : s'.readBytes (AccountView.dataPtr c.asset)
+      (75 + (nftName s (AccountView.dataPtr c.drop)).length
+        + (nftUri s (AccountView.dataPtr c.drop)).length)
+    = assetV1 (s.readBytes (AccountView.keyPtr c.buyer) 32)
+        (s.readBytes (AccountView.keyPtr c.collection) 32)
+        (nftName s (AccountView.dataPtr c.drop)) (nftUri s (AccountView.dataPtr c.drop))
+  /-- The asset holds its rent and Core's fee. -/
+  asset_lamports : s'.readU64 (c.asset + ABI.accLamportsOffset)
+    = CoreModel.rent r (75 + (nftName s (AccountView.dataPtr c.drop)).length
+        + (nftUri s (AccountView.dataPtr c.drop)).length).toUInt64 + CoreModel.assetFee
+  /-- When the treasury is not the buyer: the buyer has what it had and what was at the asset's
+  address, less the price and less what the asset now holds. -/
+  buyer_lamports : c.treasury ≠ c.buyer →
+    (s'.readU64 (c.buyer + ABI.accLamportsOffset)).toNat
+      + (s.readU64 (AccountView.dataPtr c.drop + offPrice)).toNat
+      + (s'.readU64 (c.asset + ABI.accLamportsOffset)).toNat
+    = (s.readU64 (c.buyer + ABI.accLamportsOffset)).toNat
+      + (s.readU64 (c.asset + ABI.accLamportsOffset)).toNat
+  /-- When the treasury is the buyer: the buyer has what it had and what was at the asset's address,
+  less what the asset now holds, and less nothing else. No price is in it. -/
+  buyer_lamports_own : c.treasury = c.buyer →
+    (s'.readU64 (c.buyer + ABI.accLamportsOffset)).toNat
+      + (s'.readU64 (c.asset + ABI.accLamportsOffset)).toNat
+    = (s.readU64 (c.buyer + ABI.accLamportsOffset)).toNat
+      + (s.readU64 (c.asset + ABI.accLamportsOffset)).toNat
+  /-- When the treasury is not the buyer, it has the price more. -/
+  treasury_lamports : c.treasury ≠ c.buyer →
+    (s'.readU64 (c.treasury + ABI.accLamportsOffset)).toNat
+    = (s.readU64 (c.treasury + ABI.accLamportsOffset)).toNat
+      + (s.readU64 (AccountView.dataPtr c.drop + offPrice)).toNat
+  /-- The collection counts one more minted, -/
+  minted : (s'.readU32 (collCounts s (AccountView.dataPtr c.collection))).toNat
+    = (s.readU32 (collCounts s (AccountView.dataPtr c.collection))).toNat + 1
+  /-- and one more held. -/
+  held : (s'.readU32 (collCounts s (AccountView.dataPtr c.collection) + 4)).toNat
+    = (s.readU32 (collCounts s (AccountView.dataPtr c.collection) + 4)).toNat + 1
+  /-- Every other byte of the collection's entry is as it was: its address, its owner, its lamports,
+  the length of its data, and its data but for those two counts. -/
+  collection_rest : ∀ x : UInt64, c.collection.toNat ≤ x.toNat →
+    x.toNat < c.collection.toNat + 88 + lenOf s c.collection →
+    (x.toNat < (collCounts s (AccountView.dataPtr c.collection)).toNat ∨
+      (collCounts s (AccountView.dataPtr c.collection)).toNat + 8 ≤ x.toNat) → s'.mem x = s.mem x
+  /-- And of all its accounts, a claim changes only: the asset's owner, lamports, length and data;
+  the lamports of the buyer and of the treasury (which, when the treasury is the buyer, are the same
+  eight bytes); the collection's two counts; and the drop's `minted` and `collected`. -/
+  rest : ∀ x : UInt64, c.buyer.toNat ≤ x.toNat →
+    x.toNat < c.coreProg.toNat + lenOf s c.coreProg + 10336 →
+    (x.toNat < c.asset.toNat + 40 ∨ c.asset.toNat + 88
+      + (75 + (nftName s (AccountView.dataPtr c.drop)).length
+        + (nftUri s (AccountView.dataPtr c.drop)).length) ≤ x.toNat) →
+    (x.toNat < c.buyer.toNat + 72 ∨ c.buyer.toNat + 80 ≤ x.toNat) →
+    (x.toNat < c.treasury.toNat + 72 ∨ c.treasury.toNat + 80 ≤ x.toNat) →
+    (x.toNat < (collCounts s (AccountView.dataPtr c.collection)).toNat ∨
+      (collCounts s (AccountView.dataPtr c.collection)).toNat + 8 ≤ x.toNat) →
+    (x.toNat < (AccountView.dataPtr c.drop).toNat + 32 ∨
+      (AccountView.dataPtr c.drop).toNat + 48 ≤ x.toNat) → s'.mem x = s.mem x
 
-* the new asset's account Core's, its data `[1] ++ the buyer's address ++ [2] ++ the collection's
-  address ++ the name ++ the URI ++ [0]`, each of the two a 32-bit length and its bytes (`assetV1`):
-  an asset owned by the buyer, in the drop's collection, named the drop's prefix and the NFT's number,
-  with the drop's URI prefix, the number and `.json` as its URI; and its length the length of that;
-* the asset holding its rent and Core's fee; the buyer what it had and what was at the asset's
-  address, less the price and less what the asset holds, as numbers with no subtraction; the treasury
-  the price more;
-* the collection counting one more minted and one more held, and otherwise as it was.
+/-- A claim whose treasury is not its buyer left `Claimed`. -/
+theorem Minted.claimed {r : UInt64} {s s' : SvmState} {c : ClaimAccounts} (M : Minted r s s' c)
+    (hne : c.treasury ≠ c.buyer) : Claimed r s s' c :=
+  ⟨M.asset_was_new, M.collection_was_cores, M.authority, M.owner, M.len, M.data, M.asset_lamports,
+    M.buyer_lamports hne, M.treasury_lamports hne, M.minted, M.held, M.collection_rest, M.rest⟩
 
-It also says what the model went through on, which is so of every claim that goes through under it:
-the asset's address had no data and was the System program's, the collection was Core's and a
-collection, and its update authority was the address of the account given as the drop's authority.
-
-Two things are assumed beside the machine and the models. That the buyer's address is not the
-authority's: the model, as Core does, finds the payer among the accounts it was given by its address,
-and in lean-svm's machine two entries of the input can hold the same address, which on Solana they
-cannot (the runtime writes an address named twice once, and a claim's checks refuse the mark it
-leaves). The authority's entry comes first, so if it held the buyer's address the model would take
-the asset's rent from it. And `CollectionFits`: that the collection's data has room for its counts
-where its name's and its URI's lengths say they are, which the model does not look at.
-
-This is about Core *as modelled*, and about a claim that goes through: it says what such a claim
-left, not that a claim goes through. -/
-theorem claim_makes_the_nft (r : UInt64) (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
+/-- **A claim, end to end, with Core as modelled, whichever account its treasury is.** What
+`claim_makes_the_nft` says of a claim whose treasury is not its buyer and
+`LeanDrop.VerifyOwn.claim_makes_the_nft` of one whose treasury is, as one theorem, and under the same
+assumptions as either: `Minted`. The asset, the collection and what the model went through on are the
+same in the two cases; the lamports are not, and are said of each. -/
+theorem claim_mints (r : UInt64) (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
     (ixLen : UInt64) (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧
       (Setting s c → Lengths s (AccountView.dataPtr c.drop) → SystemModelled s → CoreModelled r s →
         ¬ SameKey s (AccountView.keyPtr c.auth) (AccountView.keyPtr c.buyer) →
-        CollectionFits s c.collection → Claimed r s s' c) := by
+        CollectionFits s c.collection → Minted r s s' c) := by
   obtain ⟨c, hc, t, s3, number, hpm, hnum, hrun⟩ :=
     claim_around_its_calls a0 n progId ixPtr ixLen s s' h
   refine ⟨c, hc, fun hs hl hsys hcorem hdist hfits => ?_⟩
@@ -1855,7 +1922,7 @@ theorem claim_makes_the_nft (r : UInt64) (a0 : AccountView) (n : UInt64) (progId
   have l8 := L.top
   have hd := dataPtr_toNat (A := c.drop) (by omega)
   -- the payment and the sweep
-  obtain ⟨t0, hmint, hsp1, hsp2, hhas, ht, hb, hz, hfr, hh0⟩ :=
+  obtain ⟨t0, hmint, hsp1, hsp2, hpaid, hownl, hz, hfr, hh0⟩ :=
     payAndMint_moves_to_mint hpm Lt (by omega) hstack
       (isSystem_of_frame hc.system (by omega) fun y hy _ => hup y (by omega)) (hsys.of_handler wh)
   have hpre : ∀ x : UInt64, c.buyer.toNat ≤ x.toNat →
@@ -1957,10 +2024,6 @@ theorem claim_makes_the_nft (r : UInt64) (a0 : AccountView) (n : UInt64) (progId
   have elamB : s'.readU64 (c.buyer + ABI.accLamportsOffset)
       = s3.readU64 (c.buyer + ABI.accLamportsOffset) :=
     lamports_congr (by omega) fun x h1 h2 => hend x (by omega) (by omega)
-  have elamT : s'.readU64 (c.treasury + ABI.accLamportsOffset)
-      = u.readU64 (c.treasury + ABI.accLamportsOffset) :=
-    lamports_congr (by omega) fun x h1 h2 =>
-      (hend x (by omega) (by omega)).trans (mframe x (by omega) (by omega) (by omega) (by omega))
   have ulamB : u.readU64 (c.buyer + ABI.accLamportsOffset)
       = t0.readU64 (c.buyer + ABI.accLamportsOffset) :=
     lamports_congr (by omega) fun x h1 h2 => hupu x (by omega)
@@ -1977,9 +2040,7 @@ theorem claim_makes_the_nft (r : UInt64) (a0 : AccountView) (n : UInt64) (progId
       = s.readU64 (c.asset + ABI.accLamportsOffset) :=
     lamports_congr (by omega) fun x h1 h2 => hup x (by omega)
   rw [ulamB] at mbuyer wpaid
-  rw [tlamB, tlamA] at hb
-  rw [tlamT] at ht
-  refine ⟨⟨?_, ?_⟩, ⟨?_, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨⟨?_, ?_⟩, ⟨?_, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · rw [← wlen]
     exact (readU64_congr (by aw) fun x h1 h2 =>
       hpu x (by revert h1; aw) (by revert h1; aw) (by revert h1; aw) (by revert h1; aw)).symm
@@ -2015,10 +2076,30 @@ theorem claim_makes_the_nft (r : UInt64) (a0 : AccountView) (n : UInt64) (progId
     exact VerifyNames.readBytes_eq_of_mem_eq (a := c.asset + 88) (by aw) fun x h1 h2 =>
       hend x (by revert h1 h2; aw) (by revert h1 h2; aw)
   · rw [elamA, mlam]
-  · rw [elamA, elamB, mlam, mbuyer,
+  · -- the treasury is not the buyer, who has paid it the price
+    intro hne
+    obtain ⟨-, -, hb⟩ := hpaid hne
+    rw [tlamB, tlamA] at hb
+    rw [elamA, elamB, mlam, mbuyer,
       UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr wpaid)]
     omega
-  · rw [elamT, ulamT]
+  · -- the treasury is the buyer, who has paid no one
+    intro hown
+    have hb := hownl hown
+    rw [tlamB, tlamA] at hb
+    rw [elamA, elamB, mlam, mbuyer,
+      UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr wpaid)]
+    omega
+  · -- Core is not given the treasury, when it is an account of its own
+    intro hne
+    obtain ⟨-, ht, -⟩ := hpaid hne
+    replace hne : c.treasury.toNat ≠ c.buyer.toNat := fun e => hne (UInt64.toNat_inj.mp e)
+    rw [tlamT] at ht
+    have elamT : s'.readU64 (c.treasury + ABI.accLamportsOffset)
+        = u.readU64 (c.treasury + ABI.accLamportsOffset) :=
+      lamports_congr (by omega) fun x h1 h2 =>
+        (hend x (by omega) (by omega)).trans (mframe x (by omega) (by omega) (by omega) (by omega))
+    rw [elamT, ulamT]
     exact ht
   · have e1 : s'.readU32 (collCounts s (AccountView.dataPtr c.collection))
         = s3.readU32 (collCounts s (AccountView.dataPtr c.collection)) :=
@@ -2043,11 +2124,57 @@ theorem claim_makes_the_nft (r : UInt64) (a0 : AccountView) (n : UInt64) (progId
     exact (hafter x h2 h7).trans ((mframe x (by omega) h3 h4 h6).trans
       (hpu x h1 h4 h5 (by omega)))
 
+/-- **A claim, end to end, with Core as modelled.** On the machine a claim runs on (`Setting`), on a
+drop whose lengths are a drop's (`Lengths`), with the System program as lean-svm models it and
+Metaplex Core as `LeanDrop.CoreModel` models it (`CoreModelled`), a claim that goes through passed its
+checks and, its treasury not being its buyer, left (`Claimed`), in the state `s'` it ends in and
+against the state `s` it began in:
+
+* the new asset's account Core's, its data `[1] ++ the buyer's address ++ [2] ++ the collection's
+  address ++ the name ++ the URI ++ [0]`, each of the two a 32-bit length and its bytes (`assetV1`):
+  an asset owned by the buyer, in the drop's collection, named the drop's prefix and the NFT's number,
+  with the drop's URI prefix, the number and `.json` as its URI; and its length the length of that;
+* the asset holding its rent and Core's fee; the buyer what it had and what was at the asset's
+  address, less the price and less what the asset holds, as numbers with no subtraction; the treasury
+  the price more;
+* the collection counting one more minted and one more held, and otherwise as it was.
+
+It also says what the model went through on, which is so of every claim that goes through under it:
+the asset's address had no data and was the System program's, the collection was Core's and a
+collection, and its update authority was the address of the account given as the drop's authority.
+
+Two things are assumed beside the machine and the models. That the buyer's address is not the
+authority's: the model, as Core does, finds the payer among the accounts it was given by its address,
+and in lean-svm's machine two entries of the input can hold the same address, which on Solana they
+cannot (the runtime writes an address named twice once, and a claim's checks refuse the mark it
+leaves anywhere but in the treasury's place). The authority's entry comes first, so if it held the
+buyer's address the model would take the asset's rent from it. And `CollectionFits`: that the
+collection's data has room for its counts where its name's and its URI's lengths say they are, which
+the model does not look at.
+
+That the treasury is not the buyer is needed for the lamports and for nothing else: a buyer who is
+the drop's treasury pays no price, so there the buyer is not the less for the price and no account is
+the more for it. That case is `LeanDrop.VerifyOwn.claim_makes_the_nft`, and the two together are
+`claim_mints`.
+
+This is about Core *as modelled*, and about a claim that goes through: it says what such a claim
+left, not that a claim goes through. -/
+theorem claim_makes_the_nft (r : UInt64) (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
+    (ixLen : UInt64) (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
+    ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧
+      (Setting s c → Lengths s (AccountView.dataPtr c.drop) → SystemModelled s → CoreModelled r s →
+        ¬ SameKey s (AccountView.keyPtr c.auth) (AccountView.keyPtr c.buyer) →
+        CollectionFits s c.collection → c.treasury ≠ c.buyer → Claimed r s s' c) := by
+  obtain ⟨c, hc, hmints⟩ := claim_mints r a0 n progId ixPtr ixLen s s' h
+  exact ⟨c, hc, fun hs hl hsys hcorem hdist hfits hne =>
+    (hmints hs hl hsys hcorem hdist hfits).claimed hne⟩
+
 /-! ## The drop's count and the collection's -/
 
 /-- **A claim adds one to the drop's count and one to the collection's.** With Core as modelled, and
-under what `claim_makes_the_nft` assumes: a claim that goes through leaves the drop's `minted` one
-more (`LeanDrop.VerifyWrites.claim_is_the_model's`) and the collection's count of the assets minted
+under what `claim_mints` assumes, whichever account the treasury is: a claim that goes through leaves
+the drop's `minted` one more (`LeanDrop.VerifyWrites.claim_is_the_model's`) and the collection's
+count of the assets minted
 into it one more, the collection still with room for its counts and keeping them where it did. So if
 the two were equal when the claim began, they are equal when it ends.
 
@@ -2076,7 +2203,7 @@ theorem claim_counts_with_the_collection (r : UInt64) (a0 : AccountView) (n : UI
             = (s.readU64 (AccountView.dataPtr c.drop + offMinted)).toNat →
           (s'.readU32 (collCounts s' (AccountView.dataPtr c.collection))).toNat
             = (s'.readU64 (AccountView.dataPtr c.drop + offMinted)).toNat)) := by
-  obtain ⟨c, hc, hmade⟩ := claim_makes_the_nft r a0 n progId ixPtr ixLen s s' h
+  obtain ⟨c, hc, hmade⟩ := claim_mints r a0 n progId ixPtr ixLen s s' h
   obtain ⟨c', hc', hcounts⟩ := claim_is_the_model's a0 n progId ixPtr ixLen s s' h
   obtain rfl := claimChecked_unique hc hc'
   refine ⟨c, hc, fun hs hl hsys hcm hdist hfits => ?_⟩

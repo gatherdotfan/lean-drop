@@ -11,14 +11,17 @@ start and the stop.
 
 `claim` itself writes to the drop's account only at those two counts. But between reading them and
 writing them it calls two other programs (`payAndMint`): the System program, at most twice, to pay the
-treasury and to send the buyer whatever lamports are at the new asset's address (the sweep: Metaplex
-Core will not make an asset at an address that holds any); and then Metaplex Core, to create the NFT.
+treasury, unless the treasury is the buyer, and to send the buyer whatever lamports are at the new
+asset's address (the sweep: Metaplex Core will not make an asset at an address that holds any); and
+then Metaplex Core, to create the NFT.
 In lean-svm's machine a call may change memory, within the bound the runtime enforces
 (`cpiAddrWritable`): only bytes of the accounts the call was given, and of each only its lamports, its
 owner, the length of its data, and its data with the 10240 bytes it may grow by. The drop's account is
 given to none of these calls. The accounts of an instruction lie one after another in its input, each
 with those 10240 spare bytes after its data, so the bound keeps a callee inside the accounts it was
-given and out of the drop's.
+given and out of the drop's. (One account of a claim may be named twice, the treasury as the buyer.
+It is then in the input once, as the buyer's entry, and the second naming is 8 bytes in the treasury's
+place: `Layout` is of both cases, and so is every theorem here.)
 
 Before the calls a claim checks the time, on a drop with a start or a stop (`windowRule`), which
 writes only the clock to the stack (`LeanDrop.VerifyWindow.windowRule_ok`); and then, on a drop with
@@ -32,8 +35,8 @@ past the drop's.
 * `coreCreateSigned_keeps`: the call to Metaplex Core changes no byte that is outside its own 576
   bytes of stack and clear of the six accounts it passes. Nothing is assumed of what Core does: the
   theorem is about every `cpiHandler`.
-* `payAndMint_steps`: `payAndMint` is the payment, if there is a price; the sweep, if there is
-  anything at the asset's address; and the minting (`mint`).
+* `payAndMint_steps`: `payAndMint` is the payment, if there is a price and the treasury is not the
+  buyer; the sweep, if there is anything at the asset's address; and the minting (`mint`).
 * `mint_keeps`, `payAndMint_free_keeps_drop`: so a free claim with no lamports at the asset's address,
   which pays nothing, sweeps nothing and makes that one call, keeps all 352 bytes of the drop's data.
 * `systemTransfer_run`: a transfer changes only its own 200 bytes of stack and the lamports of the
@@ -44,7 +47,10 @@ past the drop's.
 * `payAndMint_sweeps_the_asset`, `claim_sweeps_the_asset`: what the sweep is for. Metaplex Core is
   called in a state where the asset's lamports, as the program's memory has them, are 0.
 * `payAndMint_nothing_to_sweep`: with no lamports at the asset's address, `payAndMint` is the payment
-  and the minting, which is all it was before it swept.
+  and the minting, which is all it was before it swept. `payAndMint_own_eq_mint`: and when the treasury
+  is the buyer it is the minting alone, whatever the price.
+* `own_iff_repeats`: the treasury is the buyer exactly when the fourth entry of the input is a
+  reference back to the first.
 * `receipt_above`: the receipt, when a claim has one, comes after the eight accounts in the input, so
   writing the buyer's count to it changes nothing of the drop's.
 * `claim_keeps_the_rest`: a claim that goes through changes no byte of the drop's data outside
@@ -93,7 +99,11 @@ program that made the buyer's data out to be huge would move the bound on what C
 lean-svm's transfer changes two balances; and that the sweep leaves the asset with no lamports is a
 statement about that transfer and nothing else. Of Metaplex Core, and of any program but the System
 program, nothing is assumed. A claim that neither pays nor sweeps (a free drop, and no lamports at the
-asset's address) calls only Core, and for it `SystemModelled` is not needed.
+asset's address) calls only Core, and for it `SystemModelled` is not needed. A claim by the drop's own
+treasury does not pay either, at any price (`payAndMint_own_eq_mint`); the theorems here do not single
+it out, and ask `SystemModelled` of it unless the drop is free, which is more than they need.
+`LeanDrop.VerifyOwn.claim_moves_nothing` is about that claim with nothing assumed of the System
+program.
 
 ## What these do not say
 
@@ -604,11 +614,12 @@ def mint (c : ClaimAccounts) (number : UInt64) : SolanaM Unit := do
   storeU64 accs 40 c.sysProg
   coreCreateSigned accs data dataLen (AccountView.keyPtr c.drop) bump
 
-/-- `payAndMint` is three things one after another: the payment, if there is a price; the sweep, if
-there is anything at the asset's address once that is paid; and `mint`. -/
+/-- `payAndMint` is three things one after another: the payment, if there is a price and the treasury
+is not the buyer; the sweep, if there is anything at the asset's address once that is paid; and
+`mint`. -/
 theorem payAndMint_eq (c : ClaimAccounts) (number price : UInt64) :
     payAndMint c number price = (do
-      if price != 0 then
+      if price != 0 && c.treasury != c.buyer then
         systemTransfer c.sysProg c.buyer c.treasury price
       let stray ← AccountView.lamports c.asset
       if stray != 0 then
@@ -620,15 +631,17 @@ theorem lamports_ok {acc : AccountView} {v : UInt64} {s s' : SvmState}
     v = s.readU64 (acc + ABI.accLamportsOffset) ∧ s = s' := by
   unfold AccountView.lamports rawLoadU64 at h; cases h; exact ⟨rfl, rfl⟩
 
-/-- A `payAndMint` that goes through, step by step. From `s` to `s1` it paid the treasury, or the
-price is 0 and it did nothing; from `s1` to `s2` it sent the buyer what was at the asset's address, or
-there was nothing there and it did nothing; and from `s2` it minted. So it calls the System program
-at most twice, and then Metaplex Core once. -/
+/-- A `payAndMint` that goes through, step by step. From `s` to `s1` it paid the treasury; or the
+price is 0, or the treasury is the buyer, who would be paying themselves, and it did nothing. From
+`s1` to `s2` it sent the buyer what was at the asset's address, or there was nothing there and it did
+nothing; and from `s2` it minted. So it calls the System program at most twice, and then Metaplex
+Core once. -/
 theorem payAndMint_steps {c : ClaimAccounts} {number price : UInt64} {s s' : SvmState}
     (h : payAndMint c number price s = .ok () s') :
     ∃ s1 s2 : SvmState,
-      ((price = 0 ∧ s = s1) ∨
-        (price ≠ 0 ∧ systemTransfer c.sysProg c.buyer c.treasury price s = .ok () s1)) ∧
+      (((price = 0 ∨ c.treasury = c.buyer) ∧ s = s1) ∨
+        (price ≠ 0 ∧ c.treasury ≠ c.buyer ∧
+          systemTransfer c.sysProg c.buyer c.treasury price s = .ok () s1)) ∧
       ((s1.readU64 (c.asset + ABI.accLamportsOffset) = 0 ∧ s1 = s2) ∨
         (s1.readU64 (c.asset + ABI.accLamportsOffset) ≠ 0 ∧
           systemTransfer c.sysProg c.asset c.buyer (s1.readU64 (c.asset + ABI.accLamportsOffset)) s1
@@ -641,23 +654,53 @@ theorem payAndMint_steps {c : ClaimAccounts} {number price : UInt64} {s s' : Svm
   obtain ⟨s2, hsweep, h⟩ := when_ok h
   refine ⟨s1, s2, ?_, ?_, h⟩
   · rcases hpay with ⟨hp, e⟩ | ⟨hp, hpay⟩
-    · exact Or.inl ⟨by simpa using hp, e⟩
-    · exact Or.inr ⟨by simpa using hp, hpay⟩
+    · refine Or.inl ⟨?_, e⟩
+      by_cases h0 : price = 0
+      · exact Or.inl h0
+      · by_cases ht : c.treasury = c.buyer
+        · exact Or.inr ht
+        · simp [h0, ht] at hp
+    · have hp' : price ≠ 0 ∧ c.treasury ≠ c.buyer := by simpa using hp
+      exact Or.inr ⟨hp'.1, hp'.2, hpay⟩
   · rcases hsweep with ⟨hz, e⟩ | ⟨hz, hsw⟩
     · exact Or.inl ⟨by simpa using hz, e⟩
     · exact Or.inr ⟨by simpa using hz, hsw⟩
+
+/-- With nothing at the asset's address, a `payAndMint` that has no one to pay is the minting alone:
+it makes no call to the System program, whether it goes through or not. -/
+theorem payAndMint_unpaid_eq_mint {c : ClaimAccounts} {number price : UInt64} {s : SvmState}
+    (hcond : (price != 0 && c.treasury != c.buyer) = false)
+    (hnone : s.readU64 (c.asset + ABI.accLamportsOffset) = 0) :
+    payAndMint c number price s = mint c number s := by
+  rw [payAndMint_eq]
+  show ((if (price != 0 && c.treasury != c.buyer) = true then
+      (systemTransfer c.sysProg c.buyer c.treasury price >>= fun _ =>
+        (AccountView.lamports c.asset >>= fun stray =>
+          if stray != 0 then
+            (systemTransfer c.sysProg c.asset c.buyer stray >>= fun _ => mint c number)
+          else mint c number))
+    else (AccountView.lamports c.asset >>= fun stray =>
+      if stray != 0 then (systemTransfer c.sysProg c.asset c.buyer stray >>= fun _ => mint c number)
+      else mint c number)) : SolanaM Unit) s = _
+  rw [hcond]
+  simp only [Bool.false_eq_true, ite_false, Bind.bind, SolanaM.bind, AccountView.lamports,
+    rawLoadU64, hnone]
+  rfl
 
 /-- **With nothing at the asset's address, a free `payAndMint` is the minting alone**: it makes no
 call to the System program, whether it goes through or not. -/
 theorem payAndMint_free_eq_mint {c : ClaimAccounts} {number : UInt64} {s : SvmState}
     (hnone : s.readU64 (c.asset + ABI.accLamportsOffset) = 0) :
-    payAndMint c number 0 s = mint c number s := by
-  rw [payAndMint_eq]
-  show (AccountView.lamports c.asset >>= fun stray =>
-    if stray != 0 then (systemTransfer c.sysProg c.asset c.buyer stray >>= fun _ => mint c number)
-    else mint c number) s = _
-  simp only [Bind.bind, SolanaM.bind, AccountView.lamports, rawLoadU64, hnone]
-  rfl
+    payAndMint c number 0 s = mint c number s :=
+  payAndMint_unpaid_eq_mint (by simp) hnone
+
+/-- **With nothing at the asset's address, the `payAndMint` of a buyer who is the treasury is the
+minting alone**, whatever the price: it makes no call to the System program, whether it goes through
+or not. There is no one to pay, and nothing to sweep. -/
+theorem payAndMint_own_eq_mint {c : ClaimAccounts} {number price : UInt64} {s : SvmState}
+    (hown : c.treasury = c.buyer) (hnone : s.readU64 (c.asset + ABI.accLamportsOffset) = 0) :
+    payAndMint c number price s = mint c number s :=
+  payAndMint_unpaid_eq_mint (by simp [hown]) hnone
 
 /-- Minting, up to the call to Metaplex Core. It takes 296 bytes of stack and writes only there: the
 instruction's data and the addresses of the six accounts, of which the second is the asset's. The
@@ -858,7 +901,11 @@ theorem follows_bounds {s : SvmState} {A N : AccountView} (hf : Follows s A N) (
 long the accounts' data may be, and where the input and the stack are. It says nothing of what is in
 the drop's account. What the theorems below need of that is `LeanDrop.VerifyNames.Lengths`, which they
 take beside this, and which is not an assumption about the machine but something an opening leaves so
-and a claim keeps (`claim_keeps_lengths`). -/
+and a claim keeps (`claim_keeps_lengths`).
+
+It is the same for both kinds of claim. Nothing in it is about which entries of the input are full
+ones: where the accounts are comes from the claim's checks (`layout`). When the treasury is the buyer,
+`c.treasury` is `c.buyer`, and `sizes` says of it only what it says of the buyer. -/
 structure Setting (s : SvmState) (c : ClaimAccounts) : Prop where
   /-- no account's data is longer than 10 MiB, which is Solana's limit (the drop's own is 352
   bytes, which a claim checks) -/
@@ -874,21 +921,27 @@ structure Setting (s : SvmState) (c : ClaimAccounts) : Prop where
   room : 1544 ≤ s.stackSp.toNat
   stack : s.stackSp.toNat ≤ c.buyer.toNat
 
-/-- The eight accounts of a claim one after another, each entry (its 88 bytes of header, its data
-and the 10240 bytes the data may grow by) ending before the next begins, and none wrapping around
-`2^64`. -/
+/-- The accounts of a claim one after another, each entry (its 88 bytes of header, its data and the
+10240 bytes the data may grow by) ending before the next begins, and none wrapping around `2^64`.
+
+The treasury is either the buyer, and then has no entry of its own, or the fourth of eight full
+entries, between the authority's and the collection's. Either way the collection's entry begins
+past the authority's and the 8 bytes that the fourth entry is at the least. (`treasury` says "the
+buyer" of the two addresses as numbers, which is the same thing, so that arithmetic can use it.) -/
 structure Layout (s : SvmState) (c : ClaimAccounts) : Prop where
   drop : c.buyer.toNat + lenOf s c.buyer + 10336 ≤ c.drop.toNat
   auth : c.drop.toNat + 352 + 10336 ≤ c.auth.toNat
-  treasury : c.auth.toNat + lenOf s c.auth + 10336 ≤ c.treasury.toNat
-  collection : c.treasury.toNat + lenOf s c.treasury + 10336 ≤ c.collection.toNat
+  treasury : c.treasury.toNat = c.buyer.toNat ∨
+    (c.auth.toNat + lenOf s c.auth + 10336 ≤ c.treasury.toNat ∧
+      c.treasury.toNat + lenOf s c.treasury + 10336 ≤ c.collection.toNat)
+  collection : c.auth.toNat + lenOf s c.auth + 10336 + 8 ≤ c.collection.toNat
   asset : c.collection.toNat + lenOf s c.collection + 10336 ≤ c.asset.toNat
   sysProg : c.asset.toNat + lenOf s c.asset + 10336 ≤ c.sysProg.toNat
   coreProg : c.sysProg.toNat + lenOf s c.sysProg + 10336 ≤ c.coreProg.toNat
   top : c.coreProg.toNat + lenOf s c.coreProg + 10336 ≤ 2 ^ 64
 
-/-- A claim's checks walk the eight accounts in order, so they are laid out so; and the last of them
-ends low in the address space. -/
+/-- A claim's checks walk the accounts in order, so they are laid out so; and the last of them ends
+low in the address space. -/
 theorem layout_low {s : SvmState} {a0 : AccountView} {progId : Ptr} {c : ClaimAccounts}
     (hc : ClaimChecked s a0 progId c) (hs : Setting s c) :
     Layout s c ∧ c.coreProg.toNat + lenOf s c.coreProg + 10343 < 2 ^ 49 := by
@@ -903,17 +956,63 @@ theorem layout_low {s : SvmState} {a0 : AccountView} {progId : Ptr} {c : ClaimAc
   have hlow := hs.low
   have b1 := follows_bounds hc.drop.1 hc.buyer.2 (by omega)
   have b2 := follows_bounds hc.auth.1 hc.drop.2 (by omega)
-  have b3 := follows_bounds hc.treasury.1 hc.auth.2 (by omega)
-  have b4 := follows_bounds hc.collection.1 hc.treasury.2 (by omega)
-  have b5 := follows_bounds hc.asset.1 hc.collection.2 (by omega)
-  have b6 := follows_bounds hc.sysProg.1 hc.asset.2 (by omega)
-  have b7 := follows_bounds hc.coreProg.1 hc.sysProg.2 (by omega)
-  exact ⟨⟨by omega, by omega, by omega, by omega, by omega, by omega, by omega, by omega⟩, by omega⟩
+  rcases hc.treasury with ⟨f3, full3, f4⟩ | ⟨hown, fourth, f3, -, hcoll⟩
+  · -- the treasury's own entry is the fourth
+    have b3 := follows_bounds f3 hc.auth.2 (by omega)
+    have b4 := follows_bounds f4 full3 (by omega)
+    have b5 := follows_bounds hc.asset.1 hc.collection (by omega)
+    have b6 := follows_bounds hc.sysProg.1 hc.asset.2 (by omega)
+    have b7 := follows_bounds hc.coreProg.1 hc.sysProg.2 (by omega)
+    exact ⟨⟨by omega, by omega, Or.inr ⟨by omega, by omega⟩, by omega, by omega, by omega, by omega,
+      by omega⟩, by omega⟩
+  · -- the fourth entry is 8 bytes, and the treasury is the buyer
+    have b3 := follows_bounds f3 hc.auth.2 (by omega)
+    have b4 : c.collection.toNat = fourth.toNat + 8 := by rw [hcoll]; aw
+    have b5 := follows_bounds hc.asset.1 hc.collection (by omega)
+    have b6 := follows_bounds hc.sysProg.1 hc.asset.2 (by omega)
+    have b7 := follows_bounds hc.coreProg.1 hc.sysProg.2 (by omega)
+    exact ⟨⟨by omega, by omega, Or.inl (by rw [hown]), by omega, by omega, by omega, by omega,
+      by omega⟩, by omega⟩
 
-/-- A claim's checks walk the eight accounts in order, so they are laid out so. -/
+/-- A claim's checks walk the accounts in order, so they are laid out so. -/
 theorem layout {s : SvmState} {a0 : AccountView} {progId : Ptr} {c : ClaimAccounts}
     (hc : ClaimChecked s a0 progId c) (hs : Setting s c) : Layout s c :=
   (layout_low hc hs).1
+
+/-- **The treasury is the buyer exactly when the fourth entry is a reference back to the first.** On
+the machine a claim runs on (`Setting`), of the accounts a claim's checks found: `c.treasury` and
+`c.buyer` are the same account if and only if the entry after the authority's is not a full entry
+but the 8 bytes Solana writes for an account named a second time, marked 0, the place of the buyer
+(`Repeats`), with the collection's entry beginning 8 bytes after it. Otherwise the treasury's is a
+full entry of its own (`ClaimChecked.paid`).
+
+`ClaimChecked` alone says this but for one thing: that the treasury's own entry, when it has one, is
+not at the buyer's address. That is where `Setting` comes in. Entries follow one another upwards in
+the input, and on that machine the addresses do not wrap around `2^64`. -/
+theorem own_iff_repeats {s : SvmState} {a0 : AccountView} {progId : Ptr} {c : ClaimAccounts}
+    (hc : ClaimChecked s a0 progId c) (hs : Setting s c) :
+    c.treasury = c.buyer ↔ ∃ fourth : AccountView,
+      Follows s c.auth fourth ∧ Repeats s fourth 0 ∧ c.collection = fourth + 8 := by
+  constructor
+  · intro hown
+    rcases hc.treasury with ⟨f3, -, -⟩ | ⟨-, h⟩
+    · exfalso
+      have z1 := hs.sizes c.buyer (by simp)
+      have z3 := hs.sizes c.auth (by simp)
+      have z2 : lenOf s c.drop = 352 := by rw [hc.open_drop.size]; rfl
+      have hlow := hs.low
+      have b1 := follows_bounds hc.drop.1 hc.buyer.2 (by omega)
+      have b2 := follows_bounds hc.auth.1 hc.drop.2 (by omega)
+      have b3 := follows_bounds f3 hc.auth.2 (by omega)
+      rw [hown] at b3
+      omega
+    · exact h
+  · rintro ⟨fourth, f3, hrep, -⟩
+    rcases hc.treasury with ⟨f3', hfull, -⟩ | ⟨h, -⟩
+    · have e : c.treasury = fourth := f3'.unique f3
+      rw [e] at hfull
+      exact absurd (hfull.symm.trans hrep.1) (by decide)
+    · exact h
 
 /-- The entry that follows Metaplex Core's in the input, which is the buyer's receipt when a claim has
 one, begins past all eight accounts, and low in the address space. -/
@@ -940,8 +1039,8 @@ theorem Layout.of_frame {s t : SvmState} {c : ClaimAccounts} (L : Layout s c)
   have e6 := hlen c.asset (by omega) (by omega)
   have e7 := hlen c.sysProg (by omega) (by omega)
   have e8 := hlen c.coreProg (by omega) (by omega)
-  exact ⟨by rw [e1]; exact l1, l2, by rw [e3]; exact l3, by rw [e4]; exact l4, by rw [e5]; exact l5,
-    by rw [e6]; exact l6, by rw [e7]; exact l7, by rw [e8]; exact l8⟩
+  exact ⟨by rw [e1]; exact l1, l2, by rw [e3, e4]; exact l3, by rw [e3]; exact l4,
+    by rw [e5]; exact l5, by rw [e6]; exact l6, by rw [e7]; exact l7, by rw [e8]; exact l8⟩
 
 /-- So a byte of the drop's data is clear of each of the six accounts Core is given. -/
 theorem Layout.clear {s : SvmState} {c : ClaimAccounts} (L : Layout s c) {sp : Nat}
@@ -1383,7 +1482,8 @@ the stack is below them with room, and the System program's account is the Syste
 System program as lean-svm models it, `payAndMint` reaches the minting in a state `t` where the asset
 has no lamports: there were none, or the sweep took them all. The payment and the sweep have taken at
 most 400 bytes of stack, and above the stack they have changed only the lamports of the buyer, of the
-treasury and of the asset. -/
+treasury and of the asset. (When the treasury is the buyer there is no payment, and that is the
+lamports of the buyer and of the asset.) -/
 theorem payAndMint_to_mint {c : ClaimAccounts} {number price : UInt64} {s s' : SvmState}
     (h : payAndMint c number price s = .ok () s') (L : Layout s c)
     (hroom : 400 ≤ s.stackSp.toNat) (hstack : s.stackSp.toNat ≤ c.buyer.toNat)
@@ -1403,9 +1503,10 @@ theorem payAndMint_to_mint {c : ClaimAccounts} {number price : UInt64} {s s' : S
       ∀ x : UInt64, s.stackSp.toNat ≤ x.toNat →
         (x.toNat < c.buyer.toNat + 72 ∨ c.buyer.toNat + 80 ≤ x.toNat) →
         (x.toNat < c.treasury.toNat + 72 ∨ c.treasury.toNat + 80 ≤ x.toNat) → s1.mem x = s.mem x := by
-    rcases hpay with ⟨-, rfl⟩ | ⟨-, hpay⟩
+    rcases hpay with ⟨-, rfl⟩ | ⟨-, hne, hpay⟩
     · exact ⟨Nat.le_refl _, by omega, hmodel, hsys, fun _ _ _ _ => rfl⟩
-    · obtain ⟨hsp1, hfr⟩ := systemTransfer_run hpay hmodel hsys (by omega) (by omega) (by omega)
+    · replace hne : c.treasury.toNat ≠ c.buyer.toNat := fun e => hne (UInt64.toNat_inj.mp e)
+      obtain ⟨hsp1, hfr⟩ := systemTransfer_run hpay hmodel hsys (by omega) (by omega) (by omega)
         (by omega)
       exact ⟨by omega, by omega, hmodel.of_handler (systemTransfer_handler hpay (by omega)),
         isSystem_of_frame hsys (by omega) fun x h1 h2 => hfr x (by omega) (by omega) (by omega),
@@ -1530,30 +1631,33 @@ theorem payAndMint_sweeps_the_asset {a0 : AccountView} {progId : Ptr} {c : Claim
 
 /-- **With nothing at the asset's address, `payAndMint` is the payment and the minting**, which is all
 it was before it swept: on such a state it makes the same calls, with the same result, whether it goes
-through or not. With the System program as lean-svm models it, which is what says the payment leaves
-the asset's lamports alone; a free `payAndMint` needs no model (`payAndMint_free_eq_mint`). -/
+through or not. The payment is made if there is a price and the treasury is not the buyer, as in
+`payAndMint` itself. With the System program as lean-svm models it, which is what says the payment
+leaves the asset's lamports alone; a `payAndMint` that pays no one needs no model
+(`payAndMint_free_eq_mint`, `payAndMint_own_eq_mint`). -/
 theorem payAndMint_nothing_to_sweep {a0 : AccountView} {progId : Ptr} {c : ClaimAccounts}
     {number price : UInt64} {s : SvmState}
     (hc : ClaimChecked s a0 progId c) (hs : Setting s c) (hmodel : SystemModelled s)
     (hnone : s.readU64 (c.asset + ABI.accLamportsOffset) = 0) :
     payAndMint c number price s = (do
-      if price != 0 then
+      if price != 0 && c.treasury != c.buyer then
         systemTransfer c.sysProg c.buyer c.treasury price
       mint c number) s := by
-  by_cases hp : price = 0
-  · subst hp
-    exact payAndMint_free_eq_mint hnone
-  · have hne : (price != 0) = true := by simpa using hp
-    show (if (price != 0) = true then
+  by_cases hp : (price != 0 && c.treasury != c.buyer) = true
+  · show (if (price != 0 && c.treasury != c.buyer) = true then
         (systemTransfer c.sysProg c.buyer c.treasury price >>= fun _ => payAndMint c number 0)
       else payAndMint c number 0) s
-      = (if (price != 0) = true then
+      = (if (price != 0 && c.treasury != c.buyer) = true then
         (systemTransfer c.sysProg c.buyer c.treasury price >>= fun _ => mint c number)
       else mint c number) s
-    simp only [hne, ite_true, Bind.bind, SolanaM.bind]
+    simp only [hp, ite_true, Bind.bind, SolanaM.bind]
     cases hpay : systemTransfer c.sysProg c.buyer c.treasury price s with
     | err e s1 => rfl
     | ok u s1 =>
+      have hne : c.treasury.toNat ≠ c.buyer.toNat := by
+        intro e
+        have hne' : price ≠ 0 ∧ c.treasury ≠ c.buyer := by simpa using hp
+        exact hne'.2 (UInt64.toNat_inj.mp e)
       obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8⟩ := layout hc hs
       have h1 := hs.room
       have h2 := hs.stack
@@ -1566,6 +1670,13 @@ theorem payAndMint_nothing_to_sweep {a0 : AccountView} {progId : Ptr} {c : Claim
             (by revert hy1; show (c.asset + 72).toNat ≤ _ → _; aw)
             (by revert hy1; show (c.asset + 72).toNat ≤ _ → _; aw)
       exact payAndMint_free_eq_mint hnone1
+  · replace hp : (price != 0 && c.treasury != c.buyer) = false := by simpa using hp
+    rw [payAndMint_unpaid_eq_mint hp hnone]
+    show _ = (if (price != 0 && c.treasury != c.buyer) = true then
+        (systemTransfer c.sysProg c.buyer c.treasury price >>= fun _ => mint c number)
+      else mint c number) s
+    rw [hp]
+    rfl
 
 /-! ## What Metaplex Core is asked for -/
 

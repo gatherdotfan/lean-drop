@@ -841,7 +841,8 @@ theorem openDrop_ok (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (s 
   exact ⟨o, ho, hw⟩
 
 /-- **An opening records the treasury and the creator it is told.** An opening is given two addresses
-in its data: the treasury's, which every claim then pays, and the creator's, who may take the
+in its data: the treasury's, which every claim then pays (but a claim by the treasury itself, which
+pays no one: `LeanDrop.VerifyOwn`), and the creator's, who may take the
 collection back once the drop is over. An opening that goes through leaves the 32 bytes of each in the
 drop's account, at `offTreasury` and at `offCreator`: they are the 32 bytes at `ixTreasury` and at
 `ixCreator` of the instruction's data, as that data is in `t`, the state the call to Metaplex Core
