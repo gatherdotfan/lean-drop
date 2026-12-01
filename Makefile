@@ -27,7 +27,13 @@ fixtures: tests/fixtures/mpl_core.so
 features:
 	cargo run --release --manifest-path tests/Cargo.toml -- features | python3 scripts/features.py
 
-test: build/lean_drop.so tests/fixtures/mpl_core.so
+# A stand-in for Metaplex Core that leaves whatever a test tells it to (LeanDrop/StandIn.lean): for the
+# tests of what a claim does when Core has not made the NFT it was asked for. Never deployed.
+build/core_stand_in.so: LeanDrop/StandIn.lean lakefile.toml lean-toolchain
+	mkdir -p build
+	$(LAKE) exe lean-svm build LeanDrop.StandIn LeanDrop.StandIn.entrypoint -o build/core_stand_in.so
+
+test: build/lean_drop.so build/core_stand_in.so tests/fixtures/mpl_core.so
 	cargo run --release --manifest-path tests/Cargo.toml
 
 audit:

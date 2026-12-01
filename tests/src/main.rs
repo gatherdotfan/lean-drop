@@ -1707,6 +1707,94 @@ fn own_drop(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
     r.check("and from a free drop of its own", res.is_ok() && counts(&c, &d) == (1, 0), res.err().unwrap_or_default());
 }
 
+/// A claim reads back the NFT it asked Core for. Beside the real Core that never refuses anything,
+/// so here Core's address is given to a stand-in (LeanDrop/StandIn.lean) that says yes to everything
+/// and leaves at the asset's address whatever bytes the test put in the collection's account.
+fn checks_the_nft(r: &mut Report, drop_so: &[u8], core_so: &[u8], stand_in_so: &[u8]) {
+    println!("--- a claim does not take Core's word for the NFT");
+    let mut c = Chain::new(drop_so, core_so);
+    let d = opened(&mut c, 5, 0, "Read #", "https://example.com/r/");
+    let buyer = c.funded(100 * SOL);
+    let other = c.funded(SOL);
+    let real = claim(&mut c, &d, &buyer).ok().and_then(|(asset, _)| c.svm.get_account(&asset)).map(|a| a.data);
+    // the NFT Core should leave for number `n`, as Core keeps one
+    let nft = |n: u64| -> Vec<u8> {
+        let mut b = vec![1u8];
+        b.extend_from_slice(buyer.pubkey().as_ref());
+        b.push(2);
+        b.extend_from_slice(d.collection.as_ref());
+        borsh_str(&mut b, format!("Read #{n}").as_bytes());
+        borsh_str(&mut b, format!("https://example.com/r/{n}.json").as_bytes());
+        b.push(0);
+        b
+    };
+    r.check("the real Core's NFT number 1 is the bytes this test expects of one", real == Some(nft(1)), String::new());
+
+    // from here on, the stand-in answers at Core's address
+    c.svm.add_program(CORE, stand_in_so).expect("the stand-in does not load");
+    let mut attempt = |c: &mut Chain, left: Vec<u8>| -> Result<(Address, u64), String> {
+        let lamports = c.svm.minimum_balance_for_rent_exemption(left.len());
+        c.svm.set_account(d.collection, Account { lamports, data: left, owner: CORE, ..Default::default() }).unwrap();
+        claim(c, &d, &buyer)
+    };
+    let res = attempt(&mut c, nft(2));
+    let made = res.as_ref().ok().and_then(|(asset, _)| c.svm.get_account(asset));
+    r.check(
+        "the stand-in leaves the right NFT for number 2: the claim goes through",
+        made.map(|a| a.owner == CORE && a.data == nft(2)) == Some(true) && counts(&c, &d).0 == 2,
+        res.map(|(_, cu)| format!("{cu} CU")).unwrap_or_else(|e| e),
+    );
+
+    let right = nft(3);
+    let name_at = 66 + 4;
+    let uri_len_at = 66 + 4 + "Read #3".len();
+    let mut wrong: Vec<(&str, Vec<u8>)> = vec![("nothing at all: Core says yes and makes no account", vec![])];
+    let mut change = |what: &'static str, f: &dyn Fn(&mut Vec<u8>)| {
+        let mut b = right.clone();
+        f(&mut b);
+        wrong.push((what, b));
+    };
+    change("an account that is not an asset", &|b| b[0] = 5);
+    change("an NFT owned by someone else", &|b| b[1..33].copy_from_slice(other.pubkey().as_ref()));
+    change("an NFT whose owner differs in its last byte", &|b| b[32] ^= 1);
+    change("an NFT with an update authority of its own", &|b| b[33] = 1);
+    change("an NFT in no collection", &|b| b[33] = 0);
+    change("an NFT in another collection", &|b| b[34] ^= 0x80);
+    change("an NFT whose collection differs in its last byte", &|b| b[65] ^= 1);
+    change("another name", &|b| b[name_at] = b'r');
+    change("another number", &|b| b[name_at + 6] = b'4');
+    change("a name said to be a byte shorter", &|b| b[66] -= 1);
+    change("another URI", &|b| b[uri_len_at + 4] = b'H');
+    change("a URI that ends otherwise", &|b| {
+        let at = b.len() - 2;
+        b[at] = b'm'
+    });
+    change("something after the URI", &|b| {
+        let at = b.len() - 1;
+        b[at] = 1
+    });
+    change("a byte more", &|b| b.push(0));
+    change("a byte fewer", &|b| {
+        b.pop();
+    });
+    change("the name alone, and no URI", &|b| b.truncate(uri_len_at));
+    let mut passed = Vec::new();
+    for (what, left) in &wrong {
+        let res = attempt(&mut c, left.clone());
+        if !matches!(&res, Err(e) if e.contains("Custom(6008)")) {
+            passed.push(format!("{what}: {:?}", res.map(|(_, cu)| cu)));
+        }
+    }
+    r.check(
+        &format!("{} things Core could leave that are not the NFT asked for: each claim refused with error 6008", wrong.len()),
+        passed.is_empty(),
+        passed.join("; "),
+    );
+    r.check("none of them counted: the drop has still minted 2", counts(&c, &d).0 == 2, String::new());
+    let res = attempt(&mut c, right.clone());
+    r.check("and with the right NFT for number 3 the claim goes through", res.is_ok() && counts(&c, &d).0 == 3, res.err().unwrap_or_default());
+}
+
 /// A limit per wallet.
 fn wallet_limit(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
     println!("--- a limit per wallet: 10 NFTs, 2 to a wallet");
@@ -2036,6 +2124,8 @@ fn main() {
     let drop_so = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e} (build it first: make)", path.display()));
     let path = dir.join("fixtures/mpl_core.so");
     let core_so = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e} (fetch it first: make fixtures)", path.display()));
+    let path = dir.join("../build/core_stand_in.so");
+    let stand_in_so = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e} (build it first: make test)", path.display()));
     assert_eq!(&drop_so[0..4], b"\x7fELF");
     assert_eq!(u32::from_le_bytes(drop_so[48..52].try_into().unwrap()), 3, "not sBPF v3");
     println!("lean_drop.so: {} bytes, sBPF v3; Metaplex Core: {} bytes, as on mainnet\n", drop_so.len(), core_so.len());
@@ -2057,6 +2147,7 @@ fn main() {
     allowlist(&mut r, &drop_so, &core_so);
     sent_beforehand(&mut r, &drop_so, &core_so);
     own_drop(&mut r, &drop_so, &core_so);
+    checks_the_nft(&mut r, &drop_so, &core_so, &stand_in_so);
     wallet_limit(&mut r, &drop_so, &core_so);
     after_the_claim(&mut r, &drop_so, &core_so);
     core_counts_in_32_bits(&mut r, &drop_so, &core_so);
