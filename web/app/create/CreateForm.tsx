@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { generateKeyPairSigner } from '@solana/kit';
+import { type Address, generateKeyPairSigner, isAddress } from '@solana/kit';
 import { useConnectedWallet } from '@solana/kit-plugin-wallet/react';
 import { useClient } from '@solana/react';
 import type { AppClient } from '@/app/providers';
@@ -12,7 +12,7 @@ import { explain, rentFor, requireBalance } from '@/lib/chain';
 import { PROGRAM } from '@/lib/config';
 import { lamportsFromSol, secondsFromLocal, sol, utf8Length } from '@/lib/format';
 import { type Picture, fitPicture } from '@/lib/image';
-import { DROP_SIZE, MAX_CAP, MAX_COLLECTION_NAME, MAX_NAME_PREFIX, openDropInstructions, programError } from '@/lib/lean-drop';
+import { DROP_SIZE, MAX_CAP, MAX_COLLECTION_NAME, MAX_NAME_PREFIX, MAX_TREASURIES, openDropInstructions, programError, shareOf } from '@/lib/lean-drop';
 import { dropMetadata, makeUploader, uriPrefixFor } from '@/lib/storage';
 
 const STEPS = [
@@ -42,6 +42,8 @@ export function CreateForm() {
   const [step, setStep] = useState(-1);
   const [failure, setFailure] = useState('');
   const [limitsOpen, setLimitsOpen] = useState(false);
+  const [split, setSplit] = useState<{ address: string; share: string }[]>([]);
+  const [splitOpen, setSplitOpen] = useState(false);
   const [dragging, setDragging] = useState(false);
 
   const preview = useMemo(() => (picture ? URL.createObjectURL(picture.blob) : undefined), [picture]);
@@ -60,11 +62,30 @@ export function CreateForm() {
     perWallet: perWallet === '' || (/^\d+$/.test(perWallet) && Number(perWallet) >= 1 && Number(perWallet) <= 4294967295) ? '' : 'A whole number, or leave it empty.',
     dates: start && stop && secondsFromLocal(start) >= secondsFromLocal(stop) ? 'The drop has to start before it ends.' : '',
     picture: picture ? '' : 'Choose a picture.',
+    split: splitProblem(),
   };
   const ready = Object.values(problems).every((p) => !p);
   const working = step >= 0;
   const lamports = lamportsFromSol(price);
   const limitsSet = [perWallet, start, stop].filter(Boolean).length;
+  const others = split.map((row) => ({ address: row.address.trim() as Address, share: Number(row.share) }));
+  const yourShare = 100 - others.reduce((n, o) => n + (Number.isFinite(o.share) ? o.share : 0), 0);
+
+  // the wallets the price is split with: each a real address, named once and not your own, with a
+  // whole percent of at least 1, and at least 1 percent left for you
+  function splitProblem(): string {
+    const me = connected?.account.address;
+    const seen = new Set<string>(me ? [me] : []);
+    for (const row of split) {
+      const a = row.address.trim();
+      if (!isAddress(a)) return 'Each wallet you split with needs a Solana address.';
+      if (seen.has(a)) return 'Each wallet can be named once, and not your own.';
+      seen.add(a);
+      if (!/^\d+$/.test(row.share) || Number(row.share) < 1) return 'Each share is a whole percent, at least 1.';
+    }
+    if (split.reduce((n, r) => n + (Number(r.share) || 0), 0) > 99) return 'Leave yourself at least 1 percent.';
+    return '';
+  }
 
   async function choose(file: File | undefined) {
     setPictureProblem('');
@@ -98,6 +119,7 @@ export function CreateForm() {
         drop,
         payer: client.payer,
         treasury: me,
+        others,
         creator: me,
         cap: BigInt(supply),
         price: lamportsFromSol(price)!,
@@ -241,6 +263,47 @@ export function CreateForm() {
 
         <details
           className="panel more"
+          open={splitOpen || split.length > 0 || !!problems.split}
+          onToggle={(e) => setSplitOpen((e.currentTarget as HTMLDetailsElement).open)}
+        >
+          <summary>
+            <span>
+              <h2>Split the price, if you want</h2>
+              <span className="hint">{split.length ? `${split.length + 1} wallets, you ${yourShare}%` : 'Up to three more wallets, each with a share'}</span>
+            </span>
+            <Chevron />
+          </summary>
+          <div className="more-body stack" style={{ '--gap': '1.2rem' } as React.CSSProperties}>
+            <p className="muted" style={{ fontSize: '0.95rem' }}>Each mint pays every wallet its share at once, and you what is left. A split cannot be changed after the drop is created.</p>
+            {split.map((row, i) => (
+              <div className="pair" key={i}>
+                <label className="field">
+                  <span>Wallet {i + 2}</span>
+                  <input type="text" value={row.address} placeholder="A Solana address" disabled={working} spellCheck={false}
+                    onChange={(e) => setSplit(split.map((r, j) => (j === i ? { ...r, address: e.target.value } : r)))} />
+                </label>
+                <div className="field">
+                  <label>
+                    <span className="label">Its share</span>
+                    <span className="with-unit">
+                      <input type="text" inputMode="numeric" value={row.share} disabled={working}
+                        onChange={(e) => setSplit(split.map((r, j) => (j === i ? { ...r, share: e.target.value.trim() } : r)))} />
+                      <em>%</em>
+                    </span>
+                  </label>
+                  <small><button type="button" className="linkish" disabled={working} onClick={() => setSplit(split.filter((_, j) => j !== i))}>Remove this wallet</button></small>
+                </div>
+              </div>
+            ))}
+            {split.length < MAX_TREASURIES - 1 && (
+              <p><button type="button" className="button small quiet" disabled={working} onClick={() => setSplit([...split, { address: '', share: '10' }])}>Add a wallet</button></p>
+            )}
+            {split.length > 0 && (problems.split ? <p className="problem">{problems.split}</p> : <p>You get <b>{yourShare}%</b>, and what rounding leaves.</p>)}
+          </div>
+        </details>
+
+        <details
+          className="panel more"
           open={limitsOpen || !!problems.perWallet || !!problems.dates}
           onToggle={(e) => setLimitsOpen((e.currentTarget as HTMLDetailsElement).open)}
         >
@@ -280,7 +343,11 @@ export function CreateForm() {
             {lamports === 0n ? (
               <><b>{BigInt(supply).toLocaleString('en')}</b> free NFTs, numbered from 1.</>
             ) : (
-              <><b>{BigInt(supply).toLocaleString('en')}</b> NFTs at <b>{sol(lamports)} SOL</b>: <b>{sol(lamports * BigInt(supply))} SOL</b> to your wallet if every one is minted.</>
+              split.length > 0 && !problems.split ? (
+                <><b>{BigInt(supply).toLocaleString('en')}</b> NFTs at <b>{sol(lamports)} SOL</b>: <b>{sol((lamports - others.reduce((n, o) => n + shareOf(lamports, o.share), 0n)) * BigInt(supply))} SOL</b> to your wallet and <b>{sol(others.reduce((n, o) => n + shareOf(lamports, o.share), 0n) * BigInt(supply))} SOL</b> to the others if every one is minted.</>
+              ) : (
+                <><b>{BigInt(supply).toLocaleString('en')}</b> NFTs at <b>{sol(lamports)} SOL</b>: <b>{sol(lamports * BigInt(supply))} SOL</b> to your wallet if every one is minted.</>
+              )
             )}
           </p>
         )}
@@ -307,7 +374,7 @@ export function CreateForm() {
           <div className="stack" style={{ '--gap': '0.85rem' } as React.CSSProperties}>
             <button className="button big wide" type="submit" disabled={!connected || !ready}>Create the drop</button>
             {!connected && <p className="muted" style={{ fontSize: '0.95rem' }}>Connect a wallet to create a drop. It pays a small devnet fee and receives the price of every mint.</p>}
-            {connected && !ready && <p className="muted" style={{ fontSize: '0.95rem' }}>Still needed: {[problems.picture && 'a picture', problems.name && 'a name', (problems.supply || problems.price) && 'a valid number and price', (problems.perWallet || problems.dates) && 'valid limits'].filter(Boolean).join(', ')}.</p>}
+            {connected && !ready && <p className="muted" style={{ fontSize: '0.95rem' }}>Still needed: {[problems.picture && 'a picture', problems.name && 'a name', (problems.supply || problems.price) && 'a valid number and price', problems.split && 'a valid split', (problems.perWallet || problems.dates) && 'valid limits'].filter(Boolean).join(', ')}.</p>}
             {failure && <p className="note bad" role="alert"><Alert /> <span>The drop was not created. {failure}</span></p>}
           </div>
         )}

@@ -28,8 +28,10 @@ export const SYSTEM = address('11111111111111111111111111111111');
 /** The contract on devnet (see contract/README.md, "On devnet"). */
 export const DEVNET_PROGRAM = address('WuQm7Zeh8VFtiW8YDbhhx4Tf4nbeZuAaDcQP4Ss6qVk');
 
-/** A drop's account: 352 bytes, owned by the program. */
-export const DROP_SIZE = 352n;
+/** A drop's account: 560 bytes, owned by the program. */
+export const DROP_SIZE = 560n;
+/** The most wallets a drop's price can be split among. */
+export const MAX_TREASURIES = 4;
 /** A wallet's receipt on a drop with a limit per wallet: 8 bytes, owned by the program. */
 export const RECEIPT_SIZE = 8n;
 /** The longest prefixes a drop takes, in bytes of UTF-8. */
@@ -101,8 +103,11 @@ export type OpenDropInput = {
   drop: TransactionSigner;
   /** Who pays for the drop's account and its collection. */
   payer: TransactionSigner;
-  /** Where the price of every claim goes. */
+  /** Where the price of every claim goes: the first treasury, which also gets what rounding leaves. */
   treasury: Address;
+  /** Up to three more wallets the price is split with, each with its share in whole percent; the
+   * first treasury has the rest of 100. Left out: the first has it all. */
+  others?: { address: Address; share: number }[];
   /** Who may take the collection once the drop is over; leave out for nobody, ever. */
   creator?: Address;
   /** How many NFTs the drop will ever mint: 1 to 4,294,967,295. */
@@ -140,10 +145,18 @@ export async function openDropInstructions(input: OpenDropInput): Promise<Instru
   const start = input.start ?? 0n;
   const stop = input.stop ?? 0n;
   if (stop !== 0n && start >= stop) throw new Error('a drop that stops must start before it stops');
+  const others = input.others ?? [];
+  if (others.length > MAX_TREASURIES - 1) throw new Error(`a drop splits its price among at most ${MAX_TREASURIES} wallets`);
+  const firstShare = 100 - others.reduce((n, o) => n + o.share, 0);
+  if (others.some((o) => !Number.isInteger(o.share) || o.share < 1) || firstShare < 1) {
+    throw new Error('each wallet’s share is a whole percent, at least 1, and they add up to 100');
+  }
+  const all = [input.treasury, ...others.map((o) => o.address)];
+  if (new Set(all).size !== all.length) throw new Error('a wallet can be named once in a split');
 
   const a = await dropAddresses(input.program, input.drop.address);
-  // the 144 bytes with a fixed place, then the four strings
-  const data = new Uint8Array(144 + name.length + uri.length + collName.length + collUri.length);
+  // the 352 bytes with a fixed place, then the four strings
+  const data = new Uint8Array(352 + name.length + uri.length + collName.length + collUri.length);
   const view = new DataView(data.buffer);
   data[0] = 0; // OpenDrop
   data[1] = a.authorityBump;
@@ -162,7 +175,12 @@ export async function openDropInstructions(input: OpenDropInput): Promise<Instru
   data.set(addressBytes(input.treasury), 48);
   data.set(input.creator ? addressBytes(input.creator) : ZERO_ADDRESS, 80);
   data.set(ZERO_ADDRESS, 112); // no allowlist
-  let at = 144;
+  // the other treasuries, the four shares, how many treasuries; bytes 245 to 352 are not used yet
+  others.forEach((o, i) => data.set(addressBytes(o.address), 144 + 32 * i));
+  data[240] = firstShare;
+  others.forEach((o, i) => (data[241 + i] = o.share));
+  data[244] = 1 + others.length;
+  let at = 352;
   for (const part of [name, uri, collName, collUri]) {
     data.set(part, at);
     at += part.length;
@@ -237,6 +255,14 @@ export async function claimInstructions(input: ClaimInput): Promise<Instruction[
     }
     accounts.push({ address: receipt, role: AccountRole.WRITABLE });
   }
+  // then the drop's other treasuries, in the order it recorded them
+  for (const other of state.others) {
+    accounts.push(
+      other.address === buyer.address
+        ? { address: buyer.address, role: AccountRole.WRITABLE_SIGNER, signer: buyer }
+        : { address: other.address, role: AccountRole.WRITABLE },
+    );
+  }
   instructions.push({ programAddress: program, accounts, data: new Uint8Array([1]) });
   return instructions;
 }
@@ -279,6 +305,10 @@ export type Drop = {
   start: bigint;
   stop: bigint;
   treasury: Address;
+  /** The first treasury's share of the price, in whole percent (100 when there is no split). */
+  treasuryShare: number;
+  /** The wallets the price is split with besides the first treasury, with their shares. */
+  others: { address: Address; share: number }[];
   collection: Address;
   /** Who may take the collection once the drop is over; undefined: nobody. */
   creator?: Address;
@@ -302,7 +332,12 @@ export function decodeDrop(data: ReadonlyUint8Array): Drop | undefined {
   if (nameLen > MAX_NAME_PREFIX || uriLen > MAX_URI_PREFIX) return undefined;
   const creator = bytes.subarray(288, 320);
   const root = bytes.subarray(320, 352);
+  const count = bytes[452] ?? 0;
+  if (count < 1 || count > MAX_TREASURIES) return undefined;
+  const others = Array.from({ length: count - 1 }, (_, i) => ({ address: key(352 + 32 * i), share: bytes[449 + i] ?? 0 }));
   return {
+    treasuryShare: bytes[448] ?? 0,
+    others,
     perWallet: view.getUint32(12, true),
     cap: view.getBigUint64(16, true),
     price: view.getBigUint64(24, true),
@@ -317,6 +352,18 @@ export function decodeDrop(data: ReadonlyUint8Array): Drop | undefined {
     creator: creator.some((b) => b !== 0) ? key(288) : undefined,
     hasAllowlist: root.some((b) => b !== 0),
   };
+}
+
+/** A share of a price in whole percent, rounded down, as the program works it out. */
+export function shareOf(price: bigint, share: number): bigint {
+  return (price / 100n) * BigInt(share) + ((price % 100n) * BigInt(share)) / 100n;
+}
+
+/** What each treasury of a drop gets from one claim: the others their shares, the first the rest. */
+export function splitOf(drop: Drop): { address: Address; amount: bigint }[] {
+  const others = drop.others.map((o) => ({ address: o.address, amount: shareOf(drop.price, o.share) }));
+  const first = drop.price - others.reduce((n, o) => n + o.amount, 0n);
+  return [{ address: drop.treasury, amount: first }, ...others];
 }
 
 /** Whether a claim can go through at `now` (seconds since 1970), by the drop's own rules. */

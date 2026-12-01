@@ -261,6 +261,19 @@ export function DropView() {
           </section>
 
           <dl className="facts">
+            {drop.others.length > 0 && (
+              <>
+                <dt>Paid to</dt>
+                <dd>
+                  {[{ address: drop.treasury, share: drop.treasuryShare }, ...drop.others].map((o, i) => (
+                    <span key={o.address}>
+                      {i > 0 && ', '}
+                      <a className="address" href={explorer('address', o.address)}>{shortAddress(o.address)}</a> {o.share}%
+                    </span>
+                  ))}
+                </dd>
+              </>
+            )}
             <dt>Per wallet</dt>
             <dd>{drop.perWallet > 0 ? `At most ${drop.perWallet}` : 'No limit'}</dd>
             {drop.start !== 0n && (<><dt>Starts</dt><dd>{when(drop.start)}</dd></>)}
