@@ -14,11 +14,11 @@ import { Print } from '@/components/Print';
 import { type LoadedDrop, exists, explain, loadDrop, rentFor, requireBalance } from '@/lib/chain';
 import { PROGRAM, explorer } from '@/lib/config';
 import { shortAddress, sol, when } from '@/lib/format';
-import { RECEIPT_SIZE, claimInstructions, claimable, handBackInstruction, isOver, programError, receiptAddress } from '@/lib/lean-drop';
+import { MAX_PER_CLAIM, RECEIPT_SIZE, claimInstructions, claimable, handBackInstruction, isOver, programError, receiptAddress } from '@/lib/lean-drop';
 import { fetchMetadata } from '@/lib/storage';
 import { useNow } from '@/lib/use-now';
 
-type Minted = { number: bigint; asset: Address };
+type Minted = { number: bigint; count: number; asset: Address };
 
 const HELD = ['History.counts', 'History.numbered', 'History.terms', 'claim_leaves_the_nft'];
 
@@ -57,6 +57,7 @@ export function DropView() {
   const [minted, setMinted] = useState<Minted>();
   const [taken, setTaken] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [count, setCount] = useState(1);
 
   const refresh = useCallback(async () => {
     if (!address) return setLoaded(null);
@@ -117,12 +118,15 @@ export function DropView() {
 
   const { drop, collection } = loaded;
   const name = drop.namePrefix.replace(/\s*#$/, '') || collection?.name || 'A drop';
-  const state = claimable(drop, now);
+  const left = drop.cap - drop.minted;
+  // how many one claim can ask for: up to five, no more than are left or than one wallet may have
+  const most = Math.max(1, Math.min(MAX_PER_CLAIM, Number(left < 5n ? left : 5n), drop.perWallet > 0 ? drop.perWallet : MAX_PER_CLAIM));
+  const n = Math.min(count, most);
+  const state = claimable(drop, now, n);
   const over = isOver(drop, now);
   const me = connected?.account.address;
   const mine = me !== undefined && me === drop.creator;
   const handedBack = collection !== undefined && drop.creator !== undefined && collection.updateAuthority === drop.creator;
-  const left = drop.cap - drop.minted;
   const soldOut = left <= 0n;
   const shareUrl = `${location.origin}/d/${address}`;
   const status = state.ok
@@ -140,7 +144,7 @@ export function DropView() {
     setBusy('mint');
     try {
       const fresh = (await loadDrop(client, address))?.drop ?? drop;
-      const asset = await generateKeyPairSigner();
+      const [asset, ...moreAssets] = await Promise.all(Array.from({ length: n }, () => generateKeyPairSigner()));
       const buyer = client.payer;
       let receiptExists: boolean | undefined;
       let receiptRent: bigint | undefined;
@@ -148,10 +152,10 @@ export function DropView() {
         receiptExists = await exists(client, await receiptAddress(PROGRAM, address, buyer.address));
         if (!receiptExists) receiptRent = await rentFor(client, RECEIPT_SIZE);
       }
-      // the price, the NFT's rent and Core's fee (about 0.003 SOL), a receipt if one is made
-      await requireBalance(client, buyer.address, fresh.price + 3_200_000n + (receiptRent ?? 0n), 'this mint');
-      await client.sendTransaction(await claimInstructions({ program: PROGRAM, drop: address, state: fresh, buyer, asset, receiptExists, receiptRent }));
-      setMinted({ number: fresh.minted + 1n, asset: asset.address });
+      // the price of each, each NFT's rent and Core's fee (about 0.003 SOL), a receipt if one is made
+      await requireBalance(client, buyer.address, (fresh.price + 3_200_000n) * BigInt(n) + (receiptRent ?? 0n), n === 1 ? 'this mint' : `minting ${n}`);
+      await client.sendTransaction(await claimInstructions({ program: PROGRAM, drop: address, state: fresh, buyer, asset: asset!, moreAssets, receiptExists, receiptRent }));
+      setMinted({ number: fresh.minted + 1n, count: n, asset: asset!.address });
       await refresh();
     } catch (e) {
       setFailure(explain(e, programError));
@@ -234,15 +238,24 @@ export function DropView() {
               </p>
             </div>
             <Meter minted={drop.minted} cap={drop.cap} />
+            {most > 1 && !soldOut && (
+              <div className="picks" role="group" aria-label="How many to mint">
+                {Array.from({ length: most }, (_, i) => i + 1).map((k) => (
+                  <button key={k} type="button" aria-pressed={n === k} disabled={busy !== ''} onClick={() => setCount(k)}>{k}</button>
+                ))}
+              </div>
+            )}
             {state.ok ? (
               <button className="button big wide" disabled={!connected || busy !== ''} onClick={() => void mint()}>
-                {busy === 'mint' ? <><span className="spinner" aria-hidden="true" />Minting…</> : drop.price === 0n ? 'Mint one' : `Mint one for ${sol(drop.price)} SOL`}
+                {busy === 'mint'
+                  ? <><span className="spinner" aria-hidden="true" />Minting…</>
+                  : `Mint ${n === 1 ? 'one' : n}${drop.price === 0n ? '' : ` for ${sol(drop.price * BigInt(n))} SOL`}`}
               </button>
             ) : (
               <p className="note"><Lock /> <span>{state.why}</span></p>
             )}
             <p className="fee">
-              {drop.price === 0n ? 'Free' : `${sol(drop.price)} SOL`}, plus about 0.003 SOL that Solana and Metaplex take for the NFT itself.
+              {drop.price === 0n ? 'Free' : `${sol(drop.price * BigInt(n))} SOL`}, plus about {n === 1 ? '0.003 SOL' : `${(0.003 * n).toFixed(3)} SOL`} that Solana and Metaplex take for {n === 1 ? 'the NFT itself' : 'the NFTs themselves'}.{n > 1 && ' One claim mints them all, numbered one after another, or none if fewer are left.'}
               {state.ok && !connected && <> Connect a wallet to mint. It needs a little devnet SOL, which <a href="https://faucet.solana.com">the faucet</a> gives away.</>}
             </p>
             {minted && (
@@ -253,7 +266,8 @@ export function DropView() {
                   <b>#{minted.number.toString()}</b>
                 </span>
                 <p>
-                  You minted <strong>{drop.namePrefix}{minted.number.toString()}</strong>. <a href={explorer('address', minted.asset)}>See it on the explorer</a>
+                  You minted <strong>{drop.namePrefix}{minted.number.toString()}</strong>
+                  {minted.count > 1 && <> to <strong>{drop.namePrefix}{(minted.number + BigInt(minted.count) - 1n).toString()}</strong></>}. <a href={explorer('address', minted.asset)}>See it on the explorer</a>
                 </p>
               </div>
             )}

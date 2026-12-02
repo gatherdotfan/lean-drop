@@ -1910,6 +1910,79 @@ fn split(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
     r.check("none of those was counted", counts(&c, &d).0 == 2, String::new());
 }
 
+/// A claim of several NFTs at once.
+fn several(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
+    println!("--- several NFTs in one claim");
+    let mut c = Chain::new(drop_so, core_so);
+    let buyer = c.funded(10 * SOL);
+    // a claim of `k` on `d`: the first asset in its usual place, the others after everything else
+    let claim_k = |c: &mut Chain, d: &Drop, buyer: &Keypair, k: usize| -> Result<(Vec<Address>, u64), String> {
+        let assets: Vec<Keypair> = (0..k).map(|_| Keypair::new()).collect();
+        let mut ixs = vec![];
+        if d.limit > 0 && c.svm.get_account(&receipt_address(c, d, &buyer.pubkey())).is_none() {
+            ixs.push(create_receipt_ix(c, d, &buyer.pubkey(), 8));
+        }
+        let mut ix = claim_ix_for(c, d, &buyer.pubkey(), &assets[0].pubkey());
+        for a in &assets[1..] {
+            ix.accounts.push(AccountMeta::new(a.pubkey(), true));
+        }
+        ixs.push(ix);
+        let mut signers: Vec<&Keypair> = vec![buyer];
+        signers.extend(assets.iter());
+        c.send(&ixs, &signers).map(|cu| (assets.iter().map(|a| a.pubkey()).collect(), cu))
+    };
+    let (mut d, key) = prepare(&mut c, 12, SOL / 100, "Many #", "u/");
+    let partner = c.funded(SOL);
+    d.others = vec![(partner.pubkey(), 25)];
+    open(&mut c, &d, &key).expect("the drop does not open");
+    let (t0, p0, b0) = (c.balance(&d.treasury), c.balance(&partner.pubkey()), c.balance(&buyer.pubkey()));
+    let res = claim_k(&mut c, &d, &buyer, 3);
+    let names: Vec<String> = res.as_ref().map(|(a, _)| a.iter().filter_map(|x| read_asset(&c, x)).map(|x| x.name).collect()).unwrap_or_default();
+    let nfts: u64 = res.as_ref().map(|(a, _)| a.iter().map(|x| c.balance(x)).sum()).unwrap_or(0);
+    r.check(
+        "a claim of three mints \"Many #1\", \"Many #2\" and \"Many #3\" to its buyer",
+        names == vec!["Many #1", "Many #2", "Many #3"],
+        res.as_ref().map(|(_, cu)| format!("{cu} CU")).unwrap_or_else(|e| e.clone()),
+    );
+    r.check(
+        "the buyer pays three prices, split 75 and 25 percent each time, and the three NFTs' cost",
+        b0 - c.balance(&buyer.pubkey()) == 3 * SOL / 100 + nfts && c.balance(&d.treasury) - t0 == 3 * (SOL / 100 * 3 / 4) && c.balance(&partner.pubkey()) - p0 == 3 * (SOL / 100 / 4),
+        String::new(),
+    );
+    r.check("the drop counts three minted and three prices", counts(&c, &d) == (3, 3 * SOL / 100), String::new());
+    r.check("and so does the collection", collection_counts(&c, &d.collection) == (3, 3), String::new());
+    let res = claim_k(&mut c, &d, &buyer, 5);
+    r.check("a claim of five, the most there may be, goes through: 4 to 8", res.is_ok() && counts(&c, &d).0 == 8, res.err().unwrap_or_default());
+    let res = claim_k(&mut c, &d, &buyer, 6);
+    r.refused_with("a claim of six is refused", res, "NotEnoughAccountKeys");
+    let res = claim_k(&mut c, &d, &buyer, 5);
+    r.refused_with("so is a claim of five when four are left: nothing is minted in part", res, "Custom(6001)");
+    r.check("and nothing was minted or paid", counts(&c, &d) == (8, 8 * SOL / 100), String::new());
+    let res = claim_k(&mut c, &d, &buyer, 4);
+    r.check("a claim of the four left goes through, and sells the drop out", res.is_ok() && counts(&c, &d).0 == 12, res.err().unwrap_or_default());
+
+    // with a limit per wallet: the claim counts every NFT it mints
+    let (mut d, key) = prepare(&mut c, 20, 0, "Two #", "u/");
+    d.limit = 3;
+    open(&mut c, &d, &key).expect("the drop does not open");
+    let res = claim_k(&mut c, &d, &buyer, 2);
+    r.check("on a drop of 3 to a wallet, a claim of two goes through", res.is_ok() && receipt_count(&c, &d, &buyer.pubkey()) == 2, res.err().unwrap_or_default());
+    let res = claim_k(&mut c, &d, &buyer, 2);
+    r.refused_with("and a second claim of two is refused, one over the limit", res, "Custom(6002)");
+    let res = claim_k(&mut c, &d, &buyer, 1);
+    r.check("while a claim of one goes through", res.is_ok() && receipt_count(&c, &d, &buyer.pubkey()) == 3 && counts(&c, &d).0 == 3, res.err().unwrap_or_default());
+
+    // an extra asset that is not a new, signing account
+    let (d, key) = prepare(&mut c, 20, 0, "Bad #", "u/");
+    open(&mut c, &d, &key).expect("the drop does not open");
+    let asset = Keypair::new();
+    let mut ix = claim_ix_for(&c, &d, &buyer.pubkey(), &asset.pubkey());
+    ix.accounts.push(AccountMeta::new(asset.pubkey(), true));
+    let res = c.send(&[ix], &[&buyer, &asset]);
+    r.refused("a claim that names its first new asset again as its second", res);
+    r.check("none of those minted", counts(&c, &d).0 == 0, String::new());
+}
+
 /// A limit per wallet.
 fn wallet_limit(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
     println!("--- a limit per wallet: 10 NFTs, 2 to a wallet");
@@ -2002,7 +2075,8 @@ fn wallet_limit(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
     let mut ix = claim_ix(&c, &free, &ann_k, &asset.pubkey());
     ix.accounts.push(AccountMeta::new(receipt_address(&c, &d, &ann_k), false));
     let res = c.send(&[ix], &[&ann, &asset]);
-    r.refused_with("a claim with a receipt, on a drop with no limit", res, "NotEnoughAccountKeys");
+    // a ninth account on a drop with no limit is read as a second new asset, and a receipt does not sign
+    r.refused_with("a claim with a receipt, on a drop with no limit", res, "MissingRequiredSignature");
 
     // a limit of one, and more wallets than NFTs
     let one = opened_with_limit(&mut c, 3, 0, 1, "One #", "u/");
@@ -2264,6 +2338,7 @@ fn main() {
     own_drop(&mut r, &drop_so, &core_so);
     checks_the_nft(&mut r, &drop_so, &core_so, &stand_in_so);
     split(&mut r, &drop_so, &core_so);
+    several(&mut r, &drop_so, &core_so);
     wallet_limit(&mut r, &drop_so, &core_so);
     after_the_claim(&mut r, &drop_so, &core_so);
     core_counts_in_32_bits(&mut r, &drop_so, &core_so);

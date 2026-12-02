@@ -1,5 +1,6 @@
 import LeanDrop.VerifyCore
 import LeanDrop.VerifyHistory
+import LeanDrop.VerifyMany
 
 /-!
 # A claim by the drop's own treasury, verified
@@ -132,8 +133,8 @@ new asset from the buyer (`claim_makes_the_nft` says what is left with Core as m
 theorem claim_moves_the_lamports (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
     (ixLen : UInt64) (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧ ∀ sp : Splits, SplitChecked s c sp →
-      (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → SystemModelled s →
-        c.treasury = c.buyer →
+      (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → ManySetting s c n →
+        SystemModelled s → c.treasury = c.buyer →
         let d := AccountView.dataPtr c.drop
         let price := s.readU64 (d + offPrice)
         ∃ (t t' : SvmState) (accs data dataLen : UInt64),
@@ -158,9 +159,9 @@ theorem claim_moves_the_lamports (a0 : AccountView) (n : UInt64) (progId ixPtr :
             (x.toNat < sp.t4.toNat + 72 ∨ sp.t4.toNat + 80 ≤ x.toNat) →
             (x.toNat < c.asset.toNat + 72 ∨ c.asset.toNat + 80 ≤ x.toNat) → t.mem x = s.mem x) := by
   obtain ⟨c, hc, hmoves⟩ := VerifyPayment.claim_moves_the_lamports a0 n progId ixPtr ixLen s s' h
-  refine ⟨c, hc, fun sp hsp hs hl hm hown => ?_⟩
+  refine ⟨c, hc, fun sp hsp hs hl hmany hm hown => ?_⟩
   obtain ⟨t, t', accs, data, dataLen, hcall, hacc, -, -, h2, h3, h4, hb, hz, -, -, -, -, hfr⟩ :=
-    hmoves sp hsp hs hl hm
+    hmoves sp hsp hs hl hmany hm
   refine ⟨t, t', accs, data, dataLen, hcall, hacc, hb, by unfold paidTo; rw [if_pos hown], h2, h3,
     h4, hz, fun x hx g1 g2 g3 g4 g5 => hfr x hx g1 ?_ g2 g3 g4 g5⟩
   rw [hown]; exact g1
@@ -187,14 +188,14 @@ theorem claim_moves_nothing (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
           ∀ x : UInt64, c.buyer.toNat ≤ x.toNat → t.mem x = s.mem x) := by
   obtain ⟨c, hc, hrun⟩ := claim_around_its_calls a0 n progId ixPtr ixLen s s' h
   refine ⟨c, hc, fun sp hsp hs hl hpaid hnone => ?_⟩
-  obtain ⟨t0, s3, number, hpm, -, Lt, hroom, hstack, hlt', wh, hup, -⟩ := hrun sp hsp hs hl
+  obtain ⟨t0, s3, _s7, number, hpm, -, Lt, hroom, hstack, hlt', wh, hup, -⟩ := hrun sp hsp hs hl
   have L := layout hc hsp hs
   have l1 := L.drop
   have l2 := L.auth
   have l3 := L.treasury
   have l4 := L.collection
   have l5 := L.asset
-  have l6 := L.sysProg
+  have l6 := (layout_low hc hsp hs).2.2
   have l7 := L.coreProg
   have l8 := L.top
   have hlt := c.auth.toNat_lt
@@ -224,7 +225,8 @@ price is in it, and no treasury is the more.
 
 As there, `owner`, `len` and `data` now hold without the model of Core
 (`LeanDrop.VerifyNft.claim_leaves_the_nft`, which is of every kind of claim). -/
-structure Claimed (r : UInt64) (s s' : SvmState) (c : ClaimAccounts) (sp : Splits) : Prop where
+structure Claimed (r : UInt64) (s s' : SvmState) (c : ClaimAccounts) (sp : Splits)
+    (xs : List AccountView) : Prop where
   /-- What the model's `createAsset` went through on. The asset's address had no data and was the
   System program's; and it held no lamports when Core was called, the claim having sent the buyer
   whatever was there (`LeanDrop.VerifyFrame.claim_sweeps_the_asset`). -/
@@ -253,36 +255,51 @@ structure Claimed (r : UInt64) (s s' : SvmState) (c : ClaimAccounts) (sp : Split
   asset_lamports : s'.readU64 (c.asset + ABI.accLamportsOffset)
     = CoreModel.rent r (75 + (nftName s (AccountView.dataPtr c.drop)).length
         + (nftUri s (AccountView.dataPtr c.drop)).length).toUInt64 + CoreModel.assetFee
-  /-- The buyer has what it had and what was at the asset's address, less what it paid the other
-  treasuries and what the asset now holds, and less nothing else: its own share is not in this. -/
+  /-- Each of the claim's other new assets, past its first, holds the NFT numbered one more than the
+  one before (`LeanDrop.VerifyNft.HasNft`). -/
+  extras : ∀ (i : Nat) (hi : i < xs.length), VerifyNft.HasNft s' (xs[i]'hi)
+    (s.readBytes (AccountView.keyPtr c.buyer) 32) (s.readBytes (AccountView.keyPtr c.collection) 32)
+    (VerifyNft.nameOf s (AccountView.dataPtr c.drop) ((s.readU64 (AccountView.dataPtr c.drop + offMinted)).toNat + 1 + (i + 1)))
+    (VerifyNft.uriOf s (AccountView.dataPtr c.drop) ((s.readU64 (AccountView.dataPtr c.drop + offMinted)).toNat + 1 + (i + 1)))
+  /-- and its rent and Core's fee. -/
+  extras_lamports : ∀ (i : Nat) (hi : i < xs.length), s'.readU64 (xs[i]'hi + ABI.accLamportsOffset)
+    = CoreModel.rent r (75
+        + (VerifyNft.nameOf s (AccountView.dataPtr c.drop) ((s.readU64 (AccountView.dataPtr c.drop + offMinted)).toNat + 1 + (i + 1))).length
+        + (VerifyNft.uriOf s (AccountView.dataPtr c.drop) ((s.readU64 (AccountView.dataPtr c.drop + offMinted)).toNat + 1 + (i + 1))).length).toUInt64
+      + CoreModel.assetFee
+  /-- The buyer has what it had and what was at the new assets' addresses, less what it paid the other
+  treasuries for each NFT and what the new assets now hold, and less nothing else: its own share is
+  not in this. -/
   buyer_lamports : (s'.readU64 (c.buyer + ABI.accLamportsOffset)).toNat
-      + paidAll s c sp (s.readU64 (AccountView.dataPtr c.drop + offPrice))
+      + (xs.length + 1) * paidAll s c sp (s.readU64 (AccountView.dataPtr c.drop + offPrice))
       + (s'.readU64 (c.asset + ABI.accLamportsOffset)).toNat
+      + (xs.map fun A => (s'.readU64 (A + ABI.accLamportsOffset)).toNat).sum
     = (s.readU64 (c.buyer + ABI.accLamportsOffset)).toNat
       + (s.readU64 (c.asset + ABI.accLamportsOffset)).toNat
+      + (xs.map fun A => (s.readU64 (A + ABI.accLamportsOffset)).toNat).sum
   /-- and its own share is nothing of what it paid -/
   own : paidTo c c.treasury
     (restIn s (AccountView.dataPtr c.drop) (s.readU64 (AccountView.dataPtr c.drop + offPrice))) = 0
-  /-- Each other treasury that is not the buyer has its amount more. -/
+  /-- Each other treasury that is not the buyer has its amount more for each NFT. -/
   others_lamports :
     (sp.t2 ≠ c.buyer → (s'.readU64 (sp.t2 + ABI.accLamportsOffset)).toNat
       = (s.readU64 (sp.t2 + ABI.accLamportsOffset)).toNat
-        + (cutIn s (AccountView.dataPtr c.drop) (s.readU64 (AccountView.dataPtr c.drop + offPrice))
-            1).toNat) ∧
+        + (xs.length + 1) * (cutIn s (AccountView.dataPtr c.drop)
+            (s.readU64 (AccountView.dataPtr c.drop + offPrice)) 1).toNat) ∧
     (sp.t3 ≠ c.buyer → (s'.readU64 (sp.t3 + ABI.accLamportsOffset)).toNat
       = (s.readU64 (sp.t3 + ABI.accLamportsOffset)).toNat
-        + (cutIn s (AccountView.dataPtr c.drop) (s.readU64 (AccountView.dataPtr c.drop + offPrice))
-            2).toNat) ∧
+        + (xs.length + 1) * (cutIn s (AccountView.dataPtr c.drop)
+            (s.readU64 (AccountView.dataPtr c.drop + offPrice)) 2).toNat) ∧
     (sp.t4 ≠ c.buyer → (s'.readU64 (sp.t4 + ABI.accLamportsOffset)).toNat
       = (s.readU64 (sp.t4 + ABI.accLamportsOffset)).toNat
-        + (cutIn s (AccountView.dataPtr c.drop) (s.readU64 (AccountView.dataPtr c.drop + offPrice))
-            3).toNat)
-  /-- The collection counts one more minted, -/
+        + (xs.length + 1) * (cutIn s (AccountView.dataPtr c.drop)
+            (s.readU64 (AccountView.dataPtr c.drop + offPrice)) 3).toNat)
+  /-- The collection counts one more minted for each NFT, -/
   minted : (s'.readU32 (collCounts s (AccountView.dataPtr c.collection))).toNat
-    = (s.readU32 (collCounts s (AccountView.dataPtr c.collection))).toNat + 1
+    = (s.readU32 (collCounts s (AccountView.dataPtr c.collection))).toNat + (xs.length + 1)
   /-- and one more held. -/
   held : (s'.readU32 (collCounts s (AccountView.dataPtr c.collection) + 4)).toNat
-    = (s.readU32 (collCounts s (AccountView.dataPtr c.collection) + 4)).toNat + 1
+    = (s.readU32 (collCounts s (AccountView.dataPtr c.collection) + 4)).toNat + (xs.length + 1)
   /-- Every other byte of the collection's entry is as it was: its address, its owner, its lamports,
   the length of its data, and its data but for those two counts. -/
   collection_rest : ∀ x : UInt64, c.collection.toNat ≤ x.toNat →
@@ -306,9 +323,10 @@ structure Claimed (r : UInt64) (s s' : SvmState) (c : ClaimAccounts) (sp : Split
 
 /-- A claim whose first treasury is its buyer left `Claimed`. -/
 theorem _root_.LeanDrop.VerifyCore.Minted.own {r : UInt64} {s s' : SvmState} {c : ClaimAccounts}
-    {sp : Splits} (M : Minted r s s' c sp) (hown : c.treasury = c.buyer) : Claimed r s s' c sp :=
+    {sp : Splits} {xs : List AccountView} (M : Minted r s s' c sp xs) (hown : c.treasury = c.buyer) :
+    Claimed r s s' c sp xs :=
   ⟨M.asset_was_new, M.collection_was_cores, M.authority, M.owner, M.len, M.data, M.asset_lamports,
-    M.buyer_lamports, by unfold paidTo; rw [if_pos hown], M.others_lamports, M.minted, M.held,
+    M.extras, M.extras_lamports, M.buyer_lamports, by unfold paidTo; rw [if_pos hown], M.others_lamports, M.minted, M.held,
     M.collection_rest,
     fun x h1 h2 h3 h4 h5 h6 => M.rest x h1 h2 h3 h4 (by rw [hown]; exact h4) h5 h6⟩
 
@@ -337,23 +355,34 @@ then a reference back to the first, which is not a full entry, and Core is given
 in every kind of claim, no treasury among them but the buyer.
 
 This is about Core *as modelled*, and about a claim that goes through: it says what such a claim
-left, not that a claim goes through. -/
+left, not that a claim goes through. It is of every claim, of one NFT to five, as
+`LeanDrop.VerifyCore.claim_mints` is: each NFT is made, each new asset holds its cost, the buyer pays
+the other treasuries' parts once for each NFT, and the collection counts as many more as the claim
+minted. A claim of more than one NFT takes the drop to have one to four treasuries, as every drop this
+program opened has. -/
 theorem claim_makes_the_nft (r : UInt64) (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
     (ixLen : UInt64) (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧ ∀ sp : Splits, SplitChecked s c sp →
-      (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → SystemModelled s →
-        CoreModelled r s → DistinctAccounts s a0 8 →
-        CollectionFits s c.collection → c.treasury = c.buyer → Claimed r s s' c sp) := by
+      (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) →
+        (n = fixedOf s c ∨ (1 ≤ (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toNat ∧
+          (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toNat ≤ 4)) →
+        SystemModelled s → CoreModelled r s → DistinctAccounts s a0 8 →
+        CollectionFits s c.collection → c.treasury = c.buyer →
+        ∃ xs : List AccountView, xs.length = (n - fixedOf s c).toNat ∧
+          (xs ≠ [] → ExtrasChecked s c n xs) ∧ Claimed r s s' c sp xs) := by
   obtain ⟨c, hc, hmints⟩ := claim_mints r a0 n progId ixPtr ixLen s s' h
-  exact ⟨c, hc, fun sp hsp hs hl hsys hcorem hdist hfits hown =>
-    (hmints sp hsp hs hl hsys hcorem hdist hfits).own hown⟩
+  refine ⟨c, hc, fun sp hsp hs hl hmany hsys hcorem hdist hfits hown => ?_⟩
+  obtain ⟨xs, hlen, hEC, M⟩ := hmints sp hsp hs hl hmany hsys hcorem hdist hfits
+  exact ⟨xs, hlen, hEC, M.own hown⟩
 
 /-! ## The drop still counts it -/
 
-/-- **A claim by the first treasury is counted as any other**: the drop's `minted` goes up by one, to
-no more than the cap, and its `collected` by the drop's price, though that treasury's share was not
-paid. This is `LeanDrop.VerifyWrites.claim_is_the_model's`, which is about every claim, said of this
-kind: that the treasury is the buyer changes nothing in it, and is not used in its proof.
+/-- **A claim by the first treasury is counted as any other**: the drop's `minted` goes up by the
+number of NFTs the claim mints, `k`, one more than the accounts it was given past those of a claim of
+one (`fixedOf`), to no more than the cap, and its `collected` by `k` times the drop's price, though
+that treasury's share was not paid. This is `LeanDrop.VerifyFrame.claim_is_k_steps`, which is about
+every claim, said of this kind: that the treasury is the buyer changes nothing in it, and is not used
+in its proof.
 
 So `collected` is what the drop's claims would have paid at its price, and not a count of lamports
 that moved: over a drop's life it is the price times the number minted
@@ -362,17 +391,23 @@ claim whose buyer was someone else (`LeanDrop.VerifyPayment.claim_pays_the_split
 each of its own (`claim_moves_the_lamports`). -/
 theorem claim_counts_the_price (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
     (ixLen : UInt64) (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
-    ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧
-      ((AccountView.dataPtr c.drop).toNat + 48 < 18446744073709551616 → c.treasury = c.buyer →
+    ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧ ∀ sp : Splits, SplitChecked s c sp →
+      (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → ManySetting s c n →
+        (SystemModelled s ∨ (s.readU64 (AccountView.dataPtr c.drop + offPrice) = 0 ∧
+          NoSweep s c n)) → c.treasury = c.buyer →
         (s'.readU64 (AccountView.dataPtr c.drop + offMinted)).toNat
-          = (s.readU64 (AccountView.dataPtr c.drop + offMinted)).toNat + 1 ∧
+          = (s.readU64 (AccountView.dataPtr c.drop + offMinted)).toNat
+            + ((n - fixedOf s c).toNat + 1) ∧
         (s'.readU64 (AccountView.dataPtr c.drop + offMinted)).toNat
           ≤ (s.readU64 (AccountView.dataPtr c.drop + offCap)).toNat ∧
         (s'.readU64 (AccountView.dataPtr c.drop + offCollected)).toNat
           = (s.readU64 (AccountView.dataPtr c.drop + offCollected)).toNat
-            + (s.readU64 (AccountView.dataPtr c.drop + offPrice)).toNat) := by
-  obtain ⟨c, hc, hm⟩ := claim_is_the_model's a0 n progId ixPtr ixLen s s' h
-  exact ⟨c, hc, fun hd _ => (hm hd).2⟩
+            + ((n - fixedOf s c).toNat + 1)
+              * (s.readU64 (AccountView.dataPtr c.drop + offPrice)).toNat) := by
+  obtain ⟨c, hc, hm⟩ := claim_is_k_steps a0 n progId ixPtr ixLen s s' h
+  refine ⟨c, hc, fun sp hsp hs hl hmany hmod _ => ?_⟩
+  obtain ⟨-, -, -, h1, h2, h3⟩ := hm sp hsp hs hl hmany hmod
+  exact ⟨h1, h2, h3⟩
 
 /-! ## It is a step of a drop's life -/
 
@@ -386,12 +421,12 @@ theorem claim_is_a_step {a0 : AccountView} {n : UInt64} {progId ixPtr : Ptr} {ix
     {s s' : SvmState} {c : ClaimAccounts} {sp : Splits}
     (h : claim a0 n progId ixPtr ixLen s = .ok () s')
     (hc : ClaimChecked s a0 progId c) (_hown : c.treasury = c.buyer) (hsp : SplitChecked s c sp)
-    (hs : Setting s c sp)
+    (hs : Setting s c sp) (hmany : ManySetting s c n)
     (hm : SystemModelled s ∨ (s.readU64 (AccountView.dataPtr c.drop + offPrice) = 0 ∧
-      s.readU64 (c.asset + ABI.accLamportsOffset) = 0)) :
+      NoSweep s c n)) :
     VerifyHistory.Claims (s.readBytes (AccountView.dataPtr c.drop) 560)
       (s'.readBytes (AccountView.dataPtr c.drop) 560) :=
-  ⟨a0, n, progId, ixPtr, ixLen, s, s', c, sp, h, hc, hsp, hs, hm, rfl, rfl⟩
+  ⟨a0, n, progId, ixPtr, ixLen, s, s', c, sp, h, hc, hsp, hs, hmany, hm, rfl, rfl⟩
 
 /-! ## What is assumed can be so
 
@@ -535,15 +570,31 @@ theorem checked_setting_can_hold (r : UInt64) :
   · unfold others
     rw [if_neg n2]
     trivial
-  · refine ⟨?_, ?_, ?_, ?_⟩
+  · refine ⟨?_, ?_, ?_, ?_, ?_⟩
     · intro A hA
       simp only [List.mem_cons, List.mem_nil_iff, or_false] at hA
       rcases hA with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> compute r
     · decide
-    · show 2152 ≤ (0x200001000 : UInt64).toNat
+    · show 9672 ≤ (0x200001000 : UInt64).toNat
       decide
     · show (0x200001000 : UInt64).toNat ≤ (17179869192 : UInt64).toNat
       decide
+    · -- no full entry follows Core's: a claim on this input has no new assets past its first
+      intro xs _ ⟨last, prev, hlast, hskip, hx⟩ A hA
+      rcases hlast with ⟨-, rfl⟩ | ⟨hl0, -⟩
+      · rw [hcount] at hskip
+        have hp : prev = ownAccounts.coreProg := hskip
+        subst hp
+        cases xs with
+        | nil => simp at hA
+        | cons A0 rest =>
+          obtain ⟨hf, hfull, -⟩ := hx
+          have hnext : Follows (ownMachine r) ownAccounts.coreProg 17179942168 :=
+            follows_full (by compute r) (by compute r)
+          have e := hf.unique hnext
+          subst e
+          exact absurd hfull (by compute r)
+      · exact absurd hlim hl0
   · compute r
   · compute r
   · compute r

@@ -1,5 +1,6 @@
 import LeanDrop.Ready
 import LeanDrop.VerifyCore
+import LeanDrop.VerifyNft
 
 /-!
 # A good claim goes through
@@ -11,15 +12,19 @@ proof. This file is the other direction, for a claim.
 
 * `claim_goes_through`: on a machine whose other programs are the System program as lean-svm models
   it (`SystemModelled`) and Metaplex Core as `LeanDrop.CoreModel` models it (`CoreModelled`), a claim
-  of which `LeanDrop.Ready.claimReady` is `true` ends in `.ok`.
-* `good_claim_mints`: and so it left what `LeanDrop.VerifyCore.claim_mints` says a claim that goes
-  through leaves (`LeanDrop.VerifyCore.Minted`): the NFT, the lamports moved, the collection's counts.
+  of which `LeanDrop.Ready.claimReady` is `true` ends in `.ok`, whether it mints one NFT or up to five.
+* `good_claim_mints` (proven in `LeanDrop.VerifyMany`): and a claim so left what `LeanDrop.VerifyCore.claim_mints` says a
+  claim that goes through leaves (`LeanDrop.VerifyCore.Minted`): the NFT, the lamports moved, the
+  collection's counts. `good_claim_counts`: and a claim of `k` NFTs left the drop's counts `k` of the
+  model's claims on, numbered one after another (`LeanDrop.VerifyFrame.claim_is_k_steps`, of whose
+  assumptions about Core the model meets the one it has: `callsKeepLengths_of_model`).
 * `ready_assumptions`, `ready_distinct`: `claimReady` gives what the other theorems about a claim
   assume of the machine, the drop and the input (`Setting`, `Lengths`, `DistinctAccounts` of the
   claim's eight accounts, `CollectionFits`), and the other treasuries its checks found
-  (`SplitChecked`). `ready_distinct_all`, `ready_distinct_n`: and `DistinctAccounts` of all the
-  accounts the claim reads, the receipt and the other treasuries among them, which on a drop with one
-  to four treasuries is all `n` it was given.
+  (`SplitChecked`). `ready_distinct_all`, `ready_distinct_every`, `ready_distinct_n`: and
+  `DistinctAccounts` of all the accounts the claim reads, the receipt, the other treasuries and the new
+  assets past the first among them, which on a drop with one to four treasuries is all `n` it was
+  given.
 * `claim_finds_its_split`: and of every claim that goes through, not only good ones, there are other
   treasuries its checks describe (`SplitChecked`), so the theorems that hold of each such are not
   vacuous.
@@ -27,7 +32,8 @@ proof. This file is the other direction, for a claim.
   which `claimReady` is `true`, as Lean's kernel computes it, on a machine with both models; so there
   is a claim that goes through. `the_good_claim_pays_and_sweeps`: and it is one that makes all three
   of a claim's calls. `the_split_claim_goes_through`: and so is one on a drop that splits its price
-  between two treasuries, paying both.
+  between two treasuries, paying both. `the_triple_claim_goes_through`,
+  `the_triple_claim_mints_three`: and one of three NFTs, numbered 1, 2 and 3.
 
 `claimReady` is in `LeanDrop.Ready`, which is the list of what a claim needs: (a) the claim's own
 rules, which are the program's own checks run on the state, and (b) the world's conditions, each a
@@ -36,15 +42,19 @@ named test.
 ## Every kind of claim
 
 The theorem is about every claim: with eight accounts or, on a drop with a limit per wallet, nine,
-and one more for each of the drop's treasuries past the first; with each treasury its own account or
-the buyer; on a drop with an allowlist or without one. What differs between them is in (a): the
-allowlist's proof (`allowRule`), the buyer's receipt (`walletRule`) and the other treasuries
-(`splitAccounts`) are among the checks `claimReady` runs. After its checks a claim does three things
-that can fail, and they are the same for all: it pays each treasury its part of the price, it sends
-the buyer whatever is at the new NFT's address, and it has Core make the NFT and reads it back
-(`payAndMint`). What it does after
-that is three writes, of the buyer's count to the receipt when there is one and of the drop's two
-counts, and a write cannot fail.
+one more for each of the drop's treasuries past the first, and one more for each NFT past the first,
+up to five NFTs; with each treasury its own account or the buyer; on a drop with an allowlist or
+without one. What differs between them is in (a): the allowlist's proof (`allowRule`), the buyer's
+receipt (`walletRule`), the other treasuries (`splitAccounts`) and the new assets past the first
+(`skipEntries`, `extraAssets`) are among the checks `claimReady` runs. After its checks a claim does
+three things that can fail, and they are the same for all: it pays each treasury its part of the
+price, it sends the buyer whatever is at the new NFT's address, and it has Core make the NFT and reads
+it back (`payAndMint`). What it does after that is three writes, of the buyer's count to the receipt
+when there is one and of the drop's two counts, and a write cannot fail. Then, for each NFT past the
+first, the same (`mintOneMore`): the drop's `claimStep` and the wallet's `receiptStep` on the counts
+as they are then, and `payAndMint` at the next new asset, from the state the NFT before left. What
+that state is, is `payAndMint_made` and `Along`; that the world is still as a claim needs it there is
+`along_good`; and the run of them all is `mints_go`.
 
 ## What is assumed
 
@@ -60,16 +70,21 @@ stands.
 **On a machine with these two models, nobody can stop a claim that passes its own rules except by
 making one of the world's conditions false.** Who can do that, of each:
 
-* *The machine's* (`sizesAreSolanas`, `inputIsLow`, `stackHasRoom`, `stackIsBelowInput`): no one. A
-  validator lays every input out so.
-* *The drop's* (`prefixesFit`): no one. An opening leaves it so and no instruction of the program
-  changes it (`LeanDrop.VerifyWrites.openDrop_lengths`, `LeanDrop.VerifyFrame.claim_keeps_lengths`,
-  `LeanDrop.VerifyHandBack.handBack_keeps_lengths`).
+* *The machine's* (`sizesAreSolanas`, `extrasAreSolanas`, `inputIsLow`, `stackHasRoom`,
+  `stackIsBelowInput`): no one. A validator lays every input out so.
+* *The drop's* (`prefixesFit`, `treasuriesAreADrops`): no one. An opening leaves them so and no
+  instruction of the program changes them (`LeanDrop.VerifyWrites.openDrop_lengths`,
+  `LeanDrop.VerifyFrame.claim_keeps_lengths`, `LeanDrop.VerifyHandBack.handBack_keeps_lengths`,
+  `LeanDrop.VerifyText.openDrop_records_a_split`).
+* *The drop's and the wallet's counts* (`dropHasRoom`, `walletHasRoom`): other buyers, by claiming
+  first, and the buyer, by claiming before. They are what a claim of several NFTs asks of the counts
+  past what its own checks, which are of its first NFT, ask.
 * *The buyer's lamports* (`buyerHasThePrice`, `buyerHasTheRent`): the buyer. No one else can take
   lamports from a wallet. (`nothingOverflows` would take more lamports than there are.)
-* *The new NFT's account* (`assetIsNew`): the buyer, who makes a new keypair for it. No one else can
-  put data at its address or give it to a program. Anyone can send it lamports, and that does not
-  matter: there is no condition on them, the claim sends them on to the buyer.
+* *The new NFTs' accounts* (`assetIsNew`, `extrasAreNew`): the buyer, who makes a new keypair for
+  each. No one else can put data at their addresses or give them to a program. Anyone can send them
+  lamports, and that does not matter: there is no condition on them, the claim sends them on to the
+  buyer.
 * *The collection's account* (`collectionIsCores`, `collectionIsACollection`, `collectionAuthority`,
   `collectionFits`, `countsNotFull`): while the drop runs, only this program's instructions change it.
   `LeanDrop.VerifyLife` is the proof of that, under its own premises (Core as modelled, and nothing
@@ -77,8 +92,8 @@ making one of the world's conditions false.** Who can do that, of each:
   the opening made it but for its two counts, which stay the drop's `minted`, below its cap, which
   is at most what 32 bits hold.
 * *How the transaction marked its accounts, and that they are different accounts*
-  (`buyerIsWritable`, `treasuriesAreWritable`, `assetIsWritable`, `collectionIsWritable`,
-  `distinctAddresses`): whoever makes the transaction, which the buyer signs. (One of these is not
+  (`buyerIsWritable`, `treasuriesAreWritable`, `assetIsWritable`, `extrasAreWritable`,
+  `collectionIsWritable`, `distinctAddresses`): whoever makes the transaction, which the buyer signs. (One of these is not
   wholly theirs: a drop opened with any of its treasuries at an address Solana never lets a
   transaction write, a program's or a sysvar's, can never be paid when that treasury's part is not 0.
   That is the opener's choice, made once.)
@@ -506,6 +521,60 @@ local macro "aw'" : tactic =>
   `(tactic| ((try simp only [UInt64.toNat_add, UInt64.toNat_ofNat, UInt64.toNat_ofNat',
     UInt32.toNat_toUInt64]) <;> omega))
 
+/-- A byte above the buyer's entry that is none of the lamports a claim's payments and sweep move:
+the buyer's, the drop's four treasuries' and the asset's. -/
+def Off6 (c : ClaimAccounts) (sp : Splits) (x : UInt64) : Prop :=
+  c.buyer.toNat ≤ x.toNat ∧
+  (x.toNat < c.buyer.toNat + 72 ∨ c.buyer.toNat + 80 ≤ x.toNat) ∧
+  (x.toNat < c.treasury.toNat + 72 ∨ c.treasury.toNat + 80 ≤ x.toNat) ∧
+  (x.toNat < sp.t2.toNat + 72 ∨ sp.t2.toNat + 80 ≤ x.toNat) ∧
+  (x.toNat < sp.t3.toNat + 72 ∨ sp.t3.toNat + 80 ≤ x.toNat) ∧
+  (x.toNat < sp.t4.toNat + 72 ∨ sp.t4.toNat + 80 ≤ x.toNat) ∧
+  (x.toNat < c.asset.toNat + 72 ∨ c.asset.toNat + 80 ≤ x.toNat)
+
+/-- Two states the same at every such byte are the same at any one of them. -/
+theorem off6_eq {c : ClaimAccounts} {sp : Splits} {t b : SvmState}
+    (h : ∀ x : UInt64, c.buyer.toNat ≤ x.toNat →
+      (x.toNat < c.buyer.toNat + 72 ∨ c.buyer.toNat + 80 ≤ x.toNat) →
+      (x.toNat < c.treasury.toNat + 72 ∨ c.treasury.toNat + 80 ≤ x.toNat) →
+      (x.toNat < sp.t2.toNat + 72 ∨ sp.t2.toNat + 80 ≤ x.toNat) →
+      (x.toNat < sp.t3.toNat + 72 ∨ sp.t3.toNat + 80 ≤ x.toNat) →
+      (x.toNat < sp.t4.toNat + 72 ∨ sp.t4.toNat + 80 ≤ x.toNat) →
+      (x.toNat < c.asset.toNat + 72 ∨ c.asset.toNat + 80 ≤ x.toNat) → t.mem x = b.mem x)
+    {x : UInt64} (o : Off6 c sp x) : t.mem x = b.mem x :=
+  h x o.1 o.2.1 o.2.2.1 o.2.2.2.1 o.2.2.2.2.1 o.2.2.2.2.2.1 o.2.2.2.2.2.2
+
+/-- **The entries of the six accounts Core is given, but for their own lamports, are clear of every
+balance a claim's payments and sweep move**, whichever account the asset is: the sixth, or one past
+all the others. -/
+theorem _root_.LeanDrop.VerifyFrame.Layout.off_entry {s : SvmState} {c : ClaimAccounts} {sp : Splits}
+    (L : Layout s c sp) :
+    ∀ A ∈ [c.coreProg, c.asset, c.collection, c.auth, c.buyer, c.sysProg], ∀ x : UInt64,
+      A.toNat ≤ x.toNat → x.toNat < A.toNat + 88 →
+      (x.toNat < A.toNat + 72 ∨ A.toNat + 80 ≤ x.toNat) → Off6 c sp x := by
+  have l9 := L.sysAfter
+  have l6 := L.sysProg
+  obtain ⟨l1, l2, l3, l4, l5, -, l7, l8, m2, m3, m4, -⟩ := L
+  intro A hA x h1 h2 h3
+  simp only [List.mem_cons, List.mem_nil_iff, or_false] at hA
+  unfold Off6
+  rcases hA with rfl | rfl | rfl | rfl | rfl | rfl <;>
+    exact ⟨by clear l3 m2 m3 m4; omega, by clear l3 m2 m3 m4; omega, by clear m2 m3 m4; omega,
+      by clear l3 m3 m4; omega, by clear l3 m2 m4; omega, by clear l3 m2 m3; omega,
+      by clear l3 m2 m3 m4; omega⟩
+
+/-- **And so is the collection's entry**, its data and the room its data may grow by. -/
+theorem _root_.LeanDrop.VerifyFrame.Layout.off_coll {s : SvmState} {c : ClaimAccounts} {sp : Splits}
+    (L : Layout s c sp) (x : UInt64) (h1 : c.collection.toNat ≤ x.toNat)
+    (h2 : x.toNat < c.collection.toNat + lenOf s c.collection + 10336) : Off6 c sp x := by
+  have l9 := L.sysAfter
+  have l6 := L.sysProg
+  obtain ⟨l1, l2, l3, l4, l5, -, l7, l8, m2, m3, m4, -⟩ := L
+  unfold Off6
+  exact ⟨by clear l3 m2 m3 m4; omega, by clear l3 m2 m3 m4; omega, by clear m2 m3 m4; omega,
+    by clear l3 m3 m4; omega, by clear l3 m2 m4; omega, by clear l3 m2 m3; omega,
+    by clear l3 m2 m3 m4; omega⟩
+
 set_option maxHeartbeats 1000000 in
 /-- **The model of Metaplex Core accepts the call a claim makes**, under the world's conditions.
 `t` is the state the call is made in (`CreateCall`, from `u`, where `coreCreateSigned` began), and `b`
@@ -571,39 +640,22 @@ theorem createCall_accepts {c : ClaimAccounts} {data dataLen buf : UInt64} {r : 
       (x.toNat < sp.t4.toNat + 72 ∨ sp.t4.toNat + 80 ≤ x.toNat) →
       (x.toNat < c.asset.toNat + 72 ∨ c.asset.toNat + 80 ≤ x.toNat) → t.mem x = b.mem x :=
     fun x h0 h1 h2 h3 h4 h5 h6 => (hfr x (by omega)).trans (hbase x h0 h1 h2 h3 h4 h5 h6)
-  -- an address of the eight accounts' entries, up to Core's key, is off the other treasuries'
-  -- lamports when it is off the buyer's
-  have hoff : ∀ x : UInt64, c.buyer.toNat ≤ x.toNat → x.toNat < c.coreProg.toNat + 88 →
-      (x.toNat < c.buyer.toNat + 72 ∨ c.buyer.toNat + 80 ≤ x.toNat) →
-      (x.toNat < sp.t2.toNat + 72 ∨ sp.t2.toNat + 80 ≤ x.toNat) ∧
-      (x.toNat < sp.t3.toNat + 72 ∨ sp.t3.toNat + 80 ≤ x.toNat) ∧
-      (x.toNat < sp.t4.toNat + 72 ∨ sp.t4.toNat + 80 ≤ x.toNat) := by
-    intro x h0 h1 h2
-    refine ⟨?_, ?_, ?_⟩
-    · rcases m2 with e | ⟨e, -⟩
-      · rw [e]; exact h2
-      · omega
-    · rcases m3 with e | ⟨e, -⟩
-      · rw [e]; exact h2
-      · omega
-    · rcases m4 with e | ⟨e, -⟩
-      · rw [e]; exact h2
-      · omega
-  have hfb3 : ∀ x : UInt64, c.buyer.toNat ≤ x.toNat → x.toNat < c.coreProg.toNat + 88 →
-      (x.toNat < c.buyer.toNat + 72 ∨ c.buyer.toNat + 80 ≤ x.toNat) →
-      (x.toNat < c.treasury.toNat + 72 ∨ c.treasury.toNat + 80 ≤ x.toNat) →
-      (x.toNat < c.asset.toNat + 72 ∨ c.asset.toNat + 80 ≤ x.toNat) → t.mem x = b.mem x :=
-    fun x h0 hc h1 h2 h3 => by
-      obtain ⟨o2, o3, o4⟩ := hoff x h0 hc h1
-      exact hfb x h0 h1 h2 o2 o3 o4 h3
-  have hbase3 : ∀ x : UInt64, c.buyer.toNat ≤ x.toNat → x.toNat < c.coreProg.toNat + 88 →
-      (x.toNat < c.buyer.toNat + 72 ∨ c.buyer.toNat + 80 ≤ x.toNat) →
-      (x.toNat < c.treasury.toNat + 72 ∨ c.treasury.toNat + 80 ≤ x.toNat) →
-      (x.toNat < c.asset.toNat + 72 ∨ c.asset.toNat + 80 ≤ x.toNat) → u.mem x = b.mem x :=
-    fun x h0 hc h1 h2 h3 => by
-      obtain ⟨o2, o3, o4⟩ := hoff x h0 hc h1
-      exact hbase x h0 h1 h2 o2 o3 o4 h3
-  clear hoff
+  -- the six accounts' entries but for their lamports, and the collection's, are the base state's
+  have tE : ∀ A ∈ [c.coreProg, c.asset, c.collection, c.auth, c.buyer, c.sysProg], ∀ x : UInt64,
+      A.toNat ≤ x.toNat → x.toNat < A.toNat + 72 → t.mem x = b.mem x := fun A hA x h1 h2 =>
+    off6_eq hfb (L.off_entry A hA x h1 (by omega) (Or.inl h2))
+  have tL : ∀ A ∈ [c.coreProg, c.asset, c.collection, c.auth, c.buyer, c.sysProg], ∀ x : UInt64,
+      A.toNat + 80 ≤ x.toNat → x.toNat < A.toNat + 88 → t.mem x = b.mem x := fun A hA x h1 h2 =>
+    off6_eq hfb (L.off_entry A hA x (by omega) h2 (Or.inr h1))
+  have uE : ∀ A ∈ [c.coreProg, c.asset, c.collection, c.auth, c.buyer, c.sysProg], ∀ x : UInt64,
+      A.toNat ≤ x.toNat → x.toNat < A.toNat + 72 → u.mem x = b.mem x := fun A hA x h1 h2 =>
+    off6_eq hbase (L.off_entry A hA x h1 (by omega) (Or.inl h2))
+  have uL : ∀ A ∈ [c.coreProg, c.asset, c.collection, c.auth, c.buyer, c.sysProg], ∀ x : UInt64,
+      A.toNat + 80 ≤ x.toNat → x.toNat < A.toNat + 88 → u.mem x = b.mem x := fun A hA x h1 h2 =>
+    off6_eq hbase (L.off_entry A hA x (by omega) h2 (Or.inr h1))
+  have tC : ∀ x : UInt64, c.collection.toNat ≤ x.toNat →
+      x.toNat < c.collection.toNat + lenOf b c.collection + 10336 → t.mem x = b.mem x :=
+    fun x h1 h2 => off6_eq hfb (L.off_coll x h1 h2)
   -- the instruction's data: two zeros, the name and the URI with their lengths, a zero
   have hcv : createV1 name uri = ([0, 0] ++ (VerifyNames.le32 name.length ++ (name ++
       (VerifyNames.le32 uri.length ++ uri)))) ++ [0] := by
@@ -698,10 +750,7 @@ theorem createCall_accepts {c : ClaimAccounts} {data dataLen buf : UInt64} {r : 
   -- the program called is Core, and Core is as modelled
   have hcoreT : IsCore t (c.coreProg + 8) :=
     isCore_of_bytes (s := t) (t := b) (p := c.coreProg + 8) (q := c.coreProg + 8)
-      (fun i hi => hfb3 _ (by rw [VerifyNames.toNat_add_ofNat _ _ (by aw)]; aw)
-        (by rw [VerifyNames.toNat_add_ofNat _ _ (by aw)]; aw)
-        (by rw [VerifyNames.toNat_add_ofNat _ _ (by aw)]; aw)
-        (by rw [VerifyNames.toNat_add_ofNat _ _ (by aw)]; aw)
+      (fun i hi => tE c.coreProg (by simp) _ (by rw [VerifyNames.toNat_add_ofNat _ _ (by aw)]; aw)
         (by rw [VerifyNames.toNat_add_ofNat _ _ (by aw)]; aw)) hcore
   have hcoreKey : CoreModel.isCore t.mem inv.progKeyPtr = true := by
     rw [hpk]
@@ -750,62 +799,28 @@ theorem createCall_accepts {c : ClaimAccounts} {data dataLen buf : UInt64} {r : 
     rw [hmp]
     exact C.m5.key
   -- two addresses that are apart in the base state are apart where the call is made
-  have hsk : ∀ p q : UInt64, c.buyer.toNat ≤ p.toNat → c.buyer.toNat ≤ q.toNat →
-      p.toNat + 32 ≤ c.coreProg.toNat + 88 → q.toNat + 32 ≤ c.coreProg.toNat + 88 →
-      (∀ x : UInt64, p.toNat ≤ x.toNat → x.toNat < p.toNat + 32 →
-        (x.toNat < c.buyer.toNat + 72 ∨ c.buyer.toNat + 80 ≤ x.toNat) ∧
-        (x.toNat < c.treasury.toNat + 72 ∨ c.treasury.toNat + 80 ≤ x.toNat) ∧
-        (x.toNat < c.asset.toNat + 72 ∨ c.asset.toNat + 80 ≤ x.toNat)) →
-      (∀ x : UInt64, q.toNat ≤ x.toNat → x.toNat < q.toNat + 32 →
-        (x.toNat < c.buyer.toNat + 72 ∨ c.buyer.toNat + 80 ≤ x.toNat) ∧
-        (x.toNat < c.treasury.toNat + 72 ∨ c.treasury.toNat + 80 ≤ x.toNat) ∧
-        (x.toNat < c.asset.toNat + 72 ∨ c.asset.toNat + 80 ≤ x.toNat)) →
-      (SameKey t p q ↔ SameKey b p q) :=
-    fun p q hp hq hpw hqw hpo hqo => sameKey_congr (by omega) (by omega)
-      (fun x h1 h2 => hfb3 x (by omega) (by omega) (hpo x h1 h2).1 (hpo x h1 h2).2.1
-        (hpo x h1 h2).2.2)
-      (fun x h1 h2 => hfb3 x (by omega) (by omega) (hqo x h1 h2).1 (hqo x h1 h2).2.1
-        (hqo x h1 h2).2.2)
-  -- and off the lamports of the three, each account is as the base state has it
-  have reg : ∀ {st : SvmState}, (∀ x : UInt64, c.buyer.toNat ≤ x.toNat →
-        x.toNat < c.coreProg.toNat + 88 →
-        (x.toNat < c.buyer.toNat + 72 ∨ c.buyer.toNat + 80 ≤ x.toNat) →
-        (x.toNat < c.treasury.toNat + 72 ∨ c.treasury.toNat + 80 ≤ x.toNat) →
-        (x.toNat < c.asset.toNat + 72 ∨ c.asset.toNat + 80 ≤ x.toNat) → st.mem x = b.mem x) →
-      (∀ x : UInt64, c.buyer.toNat ≤ x.toNat → x.toNat < c.buyer.toNat + 72 → st.mem x = b.mem x) ∧
-      (∀ x : UInt64, c.auth.toNat ≤ x.toNat → x.toNat < c.auth.toNat + 88 → st.mem x = b.mem x) ∧
-      (∀ x : UInt64, c.collection.toNat ≤ x.toNat → x.toNat < c.asset.toNat + 72 →
-        st.mem x = b.mem x) ∧
-      (∀ x : UInt64, c.asset.toNat + 80 ≤ x.toNat → x.toNat < c.coreProg.toNat + 88 →
-        st.mem x = b.mem x) := by
-    intro st hst
-    exact ⟨fun x h1 h2 => hst x (by omega) (by omega) (by omega) (by omega) (by omega),
-      fun x h1 h2 => hst x (by omega) (by omega) (by omega) (by omega) (by omega),
-      fun x h1 h2 => hst x (by omega) (by omega) (by omega) (by omega) (by omega),
-      fun x h1 h2 => hst x (by omega) h2 (by omega) (by omega) (by omega)⟩
-  obtain ⟨-, -, tC, -⟩ := reg hfb3
-  obtain ⟨uB, -, uC, uA⟩ := reg hbase3
-  clear reg
+  have hkey : ∀ A ∈ [c.coreProg, c.asset, c.collection, c.auth, c.buyer, c.sysProg], ∀ x : UInt64,
+      (A + 8).toNat ≤ x.toNat → x.toNat < (A + 8).toNat + 32 → t.mem x = b.mem x := by
+    intro A hA x h1 h2
+    have hb := (Layout.six L A hA).2.1
+    have e : (A + 8).toNat = A.toNat + 8 := by aw
+    rw [e] at h1 h2
+    exact tE A hA x (by omega) (by omega)
+  have keyApart : ∀ A ∈ [c.coreProg, c.asset, c.collection, c.auth, c.buyer, c.sysProg],
+      ∀ B ∈ [c.coreProg, c.asset, c.collection, c.auth, c.buyer, c.sysProg],
+      ¬ SameKey b (AccountView.keyPtr A) (AccountView.keyPtr B) →
+      CoreModel.keyEq t.mem (A + 8) (B + 8) = false := fun A hA B hB hn =>
+    Bool.eq_false_iff.mpr fun hk => hn ((sameKey_congr (p := A + 8) (q := B + 8)
+      (by have := (Layout.six L A hA).2.1; aw) (by have := (Layout.six L B hB).2.1; aw)
+      (hkey A hA) (hkey B hB)).mp ((keyEq_iff t _ _).mp hk))
   have k01 : CoreModel.keyEq t.mem (c.asset + 8) (c.collection + 8) = false :=
-    Bool.eq_false_iff.mpr fun hk => d01 ((hsk (c.asset + 8) (c.collection + 8) (by aw) (by aw)
-      (by aw) (by aw)
-      (fun x h1 h2 => by revert h1 h2; aw) (fun x h1 h2 => by revert h1 h2; aw)).mp
-      ((keyEq_iff t _ _).mp hk))
+    keyApart c.asset (by simp) c.collection (by simp) d01
   have k03 : CoreModel.keyEq t.mem (c.asset + 8) (c.buyer + 8) = false :=
-    Bool.eq_false_iff.mpr fun hk => d03 ((hsk (c.asset + 8) (c.buyer + 8) (by aw) (by aw)
-      (by aw) (by aw)
-      (fun x h1 h2 => by revert h1 h2; aw) (fun x h1 h2 => by revert h1 h2; aw)).mp
-      ((keyEq_iff t _ _).mp hk))
+    keyApart c.asset (by simp) c.buyer (by simp) d03
   have k13 : CoreModel.keyEq t.mem (c.collection + 8) (c.buyer + 8) = false :=
-    Bool.eq_false_iff.mpr fun hk => d13 ((hsk (c.collection + 8) (c.buyer + 8) (by aw) (by aw)
-      (by aw) (by aw)
-      (fun x h1 h2 => by revert h1 h2; aw) (fun x h1 h2 => by revert h1 h2; aw)).mp
-      ((keyEq_iff t _ _).mp hk))
+    keyApart c.collection (by simp) c.buyer (by simp) d13
   have k23 : CoreModel.keyEq t.mem (c.auth + 8) (c.buyer + 8) = false :=
-    Bool.eq_false_iff.mpr fun hk => d23 ((hsk (c.auth + 8) (c.buyer + 8) (by aw) (by aw)
-      (by aw) (by aw)
-      (fun x h1 h2 => by revert h1 h2; aw) (fun x h1 h2 => by revert h1 h2; aw)).mp
-      ((keyEq_iff t _ _).mp hk))
+    keyApart c.auth (by simp) c.buyer (by simp) d23
   -- which of the accounts it was given the model takes for the asset, the collection and the payer
   have h0 : CoreModel.info? t.mem inv.infos (CoreModel.metaKey t.mem inv 0)
       = some (acct (buf + 168) c.asset LA sg0 wA') := by
@@ -862,7 +877,7 @@ theorem createCall_accepts {c : ClaimAccounts} {data dataLen buf : UInt64} {r : 
       ?_⟩, k03⟩, k01⟩, k13⟩, ?_⟩, ?_⟩, ?_⟩
     · rw [hdp, hendaddr]
       exact hlast
-    · rw [hwAdef, uC (c.asset + ABI.accIsWritableOffset) (by aw) (by aw)]
+    · rw [hwAdef, uE c.asset (by simp) (c.asset + ABI.accIsWritableOffset) (by aw) (by aw)]
       exact wA
     · unfold CoreModel.metaWritable
       rw [hmp, e0, C.m0.writable]
@@ -877,11 +892,11 @@ theorem createCall_accepts {c : ClaimAccounts} {data dataLen buf : UInt64} {r : 
         exact (lamports_congr (by omega) fun x h1 _ => hfr x (by omega)).trans hz
       · show LA = 0
         rw [hLA]
-        exact (readU64_congr (by aw) fun x h1 h2 => uA x (by revert h1; aw) (by revert h2; aw)).trans
+        exact (readU64_congr (by aw) fun x h1 h2 => uL c.asset (by simp) x (by revert h1; aw) (by revert h2; aw)).trans
           hnew.1
       · exact (isSystem_iff t _).mpr (isSystem_congr (s := t) (t := b) (p := c.asset + 40) (by aw)
-          (fun x h1 h2 => (tC x (by revert h1; aw) (by revert h2; aw)).symm) hnew.2)
-    · rw [hwCdef, uC (c.collection + ABI.accIsWritableOffset) (by aw) (by aw)]
+          (fun x h1 h2 => (tE c.asset (by simp) x (by revert h1; aw) (by revert h2; aw)).symm) hnew.2)
+    · rw [hwCdef, uE c.collection (by simp) (c.collection + ABI.accIsWritableOffset) (by aw) (by aw)]
       exact wC
     · unfold CoreModel.metaWritable
       rw [hmp]
@@ -892,13 +907,14 @@ theorem createCall_accepts {c : ClaimAccounts} {data dataLen buf : UInt64} {r : 
       simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq]
       refine ⟨⟨?_, ?_⟩, ?_⟩
       · rw [hpk]
-        exact (keyEq_iff t _ _).mpr ((hsk (c.collection + 40) (c.coreProg + 8) (by aw) (by aw)
-          (by aw) (by aw) (fun x h1 h2 => by revert h1 h2; aw)
-          (fun x h1 h2 => by revert h1 h2; aw)).mpr (hcc.sameKey hcore))
+        exact (keyEq_iff t _ _).mpr ((sameKey_congr (p := c.collection + 40) (q := c.coreProg + 8)
+          (by aw) (by aw)
+          (fun x h1 h2 => tE c.collection (by simp) x (by revert h1; aw) (by revert h2; aw))
+          (hkey c.coreProg (by simp))).mpr (hcc.sameKey hcore))
       · show (49 : UInt64) ≤ LC
         apply UInt64.le_iff_toNat_le.mpr
         rw [hLC, readU64_congr (s := u) (t := b) (by aw) fun x h1 h2 =>
-          uC x (by revert h1; aw) (by revert h2; aw)]
+          uL c.collection (by simp) x (by revert h1; aw) (by revert h2; aw)]
         show 49 ≤ _
         omega
       · exact (tC _ (by aw) (by aw)).trans h5
@@ -908,10 +924,10 @@ theorem createCall_accepts {c : ClaimAccounts} {data dataLen buf : UInt64} {r : 
       rw [C.m2.signer]
       rfl
     · rw [hk2]
-      exact (keyEq_iff t _ _).mpr ((hsk (c.auth + 8) (c.collection + 88 + 1) (by aw) (by aw)
-        (by aw) (by aw) (fun x h1 h2 => by revert h1 h2; aw)
-        (fun x h1 h2 => by revert h1 h2; aw)).mpr hauth)
-    · rw [hwBdef, uB (c.buyer + ABI.accIsWritableOffset) (by aw) (by aw)]
+      exact (keyEq_iff t _ _).mpr ((sameKey_congr (p := c.auth + 8) (q := c.collection + 88 + 1)
+        (by aw) (by aw) (hkey c.auth (by simp))
+        (fun x h1 h2 => tC x (by revert h1; aw) (by revert h1 h2; aw))).mpr hauth)
+    · rw [hwBdef, uE c.buyer (by simp) (c.buyer + ABI.accIsWritableOffset) (by aw) (by aw)]
       exact wB
     · unfold CoreModel.metaWritable
       rw [hmp]
@@ -1267,41 +1283,25 @@ theorem mint_goes {c : ClaimAccounts} {number r : UInt64} {b t : SvmState}
         W.collection_buyer W.auth_buyer hzu hpu
   refine runs_bind hcall ?_
   -- what Core, as modelled, made (`coreCreateSigned_made`): the check passes on it
-  have hoff : ∀ x : UInt64, c.buyer.toNat + 80 ≤ x.toNat → x.toNat < c.coreProg.toNat + 88 →
-      (x.toNat < sp.t2.toNat + 72 ∨ sp.t2.toNat + 80 ≤ x.toNat) ∧
-      (x.toNat < sp.t3.toNat + 72 ∨ sp.t3.toNat + 80 ≤ x.toNat) ∧
-      (x.toNat < sp.t4.toNat + 72 ∨ sp.t4.toNat + 80 ≤ x.toNat) := by
-    intro x h0 h1
-    refine ⟨?_, ?_, ?_⟩
-    · rcases m2 with e | ⟨e, -⟩ <;> omega
-    · rcases m3 with e | ⟨e, -⟩ <;> omega
-    · rcases m4 with e | ⟨e, -⟩ <;> omega
-  have uB : ∀ x : UInt64, c.buyer.toNat ≤ x.toNat → x.toNat < c.buyer.toNat + 72 →
-      u.mem x = b.mem x := fun x h1 h2 => hbu x (by omega) (by omega) (by omega)
-        (by rcases m2 with e | ⟨e, -⟩ <;> omega) (by rcases m3 with e | ⟨e, -⟩ <;> omega)
-        (by rcases m4 with e | ⟨e, -⟩ <;> omega) (by omega)
-  have uAu : ∀ x : UInt64, c.auth.toNat ≤ x.toNat → x.toNat < c.auth.toNat + 88 →
-      u.mem x = b.mem x := fun x h1 h2 => hbu x (by omega) (by omega) (by omega)
-        (hoff x (by omega) (by omega)).1 (hoff x (by omega) (by omega)).2.1
-        (hoff x (by omega) (by omega)).2.2 (by omega)
-  have uC : ∀ x : UInt64, c.collection.toNat ≤ x.toNat → x.toNat < c.asset.toNat + 72 →
-      u.mem x = b.mem x := fun x h1 h2 => hbu x (by omega) (by omega) (by omega)
-        (hoff x (by omega) (by omega)).1 (hoff x (by omega) (by omega)).2.1
-        (hoff x (by omega) (by omega)).2.2 (by omega)
-  have uA : ∀ x : UInt64, c.asset.toNat + 80 ≤ x.toNat → x.toNat < c.coreProg.toNat + 88 →
-      u.mem x = b.mem x := fun x h1 h2 => hbu x (by omega) (by omega) (by omega)
-        (hoff x (by omega) (by omega)).1 (hoff x (by omega) (by omega)).2.1
-        (hoff x (by omega) (by omega)).2.2 (by omega)
+  have uE : ∀ A ∈ [c.coreProg, c.asset, c.collection, c.auth, c.buyer, c.sysProg], ∀ x : UInt64,
+      A.toNat ≤ x.toNat → x.toNat < A.toNat + 72 → u.mem x = b.mem x := fun A hA x h1 h2 =>
+    off6_eq hbu (L.off_entry A hA x h1 (by omega) (Or.inl h2))
+  have hkey : ∀ A ∈ [c.coreProg, c.asset, c.collection, c.auth, c.buyer, c.sysProg], ∀ x : UInt64,
+      (A + 8).toNat ≤ x.toNat → x.toNat < (A + 8).toNat + 32 → u.mem x = b.mem x := by
+    intro A hA x h1 h2
+    have hb := (Layout.six L A hA).2.1
+    have e : (A + 8).toNat = A.toNat + 8 := by aw
+    rw [e] at h1 h2
+    exact uE A hA x (by omega) (by omega)
   have hcoreU : IsCore u (AccountView.keyPtr c.coreProg) :=
     isCore_of_bytes (s := u) (t := b) (p := c.coreProg + 8) (q := c.coreProg + 8)
-      (fun i hi => uA _ (by rw [VerifyNames.toNat_add_ofNat _ _ (by aw)]; aw)
+      (fun i hi => uE c.coreProg (by simp) _ (by rw [VerifyNames.toNat_add_ofNat _ _ (by aw)]; aw)
         (by rw [VerifyNames.toNat_add_ofNat _ _ (by aw)]; aw)) W.core
   have hdistU : ¬ SameKey u (AccountView.keyPtr c.auth) (AccountView.keyPtr c.buyer) :=
     fun hk => W.auth_buyer ((sameKey_congr (p := c.auth + 8) (q := c.buyer + 8) (by aw) (by aw)
-      (fun x h1 h2 => uAu x (by revert h1; aw) (by revert h2; aw))
-      (fun x h1 h2 => uB x (by revert h1; aw) (by revert h2; aw))).mp hk)
+      (hkey c.auth (by simp)) (hkey c.buyer (by simp))).mp hk)
   have hfitsU : CollectionFits u c.collection :=
-    (W.fits.of_frame (by omega) fun x h1 h2 _ => uC x (by omega) (by omega)).1
+    (W.fits.of_frame (by omega) fun x h1 h2 _ => off6_eq hbu (L.off_coll x (by omega) (by omega))).1
   have M := coreCreateSigned_made hcall hmu (by omega) Lu ⟨by omega, by omega⟩ r0 r1 r2 r3 r4 r5
     hbytes hdl hcoreU hdistU hfitsU
   have lu5 := Lu.asset
@@ -1933,28 +1933,32 @@ theorem digitsUpTo_eq : ∀ (fuel n : Nat), n < 10 ^ (fuel + 1) →
 theorem digits_eq (n : UInt64) : Ready.digits n = (decimal n.toNat).length :=
   digitsUpTo_eq 19 n.toNat (Nat.lt_trans n.toNat_lt (by decide))
 
-/-- A good claim's own checks passed, finding the accounts `c` and the other treasuries `sp`, leaving
-a state `t`; and the world's conditions hold of them. -/
+/-- A good claim's own checks passed, finding the accounts `c`, the other treasuries `sp`, the entry
+`last` those follow and the new assets past the first `xs`, leaving a state `t`; and the world's
+conditions hold of them. -/
 theorem ready_checked {r : UInt64} {s : SvmState} {a0 : AccountView} {n : UInt64}
     {progId ixPtr : Ptr} {ixLen : UInt64}
     (h : Ready.claimReady r s a0 n progId ixPtr ixLen = true) :
-    ∃ (c : ClaimAccounts) (sp : Splits) (last : AccountView) (t : SvmState),
-      Ready.claimChecks a0 n progId ixPtr ixLen s = .ok (c, sp, last) t ∧
-      (Ready.sizesAreSolanas s c sp && Ready.inputIsLow c && Ready.stackHasRoom s &&
-        Ready.stackIsBelowInput s c && Ready.prefixesFit s c && Ready.buyerHasThePrice s c sp &&
-        Ready.buyerHasTheRent r s c sp && Ready.nothingOverflows s c sp && Ready.assetIsNew s c &&
-        Ready.collectionIsCores s c && Ready.collectionIsACollection s c &&
-        Ready.collectionAuthority s c && Ready.collectionFits s c && Ready.countsNotFull s c &&
-        Ready.buyerIsWritable s c && Ready.treasuriesAreWritable s c sp &&
-        Ready.assetIsWritable s c && Ready.collectionIsWritable s c &&
-        Ready.distinctAddresses s c sp last && Ready.assetSigned s c && Ready.buyerIsAWallet s c &&
-        Ready.buyerStaysRentExempt r s c sp && Ready.treasuriesStayRentExempt r s c sp) = true := by
+    ∃ (c : ClaimAccounts) (sp : Splits) (last : AccountView) (xs : List AccountView) (t : SvmState),
+      Ready.claimChecks a0 n progId ixPtr ixLen s = .ok (c, sp, last, xs) t ∧
+      (Ready.sizesAreSolanas s c sp && Ready.extrasAreSolanas s c last && Ready.inputIsLow c &&
+        Ready.stackHasRoom s && Ready.stackIsBelowInput s c && Ready.prefixesFit s c &&
+        Ready.treasuriesAreADrops s c xs && Ready.dropHasRoom s c xs &&
+        Ready.walletHasRoom s c last xs && Ready.buyerHasThePrice r s c sp xs &&
+        Ready.buyerHasTheRent r s c sp xs && Ready.nothingOverflows r s c sp xs &&
+        Ready.assetIsNew s c && Ready.extrasAreNew s xs && Ready.collectionIsCores s c &&
+        Ready.collectionIsACollection s c && Ready.collectionAuthority s c &&
+        Ready.collectionFits s c && Ready.countsNotFull s c xs && Ready.buyerIsWritable s c &&
+        Ready.treasuriesAreWritable s c sp && Ready.assetIsWritable s c &&
+        Ready.extrasAreWritable s xs && Ready.collectionIsWritable s c &&
+        Ready.distinctAddresses s c sp last xs && Ready.assetSigned s c && Ready.buyerIsAWallet s c &&
+        Ready.buyerStaysRentExempt r s c sp xs && Ready.treasuriesStayRentExempt r s c sp) = true := by
   unfold Ready.claimReady Ready.checked? at h
   cases hk : Ready.claimChecks a0 n progId ixPtr ixLen s with
   | ok cs t =>
     rw [hk] at h
-    obtain ⟨c, sp, last⟩ := cs
-    exact ⟨c, sp, last, t, rfl, h⟩
+    obtain ⟨c, sp, last, xs⟩ := cs
+    exact ⟨c, sp, last, xs, t, rfl, h⟩
   | err e t =>
     rw [hk] at h
     exact absurd h Bool.false_ne_true
@@ -1971,19 +1975,20 @@ theorem allPairs_pairwise {α : Type} {p : α → α → Bool} :
 tests them: no two of the seven that are full entries in every claim hold the same address, and when
 the treasury is not the buyer, no two of all eight. -/
 theorem ready_apart {s : SvmState} {c : ClaimAccounts} {sp : Splits} {last : AccountView}
-    (h : Ready.distinctAddresses s c sp last = true) :
+    {xs : List AccountView} (h : Ready.distinctAddresses s c sp last xs = true) :
     [c.buyer, c.drop, c.auth, c.collection, c.asset, c.sysProg, c.coreProg].Pairwise
       (fun p q => ¬ SameKey s (AccountView.keyPtr p) (AccountView.keyPtr q)) ∧
     (c.treasury ≠ c.buyer →
       [c.buyer, c.drop, c.auth, c.treasury, c.collection, c.asset, c.sysProg, c.coreProg].Pairwise
         (fun p q => ¬ SameKey s (AccountView.keyPtr p) (AccountView.keyPtr q))) := by
-  have hp0 : (Ready.entries c sp last).Pairwise
+  have hp0 : (Ready.entries c sp last xs).Pairwise
       (fun p q => ¬ SameKey s (AccountView.keyPtr p) (AccountView.keyPtr q)) :=
     (allPairs_pairwise h).imp fun {p q} hpq hk => by
       rw [(keyEq_iff s _ _).mpr hk] at hpq
       exact absurd hpq (by decide)
   unfold Ready.entries at hp0
-  have hp := (hp0.sublist (List.sublist_append_left _ _)).sublist (List.sublist_append_left _ _)
+  have hp := ((hp0.sublist (List.sublist_append_left _ _)).sublist
+    (List.sublist_append_left _ _)).sublist (List.sublist_append_left _ _)
   clear hp0
   by_cases hown : c.treasury = c.buyer
   · rw [hown, beq_self_eq_true] at hp
@@ -1996,13 +2001,13 @@ theorem ready_apart {s : SvmState} {c : ClaimAccounts} {sp : Splits} {last : Acc
 /-- The world's conditions that are not about lamports, from `Ready.claimReady`'s tests of them and
 the claim's own checks. -/
 theorem ready_good {s : SvmState} {a0 : AccountView} {progId : Ptr} {c : ClaimAccounts}
-    {sp : Splits} {last : AccountView} (hc : ClaimChecked s a0 progId c)
+    {sp : Splits} {last : AccountView} {xs : List AccountView} (hc : ClaimChecked s a0 progId c)
     (hnew : Ready.assetIsNew s c = true) (hcc : Ready.collectionIsCores s c = true)
     (hk : Ready.collectionIsACollection s c = true) (hauth : Ready.collectionAuthority s c = true)
-    (hfits : Ready.collectionFits s c = true) (hcnt : Ready.countsNotFull s c = true)
+    (hfits : Ready.collectionFits s c = true) (hcnt : Ready.countsNotFull s c xs = true)
     (hwb : Ready.buyerIsWritable s c = true) (hwa : Ready.assetIsWritable s c = true)
     (hwc : Ready.collectionIsWritable s c = true)
-    (hdis : Ready.distinctAddresses s c sp last = true) : Good s c := by
+    (hdis : Ready.distinctAddresses s c sp last xs = true) : Good s c := by
   obtain ⟨P7, -⟩ := ready_apart hdis
   obtain ⟨hb, P6⟩ := List.pairwise_cons.mp P7
   obtain ⟨-, P5⟩ := List.pairwise_cons.mp P6
@@ -2010,8 +2015,8 @@ theorem ready_good {s : SvmState} {a0 : AccountView} {progId : Ptr} {c : ClaimAc
   obtain ⟨hcl, -⟩ := List.pairwise_cons.mp P4
   unfold Ready.assetIsNew at hnew
   simp only [Bool.and_eq_true, beq_iff_eq] at hnew
-  unfold Ready.countsNotFull at hcnt
-  simp only [Bool.and_eq_true, bne_iff_ne, ne_eq] at hcnt
+  unfold Ready.countsNotFull Ready.nfts at hcnt
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hcnt
   exact
     { system := hc.system
       core := hc.core
@@ -2028,28 +2033,117 @@ theorem ready_good {s : SvmState} {a0 : AccountView} {progId : Ptr} {c : ClaimAc
         unfold Ready.collectionFits at hfits
         have h := of_decide_eq_true hfits
         exact h
-      counts := hcnt
+      counts := ⟨fun e => by
+          have h1 : (s.readU32 (collCounts s (AccountView.dataPtr c.collection))).toNat
+              + (xs.length + 1) ≤ 4294967295 := hcnt.1
+          rw [e] at h1
+          have : (4294967295 : UInt32).toNat = 4294967295 := rfl
+          omega,
+        fun e => by
+          have h1 : (s.readU32 (collCounts s (AccountView.dataPtr c.collection) + 4)).toNat
+              + (xs.length + 1) ≤ 4294967295 := hcnt.2
+          rw [e] at h1
+          have : (4294967295 : UInt32).toNat = 4294967295 := rfl
+          omega⟩
       asset_collection := fun h => hcl c.asset (by simp) h.symm
       asset_buyer := fun h => hb c.asset (by simp) h.symm
       collection_buyer := fun h => hb c.collection (by simp) h.symm
       auth_buyer := fun h => hb c.auth (by simp) h.symm }
 
+/-- `nextAsset` passes on an entry that follows, is a full entry and signed. -/
+theorem nextAsset_of {prev a : AccountView} {s : SvmState} (hf : Follows s prev a) (hfull : Full s a)
+    (hsg : Signed s a) : nextAsset prev s = .ok a s := by
+  have hn : nextDistinct prev s = .ok a s := by
+    unfold nextDistinct
+    refine ok_bind hf (ok_bind ((AccountView.requireNonDup_ok_iff _ _ _ _).mpr ⟨hfull, rfl⟩) rfl)
+  have hsg' : (s.readU8 (a + ABI.accIsSignerOffset) != 0) = true := by simpa [Signed] using hsg
+  have hi : AccountView.isSigner a s = .ok true s := by
+    rw [← hsg']; rfl
+  unfold nextAsset
+  exact ok_bind hn (ok_bind hi (ok_bind (require_true _ _ rfl) rfl))
+
+/-- **What `Ready.signedSized` tests**: none of the full, signed entries that follow `prev`, one after
+another, as many as `k`, has more than 10 MiB of data. -/
+theorem signedSized_spec (s : SvmState) : ∀ (k : Nat) (prev : AccountView) (ys : List AccountView),
+    ys.length ≤ k → AssetsFrom s prev ys → Ready.signedSized s k prev = true →
+    ∀ A ∈ ys, lenOf s A ≤ 10485760 := by
+  intro k
+  induction k with
+  | zero =>
+    intro prev ys hl _ _ A hA
+    cases ys with
+    | nil => exact absurd hA List.not_mem_nil
+    | cons _ _ => simp at hl
+  | succ k ih =>
+    intro prev ys hl hys h A hA
+    cases ys with
+    | nil => exact absurd hA List.not_mem_nil
+    | cons a rest =>
+      obtain ⟨hf, hfull, hsg, hrest⟩ := hys
+      unfold Ready.signedSized at h
+      rw [nextAsset_of hf hfull hsg] at h
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+      simp only [List.mem_cons] at hA
+      rcases hA with rfl | hA
+      · exact h.1
+      · exact ih a rest (by simp at hl; omega) hrest h.2 A hA
+
+/-- `skipEntries` goes, in a state, to the entry `k` entries on (`Skips`). -/
+theorem skipEntries_of_skips {s : SvmState} : ∀ (k : Nat) (acc r : AccountView) (j : UInt64),
+    j.toNat = k → Skips s acc k r → skipEntries acc j s = .ok r s := by
+  intro k
+  induction k with
+  | zero =>
+    intro acc r j hj h
+    have hj0 : j = 0 := UInt64.toNat_inj.mp (by rw [hj]; rfl)
+    subst hj0
+    obtain rfl := h
+    unfold skipEntries
+    rfl
+  | succ k ih =>
+    intro acc r j hj h
+    obtain ⟨e, hf, hrest⟩ := h
+    have hj0 : ¬ j = 0 := fun h0 => by rw [h0] at hj; cases hj
+    have h1n : (1 : UInt64).toNat = 1 := rfl
+    have hj' : (j - 1).toNat = k := by
+      rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by rw [h1n]; omega)), h1n]
+      omega
+    unfold skipEntries
+    rw [dif_neg hj0]
+    exact ok_bind hf (ih e r (j - 1) hj' hrest)
+
+/-- The entry the drop's other treasuries' entries follow is one entry. -/
+theorem lastFixed_unique {s : SvmState} {c : ClaimAccounts} {l l' : AccountView}
+    (h : LastFixed s c l) (h' : LastFixed s c l') : l = l' := by
+  rcases h with ⟨hl0, rfl⟩ | ⟨hl0, hf, -, -⟩ <;> rcases h' with ⟨hl0', rfl⟩ | ⟨hl0', hf', -, -⟩
+  · rfl
+  · exact absurd hl0 hl0'
+  · exact absurd hl0' hl0
+  · exact hf.unique hf'
+
 /-- The machine's conditions, from `Ready.claimReady`'s tests of them: they are
 `LeanDrop.VerifyFrame.Setting`. -/
-theorem ready_setting {s : SvmState} {c : ClaimAccounts} {sp : Splits}
-    (h1 : Ready.sizesAreSolanas s c sp = true)
+theorem ready_setting {s : SvmState} {c : ClaimAccounts} {sp : Splits} {last : AccountView}
+    (h1 : Ready.sizesAreSolanas s c sp = true) (h5 : Ready.extrasAreSolanas s c last = true)
+    (hlast : LastFixed s c last)
     (h2 : Ready.inputIsLow c = true) (h3 : Ready.stackHasRoom s = true)
-    (h4 : Ready.stackIsBelowInput s c = true) : Setting s c sp :=
-  ⟨fun A hA => of_decide_eq_true (List.all_eq_true.mp h1 A hA), of_decide_eq_true h2,
-    of_decide_eq_true h3, of_decide_eq_true h4⟩
+    (h4 : Ready.stackIsBelowInput s c = true) : Setting s c sp := by
+  refine ⟨fun A hA => of_decide_eq_true (List.all_eq_true.mp h1 A hA), of_decide_eq_true h2,
+    of_decide_eq_true h3, of_decide_eq_true h4, ?_⟩
+  intro ys hys ⟨last', prev, hlf, hsk, haf⟩ A hA
+  obtain rfl := lastFixed_unique hlf hlast
+  unfold Ready.extrasAreSolanas at h5
+  rw [skipEntries_of_skips _ last' prev _ rfl hsk] at h5
+  exact signedSized_spec s 4 prev ys hys haf h5 A hA
 
 /-- **`Ready.distinctAddresses` is `DistinctAccounts`** of a claim's eight accounts, on the machine a
 claim runs on: no two full entries of the input's first eight hold the same address. (The fourth entry
 is the treasury's own, and then the test compared it with the other seven; or it is a reference back
 to the buyer, which is not a full entry.) -/
 theorem ready_distinct {s : SvmState} {a0 : AccountView} {progId : Ptr} {c : ClaimAccounts}
-    {sp : Splits} {last : AccountView} (hc : ClaimChecked s a0 progId c) (hs : Setting s c sp)
-    (hdis : Ready.distinctAddresses s c sp last = true) : DistinctAccounts s a0 8 := by
+    {sp : Splits} {last : AccountView} {xs : List AccountView} (hc : ClaimChecked s a0 progId c)
+    (hs : Setting s c sp)
+    (hdis : Ready.distinctAddresses s c sp last xs = true) : DistinctAccounts s a0 8 := by
   obtain ⟨P7, P8⟩ := ready_apart hdis
   obtain ⟨fourth, f3, f4, hcase⟩ := hc.fourth
   have hbuyer : c.buyer = a0 := hc.buyer.1
@@ -2086,18 +2180,20 @@ theorem ready_distinct {s : SvmState} {a0 : AccountView} {progId : Ptr} {c : Cla
 /-- The eight accounts are laid out one after another, from their checks alone (the part of
 `LeanDrop.VerifyFrame.layout_low` that is not about the other treasuries). -/
 theorem layout_eight {s : SvmState} {a0 : AccountView} {progId : Ptr} {c : ClaimAccounts}
-    {sp : Splits} (hc : ClaimChecked s a0 progId c) (hs : Setting s c sp) :
+    {sp : Splits} (hc : ClaimChecked s a0 progId c)
+    (hsizes : ∀ A ∈ [c.buyer, c.auth, c.treasury, c.collection, c.asset, c.sysProg, c.coreProg,
+      sp.t2, sp.t3, sp.t4], (s.readU64 (A + ABI.accDataLenOffset)).toNat ≤ 10485760)
+    (hlow : c.buyer.toNat ≤ 2 ^ 48) :
     Layout s c ⟨c.buyer, c.buyer, c.buyer⟩ ∧
       c.coreProg.toNat + lenOf s c.coreProg + 10343 < 2 ^ 49 := by
-  have z1 := hs.sizes c.buyer (by simp)
-  have z3 := hs.sizes c.auth (by simp)
-  have z4 := hs.sizes c.treasury (by simp)
-  have z5 := hs.sizes c.collection (by simp)
-  have z6 := hs.sizes c.asset (by simp)
-  have z7 := hs.sizes c.sysProg (by simp)
-  have z8 := hs.sizes c.coreProg (by simp)
+  have z1 := hsizes c.buyer (by simp)
+  have z3 := hsizes c.auth (by simp)
+  have z4 := hsizes c.treasury (by simp)
+  have z5 := hsizes c.collection (by simp)
+  have z6 := hsizes c.asset (by simp)
+  have z7 := hsizes c.sysProg (by simp)
+  have z8 := hsizes c.coreProg (by simp)
   have z2 : lenOf s c.drop = 560 := by rw [hc.open_drop.size]; rfl
-  have hlow := hs.low
   have b1 := follows_bounds hc.drop.1 hc.buyer.2 (by omega)
   have b2 := follows_bounds hc.auth.1 hc.drop.2 (by omega)
   rcases hc.treasury with ⟨f3, full3, f4⟩ | ⟨hown, fourth, f3, -, hcoll⟩
@@ -2106,17 +2202,17 @@ theorem layout_eight {s : SvmState} {a0 : AccountView} {progId : Ptr} {c : Claim
     have b5 := follows_bounds hc.asset.1 hc.collection (by omega)
     have b6 := follows_bounds hc.sysProg.1 hc.asset.2 (by omega)
     have b7 := follows_bounds hc.coreProg.1 hc.sysProg.2 (by omega)
-    exact ⟨⟨by omega, by omega, Or.inr ⟨by omega, by omega⟩, by omega, by omega, by omega, by omega,
-      by omega, Or.inl rfl, Or.inl rfl, Or.inl rfl, fun h => absurd rfl h, fun h => absurd rfl h,
-      fun h => absurd rfl h⟩, by omega⟩
+    exact ⟨⟨by omega, by omega, Or.inr ⟨by omega, by omega⟩, by omega, by omega, Or.inl (by omega),
+      by omega, by omega, Or.inl rfl, Or.inl rfl, Or.inl rfl, fun h => absurd rfl h,
+      fun h => absurd rfl h, fun h => absurd rfl h, by omega⟩, by omega⟩
   · have b3 := follows_bounds f3 hc.auth.2 (by omega)
     have b4 : c.collection.toNat = fourth.toNat + 8 := by rw [hcoll]; aw
     have b5 := follows_bounds hc.asset.1 hc.collection (by omega)
     have b6 := follows_bounds hc.sysProg.1 hc.asset.2 (by omega)
     have b7 := follows_bounds hc.coreProg.1 hc.sysProg.2 (by omega)
-    exact ⟨⟨by omega, by omega, Or.inl (by rw [hown]), by omega, by omega, by omega, by omega,
-      by omega, Or.inl rfl, Or.inl rfl, Or.inl rfl, fun h => absurd rfl h, fun h => absurd rfl h,
-      fun h => absurd rfl h⟩, by omega⟩
+    exact ⟨⟨by omega, by omega, Or.inl (by rw [hown]), by omega, by omega, Or.inl (by omega),
+      by omega, by omega, Or.inl rfl, Or.inl rfl, Or.inl rfl, fun h => absurd rfl h,
+      fun h => absurd rfl h, fun h => absurd rfl h, by omega⟩, by omega⟩
 
 /-- **A walk read in one state is a walk in another that is the same above the buyer's entry**, when
 the entries are low in the address space and of no more than 10 MiB of data, and the drop's records
@@ -2249,7 +2345,7 @@ theorem claim_finds_its_split (a0 : AccountView) (n : UInt64) (progId ixPtr : Pt
   subst ht''
   refine ⟨c, sp', hc, fun hs => ?_⟩
   -- where the eight accounts are
-  obtain ⟨L8, hlo⟩ := layout_eight hc hs
+  obtain ⟨L8, hlo⟩ := layout_eight hc hs.sizes hs.low
   have l1 := L8.drop
   have l2 := L8.auth
   have l4 := L8.collection
@@ -2314,16 +2410,18 @@ theorem claim_finds_its_split (a0 : AccountView) (n : UInt64) (progId ixPtr : Pt
 
 /-- **What `Ready.claimReady` says, taken apart.** (a) Each of the claim's own checks went through,
 in the order `LeanDrop.claim` runs them and each from the state the one before left: the accounts
-(`ClaimChecked`), the drop's numbers, the time, the allowlist, the limit per wallet and the drop's
-other treasuries, which are as the state the claim began in has them (`SplitChecked`). (b) The
-machine is one a claim runs on (`Setting`), the drop's prefixes fit (`Lengths`), the world is as a
-claim needs it (`Good`), and the tests of the lamports, of the treasuries' being writable and of the
-accounts' addresses are `true`. -/
+(`ClaimChecked`), the drop's numbers, the time, the allowlist, the limit per wallet, the drop's
+other treasuries, which are as the state the claim began in has them (`SplitChecked`), and the new
+assets past the first, `xs`, which are too (`ExtrasChecked`, on a drop with one to four treasuries).
+(b) The machine is one a claim runs on (`Setting`), the drop's prefixes fit (`Lengths`), the world is
+as a claim needs it (`Good`), and the tests of the counts, the lamports, of the treasuries' and the new
+assets' accounts and of the accounts' addresses are `true`. -/
 theorem ready_parts {r : UInt64} {s : SvmState} {a0 : AccountView} {n : UInt64}
     {progId ixPtr : Ptr} {ixLen : UInt64}
     (hready : Ready.claimReady r s a0 n progId ixPtr ixLen = true) :
     ∃ (c : ClaimAccounts) (sp : Splits) (number newCollected : UInt64) (sw sa t : SvmState)
-      (found : Ptr × UInt64 × AccountView),
+      (found : Ptr × UInt64 × AccountView) (prev : AccountView) (ex : Extras)
+      (xs : List AccountView),
       claimAccounts a0 progId s = .ok c s ∧ ClaimChecked s a0 progId c ∧
       claimStep (s.readU64 (AccountView.dataPtr c.drop + offMinted))
         (s.readU64 (AccountView.dataPtr c.drop + offCap))
@@ -2336,21 +2434,34 @@ theorem ready_parts {r : UInt64} {s : SvmState} {a0 : AccountView} {n : UInt64}
         ((sa.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 - 1) sa = .ok found t ∧
       splitAccounts c found.2.2 (sa.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 t
         = .ok sp t ∧
+      skipEntries found.2.2 ((sa.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 - 1) t
+        = .ok prev t ∧
+      extraAssets c prev (n - ((if (sa.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 == 0
+          then 8 else 9) + ((sa.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 - 1))) t
+        = .ok ex t ∧
+      xs = extraList ex (n - ((if (sa.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 == 0
+          then 8 else 9) + ((sa.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 - 1))) ∧
+      sa.readU32 (AccountView.dataPtr c.drop + offLimit)
+        = s.readU32 (AccountView.dataPtr c.drop + offLimit) ∧
+      sa.readU8 (AccountView.dataPtr c.drop + offTreasuries)
+        = s.readU8 (AccountView.dataPtr c.drop + offTreasuries) ∧
       SplitChecked s c sp ∧
       Setting s c sp ∧ Lengths s (AccountView.dataPtr c.drop) ∧ Good s c ∧
-      Ready.buyerHasThePrice s c sp = true ∧ Ready.buyerHasTheRent r s c sp = true ∧
-      Ready.nothingOverflows s c sp = true ∧ Ready.treasuriesAreWritable s c sp = true ∧
-      Ready.distinctAddresses s c sp found.2.2 = true ∧
-      (((s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 = 0 ∧
-          found.2.2 = c.coreProg) ∨
-        ((s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 ≠ 0 ∧
-          Follows s c.coreProg found.2.2 ∧ Full s found.2.2 ∧
-          s.readU64 (found.2.2 + ABI.accDataLenOffset) = receiptSize)) ∧
-      SplitFrom s c found.2.2 (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 sp := by
-  obtain ⟨c, sp, last0, t, hk, hw⟩ := ready_checked hready
+      Ready.treasuriesAreADrops s c xs = true ∧ Ready.dropHasRoom s c xs = true ∧
+      Ready.walletHasRoom s c found.2.2 xs = true ∧
+      Ready.buyerHasThePrice r s c sp xs = true ∧ Ready.buyerHasTheRent r s c sp xs = true ∧
+      Ready.nothingOverflows r s c sp xs = true ∧ Ready.extrasAreNew s xs = true ∧
+      Ready.countsNotFull s c xs = true ∧ Ready.treasuriesAreWritable s c sp = true ∧
+      Ready.extrasAreWritable s xs = true ∧
+      Ready.distinctAddresses s c sp found.2.2 xs = true ∧
+      LastFixed s c found.2.2 ∧
+      SplitFrom s c found.2.2 (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 sp ∧
+      xs.length = (n - fixedOf s c).toNat ∧ xs.length ≤ 4 ∧
+      (fixedOf s c).toNat + xs.length = n.toNat ∧
+      (xs ≠ [] → ExtrasChecked s c n xs) := by
+  obtain ⟨c, sp, last0, xs0, t, hk, hw⟩ := ready_checked hready
   simp only [Bool.and_eq_true] at hw
-  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨g1, g2⟩, g3⟩, g4⟩, g5⟩, g6⟩, g7⟩, g8⟩, g9⟩, g10⟩, g11⟩, g12⟩, g13⟩,
-    g14⟩, g15⟩, g16⟩, g17⟩, g18⟩, g19⟩, -⟩, -⟩, -⟩, -⟩ := hw
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨g1, g2⟩, g3⟩, g4⟩, g5⟩, g6⟩, g7⟩, g8⟩, g9⟩, g10⟩, g11⟩, g12⟩, g13⟩, g14⟩, g15⟩, g16⟩, g17⟩, g18⟩, g19⟩, g20⟩, g21⟩, g22⟩, g23⟩, g24⟩, g25⟩, g26⟩, g27⟩, g28⟩, g29⟩ := hw
   unfold Ready.claimChecks at hk
   obtain ⟨c', s1, h1, h⟩ := bind_ok hk
   obtain ⟨rfl, hc⟩ := claimAccounts_ok _ _ _ _ _ h1
@@ -2375,21 +2486,31 @@ theorem ready_parts {r : UInt64} {s : SvmState} {a0 : AccountView} {n : UInt64}
   obtain ⟨sp', t'', hsplit, h⟩ := bind_ok h
   obtain ⟨ht'', hsf⟩ := splitAccounts_ok hsplit
   subst ht''
+  obtain ⟨lastT, tB, hskip, h⟩ := bind_ok h
+  obtain ⟨htB, hsk⟩ := skipEntries_ok _ _ _ _ _ _ rfl hskip
+  have htB' := htB.symm
+  subst htB'
+  obtain ⟨ex, tC, hextra, h⟩ := bind_ok h
+  obtain ⟨htC, hex⟩ := extraAssets_ok hextra
+  subst htC
   obtain ⟨he, -⟩ := pure_ok h
   simp only [Prod.mk.injEq] at he
-  obtain ⟨rfl, rfl, rfl⟩ := he
-  -- the machine, and where the eight accounts are
-  have hs := ready_setting g1 g2 g3 g4
-  obtain ⟨L8, hlo⟩ := layout_eight hc hs
+  obtain ⟨rfl, rfl, rfl, rfl⟩ := he
+  -- the sizes, and where the eight accounts are
+  have hsizes : ∀ A ∈ [c'.buyer, c'.auth, c'.treasury, c'.collection, c'.asset, c'.sysProg,
+      c'.coreProg, sp'.t2, sp'.t3, sp'.t4], lenOf s A ≤ 10485760 :=
+    fun A hA => of_decide_eq_true (List.all_eq_true.mp g1 A hA)
+  have hlow : c'.buyer.toNat ≤ 2 ^ 48 := of_decide_eq_true g3
+  have hroom : 9672 ≤ s.stackSp.toNat := of_decide_eq_true g4
+  have hstack : s.stackSp.toNat ≤ c'.buyer.toNat := of_decide_eq_true g5
+  obtain ⟨L8, hlo⟩ := layout_eight (sp := sp') hc hsizes hlow
   have l1 := L8.drop
   have l2 := L8.auth
   have l4 := L8.collection
   have l5 := L8.asset
-  have l6 := L8.sysProg
   have l7 := L8.coreProg
   have l8 := L8.top
-  have hroom := hs.room
-  have hstack := hs.stack
+  have l9 := L8.sysAfter
   have hlt := c'.auth.toNat_lt
   have hd := dataPtr_toNat (A := c'.drop) (by omega)
   -- the checks before the other treasuries' write only to the stack, below the accounts
@@ -2412,52 +2533,140 @@ theorem ready_parts {r : UInt64} {s : SvmState} {a0 : AccountView} {n : UInt64}
   have ecnt : sa.readU8 (AccountView.dataPtr c'.drop + offTreasuries)
       = s.readU8 (AccountView.dataPtr c'.drop + offTreasuries) :=
     hupa _ (by show _ ≤ (c'.drop + 88 + 452).toNat; aw)
+  -- the entry the other treasuries follow
+  have hlast : LastFixed s c' last := by
+    rcases walletRule_run hrule with ⟨hl0, -, hr, -⟩ |
+      ⟨receipt, count, hl0, -, hfol, hfull, hrc, -, hr, -⟩
+    · simp only [Prod.mk.injEq] at hr
+      unfold LastFixed
+      rw [← elim]
+      exact Or.inl ⟨hl0, hr.2.2⟩
+    · simp only [Prod.mk.injEq] at hr
+      unfold LastFixed
+      rw [hr.2.2, ← elim]
+      have hfol' : Follows s c'.coreProg receipt :=
+        (follows_of_frame hupa (by omega) (by omega)).mp hfol
+      have b := follows_bounds hfol' hc.coreProg.2 (by have := hsizes c'.coreProg (by simp); omega)
+      refine Or.inr ⟨hl0, hfol', (hupa receipt (by omega)).symm.trans hfull, ?_⟩
+      rw [← (receiptCount_run hrc).2.2.1]
+      exact readU64_congr (by aw) fun y hy _ => (hupa y (by revert hy; aw)).symm
+  have z8 := hsizes c'.coreProg (by simp)
+  have hb : Full s last ∧ lenOf s last ≤ 10485760 ∧ c'.buyer.toNat ≤ last.toNat ∧
+      last.toNat + 94464927 < 2 ^ 64 := by
+    rcases hlast with ⟨-, rfl⟩ | ⟨-, hf, hfull, hsize⟩
+    · exact ⟨hc.coreProg.2, z8, by omega, by omega⟩
+    · have b := follows_bounds hf hc.coreProg.2 (by omega)
+      have : lenOf s last = 8 := by rw [hsize]; rfl
+      exact ⟨hfull, by omega, by omega, by omega⟩
   -- the other treasuries, as the state the claim began in has them
-  have hafter : (((s.readU32 (AccountView.dataPtr c'.drop + offLimit)).toUInt64 = 0 ∧
-          last = c'.coreProg) ∨
-        ((s.readU32 (AccountView.dataPtr c'.drop + offLimit)).toUInt64 ≠ 0 ∧
-          Follows s c'.coreProg last ∧ Full s last ∧
-          s.readU64 (last + ABI.accDataLenOffset) = receiptSize)) ∧
-      SplitFrom s c' last (s.readU8 (AccountView.dataPtr c'.drop + offTreasuries)).toUInt64 sp' := by
-    have hlast : ((s.readU32 (AccountView.dataPtr c'.drop + offLimit)).toUInt64 = 0 ∧
-          last = c'.coreProg) ∨
-        ((s.readU32 (AccountView.dataPtr c'.drop + offLimit)).toUInt64 ≠ 0 ∧
-          Follows s c'.coreProg last ∧ Full s last ∧
-          s.readU64 (last + ABI.accDataLenOffset) = receiptSize) := by
-      rcases walletRule_run hrule with ⟨hl0, -, hr, -⟩ |
-        ⟨receipt, count, hl0, -, hfol, hfull, hrc, -, hr, -⟩
-      · simp only [Prod.mk.injEq] at hr
-        rw [← elim]
-        exact Or.inl ⟨hl0, hr.2.2⟩
-      · simp only [Prod.mk.injEq] at hr
-        rw [hr.2.2, ← elim]
-        have hfol' : Follows s c'.coreProg receipt :=
-          (follows_of_frame hupa (by omega) (by omega)).mp hfol
-        have b := follows_bounds hfol' hc.coreProg.2 (by have := hs.sizes c'.coreProg (by simp); omega)
-        refine Or.inr ⟨hl0, hfol', (hupa receipt (by omega)).symm.trans hfull, ?_⟩
-        rw [← (receiptCount_run hrc).2.2.1]
-        exact readU64_congr (by aw) fun y hy _ => (hupa y (by revert hy; aw)).symm
-    refine ⟨hlast, ?_⟩
+  have hsf' : SplitFrom s c' last (s.readU8 (AccountView.dataPtr c'.drop + offTreasuries)).toUInt64
+      sp' := by
     rw [← ecnt]
-    have z8 := hs.sizes c'.coreProg (by simp)
-    have hb : Full s last ∧ lenOf s last ≤ 10485760 ∧ c'.buyer.toNat ≤ last.toNat ∧
-        last.toNat + 4 * 10496103 < 2 ^ 64 := by
-      rcases hlast with ⟨-, rfl⟩ | ⟨-, hf, hfull, hsize⟩
-      · exact ⟨hc.coreProg.2, z8, by omega, by omega⟩
-      · have b := follows_bounds hf hc.coreProg.2 (by omega)
-        have : lenOf s last = 8 := by rw [hsize]; rfl
-        exact ⟨hfull, by omega, by omega, by omega⟩
     exact splitFrom_of_frame hsf hup ⟨by omega, by omega⟩
-      ⟨hs.sizes sp'.t2 (by simp), hs.sizes sp'.t3 (by simp), hs.sizes sp'.t4 (by simp)⟩
-      hb.2.2.1 hb.2.2.2 (fun _ => hb.2.1)
-  have hsp : SplitChecked s c' sp' := ⟨⟨last, hafter.1, hafter.2⟩⟩
+      ⟨hsizes sp'.t2 (by simp), hsizes sp'.t3 (by simp), hsizes sp'.t4 (by simp)⟩
+      hb.2.2.1 (by omega) (fun _ => hb.2.1)
+  have hsp : SplitChecked s c' sp' := ⟨⟨last, hlast, hsf'⟩⟩
+  have hs : Setting s c' sp' := ready_setting g1 g2 hlast g3 g4 g5
   have hl : Lengths s (AccountView.dataPtr c'.drop) := by
-    unfold Ready.prefixesFit at g5
-    simp only [Bool.and_eq_true, decide_eq_true_eq] at g5
-    exact ⟨g5.1, g5.2⟩
-  exact ⟨c', sp', number, newCollected, sw, sa, t', (rd, nc, last), h1, hc, hstep, hwin, hallow,
-    hrule, hsplit, hsp, hs, hl, ready_good hc g9 g10 g11 g12 g13 g14 g15 g17 g18 g19, g6, g7, g8,
-    g16, g19, hafter.1, hafter.2⟩
+    unfold Ready.prefixesFit at g6
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at g6
+    exact ⟨g6.1, g6.2⟩
+  -- how many new assets past the first: the accounts past a claim of one's, up to four
+  have hfixed : (if ((sa.readU32 (AccountView.dataPtr c'.drop + offLimit)).toUInt64 == 0) = true
+      then (8 : UInt64) else 9) + ((sa.readU8 (AccountView.dataPtr c'.drop + offTreasuries)).toUInt64 - 1)
+      = fixedOf s c' := by
+    unfold fixedOf; rw [elim, ecnt]
+  have hmore : (n - fixedOf s c').toNat ≤ 4 ∧
+      (fixedOf s c').toNat + (n - fixedOf s c').toNat = n.toNat := by
+    have hsmall := fixedOf_small s c'
+    have h4 : (fixedOf s c' + 4).toNat = (fixedOf s c').toNat + 4 := by
+      rw [UInt64.toNat_add]; exact Nat.mod_eq_of_lt (by have : (4 : UInt64).toNat = 4 := rfl; omega)
+    have hb : fixedOf s c' ≤ n ∧ n ≤ fixedOf s c' + 4 := by
+      rw [← hfixed]
+      rcases walletRule_run hrule with ⟨hl0, hn, -, -⟩ | ⟨-, -, hl0, hn, -⟩
+      · have hl0' : ((sa.readU32 (AccountView.dataPtr c'.drop + offLimit)).toUInt64 == 0) = true := by
+          simpa using hl0
+        rw [hl0']; exact hn
+      · have hl0' : ((sa.readU32 (AccountView.dataPtr c'.drop + offLimit)).toUInt64 == 0) = false := by
+          simpa using hl0
+        rw [hl0']; exact hn
+    have b1 := UInt64.le_iff_toNat_le.mp hb.1
+    have b2 := UInt64.le_iff_toNat_le.mp hb.2
+    rw [UInt64.toNat_sub_of_le _ _ hb.1]
+    omega
+  have hxs : Ready.extrasOf ex (n - ((if ((sa.readU32 (AccountView.dataPtr c'.drop + offLimit)).toUInt64
+      == 0) = true then (8 : UInt64) else 9)
+        + ((sa.readU8 (AccountView.dataPtr c'.drop + offTreasuries)).toUInt64 - 1)))
+      = extraList ex (n - fixedOf s c') := by
+    rw [hfixed]; rfl
+  have hxs2 : extraList ex (n - ((if ((sa.readU32 (AccountView.dataPtr c'.drop + offLimit)).toUInt64
+      == 0) = true then (8 : UInt64) else 9)
+        + ((sa.readU8 (AccountView.dataPtr c'.drop + offTreasuries)).toUInt64 - 1)))
+      = extraList ex (n - fixedOf s c') := by
+    rw [hfixed]
+  have hlen := extraList_length ex (n - fixedOf s c')
+  refine ⟨c', sp', number, newCollected, sw, sa, t', (rd, nc, last), lastT, ex, _, h1, hc, hstep,
+    hwin, hallow, hrule, hsplit, hskip, hextra, rfl, elim, ecnt, hsp, hs, hl,
+    ready_good hc g13 g15 g16 g17 g18 g19 g20 g22 g24 g25, g7, g8, g9, g10, g11, g12, g14, g19, g21,
+    g23, g25, hlast, hsf', ?_, ?_, ?_, ?_⟩
+  · rw [hxs2, hlen]; omega
+  · rw [hxs2, hlen]; omega
+  · rw [hxs2, hlen]; omega
+  · -- the new assets past the first are the ones the checks describe of `s`
+    intro hne
+    rw [hxs2] at hne ⊢
+    rw [hxs] at g7
+    rw [hfixed] at hex
+    have hc14 : 1 ≤ (s.readU8 (AccountView.dataPtr c'.drop + offTreasuries)).toNat ∧
+        (s.readU8 (AccountView.dataPtr c'.drop + offTreasuries)).toNat ≤ 4 := by
+      unfold Ready.treasuriesAreADrops Ready.treasuries at g7
+      simp only [Bool.or_eq_true, List.isEmpty_iff, Bool.and_eq_true, decide_eq_true_eq] at g7
+      rcases g7 with h0 | h0
+      · exact absurd h0 hne
+      · exact h0
+    obtain ⟨hc1, hc4⟩ := hc14
+    have hcU1 : 1 ≤ (s.readU8 (AccountView.dataPtr c'.drop + offTreasuries)).toUInt64.toNat := by
+      rw [UInt8.toNat_toUInt64]; exact hc1
+    have hcU4 : (s.readU8 (AccountView.dataPtr c'.drop + offTreasuries)).toUInt64.toNat ≤ 4 := by
+      rw [UInt8.toNat_toUInt64]; exact hc4
+    rw [ecnt] at hsk
+    have hwalk := hsf'.walk
+    have hol := others_length
+      (count := (s.readU8 (AccountView.dataPtr c'.drop + offTreasuries)).toUInt64) sp' hcU1 hcU4
+    have hsz : Sized s last ((others (s.readU8 (AccountView.dataPtr c'.drop + offTreasuries)).toUInt64
+        sp').length + 1) := by
+      refine sized_of_walk _ last hwalk (fun _ => hb.2.1) (fun p hp => ?_)
+      rcases others_mem hp with rfl | rfl | rfl
+      · exact hsizes sp'.t2 (by simp)
+      · exact hsizes sp'.t3 (by simp)
+      · exact hsizes sp'.t4 (by simp)
+    rw [hol] at hsz
+    have hk3 : ((s.readU8 (AccountView.dataPtr c'.drop + offTreasuries)).toUInt64 - 1).toNat ≤ 3 := by
+      rw [← hol]
+      unfold others
+      split
+      · split
+        · split <;> simp
+        · simp
+      · simp
+    have hsk' : Skips s last ((s.readU8 (AccountView.dataPtr c'.drop + offTreasuries)).toUInt64 - 1).toNat
+        lastT := by
+      refine skips_of_frame hup _ last lastT hb.2.2.1 ?_
+        (Sized.mono ((s.readU8 (AccountView.dataPtr c'.drop + offTreasuries)).toUInt64 - 1).toNat last
+          hsz) hsk
+      exact near_bound hk3 hb.2.2.2
+    have hpos : c'.buyer.toNat ≤ lastT.toNat ∧ lastT.toNat + 62976618 < 2 ^ 64 ∧
+        (Full s lastT → lenOf s lastT ≤ 10485760) := by
+      have := hb.2.2.2
+      have hb2 := hb.2.2.1
+      generalize ((s.readU8 (AccountView.dataPtr c'.drop + offTreasuries)).toUInt64 - 1).toNat = k
+        at hk3 hsk' hsz
+      obtain ⟨p1, p2, p3⟩ := Skips.near k last lastT hsk' hsz (near_bound hk3 this)
+      exact ⟨Nat.le_trans hb2 p1, near_bound2 hk3 this p2, p3⟩
+    refine ⟨⟨last, lastT, hlast, hsk', ?_⟩, by rw [hlen]; omega, by rw [hlen]; omega⟩
+    refine assetsFrom_of_frame hup _ lastT hpos.1 (by rw [hlen]; omega) hpos.2.2
+      (fun ys hys hy => ?_) hex
+    exact hs.extras ys (by rw [hlen] at hys; omega) ⟨last, lastT, hlast, hsk', hy⟩
 
 /-- What `Ready` says the buyer pays is what the proofs call it (`paidAll`). -/
 theorem paid_eq (s : SvmState) (c : ClaimAccounts) (sp : Splits) :
@@ -2479,6 +2688,1316 @@ theorem ready_payee {s : SvmState} {c : ClaimAccounts} {A : AccountView} {a : UI
   rw [if_neg hA] at ho'
   exact ⟨by simpa [Ready.writable, Writable] using hw', ho'⟩
 
+/-! ## What one NFT leaves, with both models
+
+A claim of more than one NFT runs `payAndMint` once for each, the second from the state the first left
+and so on. To run the next one forward, what each leaves must be known: `payAndMint_made` says it, of
+any state where the accounts are laid out as a claim's are, with the asset either the sixth account or
+one of the new assets past it. -/
+
+/-- **The drop's entry is clear of every balance a claim's payments and sweep move.** -/
+theorem _root_.LeanDrop.VerifyFrame.Layout.off_drop {s : SvmState} {c : ClaimAccounts} {sp : Splits}
+    (L : Layout s c sp) (x : UInt64) (h1 : c.drop.toNat ≤ x.toNat)
+    (h2 : x.toNat < c.drop.toNat + 10896) : Off6 c sp x := by
+  have l9 := L.sysAfter
+  have l6 := L.sysProg
+  obtain ⟨l1, l2, l3, l4, l5, -, l7, l8, m2, m3, m4, -⟩ := L
+  unfold Off6
+  exact ⟨by clear l3 m2 m3 m4; omega, by clear l3 m2 m3 m4; omega, by clear m2 m3 m4; omega,
+    by clear l3 m3 m4; omega, by clear l3 m2 m4; omega, by clear l3 m2 m3; omega,
+    by clear l3 m2 m3 m4; omega⟩
+
+/-- `claimStep` reads nothing of the state: what it gives in one, it gives in any. -/
+theorem claimStep_any {m cap price col : UInt64} {r : UInt64 × UInt64} {s s' : SvmState}
+    (t : SvmState) (h : claimStep m cap price col s = .ok r s') :
+    claimStep m cap price col t = .ok r t := by
+  unfold claimStep at h ⊢
+  obtain ⟨_, s1, h1, k1⟩ := bind_ok h
+  obtain ⟨hlt, rfl⟩ := require_ok h1
+  obtain ⟨v, s2, h2, k2⟩ := bind_ok k1
+  obtain ⟨hv, rfl⟩ := checkedAdd64_ok h2
+  obtain ⟨rfl, rfl⟩ := pure_ok k2
+  obtain ⟨v', h', hv'⟩ := checkedAdd64_succeeds col price t (by have := v.toNat_lt; omega)
+  have hvv : v' = v := UInt64.toNat_inj.mp (by rw [hv', hv])
+  subst hvv
+  exact ok_bind (require_true _ _ hlt) (ok_bind h' rfl)
+
+/-- What the model of Core takes for an asset of `N` bytes, when it fits in 64 bits as a number, is
+that number. -/
+theorem cost_eq (r : UInt64) (N : Nat) (hN : N + 128 < 2 ^ 64)
+    (h : (128 + N) * r.toNat + CoreModel.assetFee.toNat < 2 ^ 64) :
+    (CoreModel.rent r N.toUInt64 + CoreModel.assetFee).toNat
+      = (128 + N) * r.toNat + CoreModel.assetFee.toNat := by
+  have e : (128 + N.toUInt64 : UInt64).toNat = 128 + N := by
+    rw [UInt64.toNat_add]
+    show ((128 : UInt64).toNat + (UInt64.ofNat N).toNat) % 2 ^ 64 = _
+    rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (show N < 2 ^ 64 by omega)]
+    have h128 : (128 : UInt64).toNat = 128 := rfl
+    rw [h128]; exact Nat.mod_eq_of_lt (by omega)
+  unfold CoreModel.rent
+  rw [UInt64.toNat_add, UInt64.toNat_mul, e]
+  have hm : (128 + N) * r.toNat % 2 ^ 64 = (128 + N) * r.toNat := Nat.mod_eq_of_lt (by omega)
+  rw [hm]
+  exact Nat.mod_eq_of_lt h
+
+set_option maxHeartbeats 4000000 in
+/-- **What one `payAndMint` leaves, with both models**, in any state `t` where the accounts are laid
+out as a claim's are (`Layout`, whichever the asset is), the stack is below them with room, the drop's
+prefixes fit, and the world is as a claim needs it (`Good`): the same other programs; at most 1880
+bytes more of the stack; every byte of the accounts that is none of the balances the payments and the
+sweep move, nor in the asset's entry past its address, nor one of the collection's two counts, as it
+was; the buyer holding what it held and what was at the asset's address, less what it paid the
+treasuries and what Core took; each treasury that is not the buyer its amount more; and the
+collection's two counts one more each. -/
+theorem payAndMint_made_of {c : ClaimAccounts} {sp : Splits} {number price r : UInt64}
+    {t t' : SvmState}
+    (h : payAndMint c sp number price t = .ok () t') (L : Layout t c sp)
+    (hroom : 1880 ≤ t.stackSp.toNat) (hstack : t.stackSp.toNat ≤ c.buyer.toNat)
+    (hl : Lengths t (AccountView.dataPtr c.drop))
+    (hsm : SystemModelled t) (hcm : CoreModelled r t)
+    (hsysW : IsSystem t (AccountView.keyPtr c.sysProg)) (hcoreW : IsCore t (AccountView.keyPtr c.coreProg))
+    (hdistW : ¬ SameKey t (AccountView.keyPtr c.auth) (AccountView.keyPtr c.buyer))
+    (hfitsW : CollectionFits t c.collection) :
+    t'.cpiHandler = t.cpiHandler ∧ t'.stackSp.toNat ≤ t.stackSp.toNat ∧
+      t.stackSp.toNat ≤ t'.stackSp.toNat + 1880 ∧
+      (∀ x : UInt64, Off6 c sp x →
+        (x.toNat < c.asset.toNat + 40 ∨ c.asset.toNat + 10336 ≤ x.toNat) →
+        (x.toNat < (collCounts t (AccountView.dataPtr c.collection)).toNat ∨
+          (collCounts t (AccountView.dataPtr c.collection)).toNat + 8 ≤ x.toNat) →
+        t'.mem x = t.mem x) ∧
+      (t'.readU64 (c.buyer + ABI.accLamportsOffset)).toNat + paidAll t c sp price
+        + (CoreModel.rent r (75
+            + ((t.readU8 (AccountView.dataPtr c.drop + offNameLen)).toNat
+              + (decimal number.toNat).length)
+            + ((t.readU8 (AccountView.dataPtr c.drop + offUriLen)).toNat
+              + (decimal number.toNat).length + 5)).toUInt64 + CoreModel.assetFee).toNat
+        = (t.readU64 (c.buyer + ABI.accLamportsOffset)).toNat
+          + (t.readU64 (c.asset + ABI.accLamportsOffset)).toNat ∧
+      (c.treasury ≠ c.buyer → (t'.readU64 (c.treasury + ABI.accLamportsOffset)).toNat
+        = (t.readU64 (c.treasury + ABI.accLamportsOffset)).toNat
+          + (restIn t (AccountView.dataPtr c.drop) price).toNat) ∧
+      (sp.t2 ≠ c.buyer → (t'.readU64 (sp.t2 + ABI.accLamportsOffset)).toNat
+        = (t.readU64 (sp.t2 + ABI.accLamportsOffset)).toNat
+          + (cutIn t (AccountView.dataPtr c.drop) price 1).toNat) ∧
+      (sp.t3 ≠ c.buyer → (t'.readU64 (sp.t3 + ABI.accLamportsOffset)).toNat
+        = (t.readU64 (sp.t3 + ABI.accLamportsOffset)).toNat
+          + (cutIn t (AccountView.dataPtr c.drop) price 2).toNat) ∧
+      (sp.t4 ≠ c.buyer → (t'.readU64 (sp.t4 + ABI.accLamportsOffset)).toNat
+        = (t.readU64 (sp.t4 + ABI.accLamportsOffset)).toNat
+          + (cutIn t (AccountView.dataPtr c.drop) price 3).toNat) ∧
+      (t'.readU32 (collCounts t (AccountView.dataPtr c.collection))).toNat
+        = (t.readU32 (collCounts t (AccountView.dataPtr c.collection))).toNat + 1 ∧
+      (t'.readU32 (collCounts t (AccountView.dataPtr c.collection) + 4)).toNat
+        = (t.readU32 (collCounts t (AccountView.dataPtr c.collection) + 4)).toNat + 1 ∧
+      t'.readU64 (c.asset + ABI.accLamportsOffset)
+        = CoreModel.rent r (75
+            + ((t.readU8 (AccountView.dataPtr c.drop + offNameLen)).toNat
+              + (decimal number.toNat).length)
+            + ((t.readU8 (AccountView.dataPtr c.drop + offUriLen)).toNat
+              + (decimal number.toNat).length + 5)).toUInt64 + CoreModel.assetFee ∧
+      (t.readU64 (c.asset + ABI.accDataLenOffset) = 0 ∧ IsSystem t (AccountView.ownerPtr c.asset)) ∧
+      (IsCore t (AccountView.ownerPtr c.collection) ∧ t.mem (AccountView.dataPtr c.collection) = 5) ∧
+      SameKey t (AccountView.keyPtr c.auth) (AccountView.dataPtr c.collection + 1) ∧
+      (∀ x : UInt64, Off6 c sp x →
+        (x.toNat < c.asset.toNat + 40 ∨ c.asset.toNat + 88 + (75
+            + ((t.readU8 (AccountView.dataPtr c.drop + offNameLen)).toNat
+              + (decimal number.toNat).length)
+            + ((t.readU8 (AccountView.dataPtr c.drop + offUriLen)).toNat
+              + (decimal number.toNat).length + 5)) ≤ x.toNat) →
+        (x.toNat < (collCounts t (AccountView.dataPtr c.collection)).toNat ∨
+          (collCounts t (AccountView.dataPtr c.collection)).toNat + 8 ≤ x.toNat) →
+        t'.mem x = t.mem x) := by
+  have L' := L
+  have l1 := L.drop
+  have l2 := L.auth
+  have l4 := L.collection
+  have l5 := L.asset
+  have l7 := L.coreProg
+  have l8 := L.top
+  have l9 := L.sysAfter
+  have la := L.asset_fits
+  have hlt := c.auth.toNat_lt
+  have hd := dataPtr_toNat (A := c.drop) (by omega)
+  obtain ⟨t0, hmint, hsp1, hsp2, -, ht1, ht2, ht3, ht4, hpaid, -, hfr, hh0⟩ :=
+    payAndMint_moves_to_mint h L (by omega) hstack hsysW hsm
+  have hfr6 : ∀ x : UInt64, Off6 c sp x → t0.mem x = t.mem x := fun x o =>
+    hfr x (by have := o.1; omega) o.2.1 o.2.2.1 o.2.2.2.1 o.2.2.2.2.1 o.2.2.2.2.2.1 o.2.2.2.2.2.2
+  have hdrop : ∀ x : UInt64, c.drop.toNat ≤ x.toNat → x.toNat < c.drop.toNat + 648 →
+      t0.mem x = t.mem x := fun x h1 h2 => hfr6 x (L.off_drop x h1 (by omega))
+  have e9 : (AccountView.dataPtr c.drop + offNameLen).toNat = c.drop.toNat + 97 := by
+    show (c.drop + 88 + 9).toNat = _; aw
+  have e10 : (AccountView.dataPtr c.drop + offUriLen).toNat = c.drop.toNat + 98 := by
+    show (c.drop + 88 + 10).toNat = _; aw
+  have e112 : (AccountView.dataPtr c.drop + offName).toNat = c.drop.toNat + 200 := by
+    show (c.drop + 88 + 112).toNat = _; aw
+  have e144 : (AccountView.dataPtr c.drop + offUri).toNat = c.drop.toNat + 232 := by
+    show (c.drop + 88 + 144).toNat = _; aw
+  have hn := hl.name
+  have hu := hl.uri
+  have r9 : t0.readU8 (AccountView.dataPtr c.drop + offNameLen)
+      = t.readU8 (AccountView.dataPtr c.drop + offNameLen) := hdrop _ (by omega) (by omega)
+  have r10 : t0.readU8 (AccountView.dataPtr c.drop + offUriLen)
+      = t.readU8 (AccountView.dataPtr c.drop + offUriLen) := hdrop _ (by omega) (by omega)
+  obtain ⟨u, v, accs, data, dataLen, hcall, hchk, hspu, haccs, hupu, r0, r1, r2, r3, r4, r5, hbytes,
+    hhu, hdatapos, hdl⟩ := mint_run hmint (hl.of_frame r9 r10) (by omega) (by omega)
+  obtain ⟨hspv, hhv⟩ := coreCreateSigned_took hcall (by omega)
+  obtain ⟨hsps, hhs, hfrs⟩ := VerifyMinted.checkMinted_frame hchk (by omega)
+  rw [r9, r10,
+    VerifyNames.readBytes_eq_of_mem_eq (s := t0) (t := t)
+      (a := AccountView.dataPtr c.drop + offName) (by omega)
+      fun x h1 h2 => hdrop x (by omega) (by omega),
+    VerifyNames.readBytes_eq_of_mem_eq (s := t0) (t := t)
+      (a := AccountView.dataPtr c.drop + offUri) (by omega)
+      fun x h1 h2 => hdrop x (by omega) (by omega)] at hbytes
+  obtain ⟨name, hname⟩ : ∃ name, name = t.readBytes (AccountView.dataPtr c.drop + offName)
+      (t.readU8 (AccountView.dataPtr c.drop + offNameLen)).toNat ++ decimal number.toNat := ⟨_, rfl⟩
+  obtain ⟨uri, huri⟩ : ∃ uri, uri = t.readBytes (AccountView.dataPtr c.drop + offUri)
+      (t.readU8 (AccountView.dataPtr c.drop + offUriLen)).toNat ++ decimal number.toNat
+      ++ dotJson := ⟨_, rfl⟩
+  rw [← hname, ← huri] at hbytes
+  have hnl : name.length = (t.readU8 (AccountView.dataPtr c.drop + offNameLen)).toNat
+      + (decimal number.toNat).length := by
+    rw [hname, List.length_append, VerifyNames.readBytes_length]
+  have hul : uri.length = (t.readU8 (AccountView.dataPtr c.drop + offUriLen)).toNat
+      + (decimal number.toNat).length + 5 := by
+    rw [huri, List.length_append, List.length_append, VerifyNames.readBytes_length]
+    rfl
+  have hdec := VerifyNames.decimal_length number.toNat_lt
+  -- the state the call begins in, against `t`
+  have hpu : ∀ x : UInt64, Off6 c sp x → u.mem x = t.mem x := fun x o =>
+    (hupu x (by have := o.1; omega)).trans (hfr6 x o)
+  have Lu : Layout u c ⟨c.buyer, c.buyer, c.buyer⟩ :=
+    Layout.of_lamports L fun x h0 g1 g2 g3 g4 g5 g6 => hpu x ⟨h0, g1, g2, g3, g4, g5, g6⟩
+  have hkey : ∀ A ∈ [c.coreProg, c.asset, c.collection, c.auth, c.buyer, c.sysProg], ∀ x : UInt64,
+      (A + 8).toNat ≤ x.toNat → x.toNat < (A + 8).toNat + 32 → u.mem x = t.mem x := by
+    intro A hA x h1 h2
+    have hb := (Layout.six L A hA).2.1
+    have e : (A + 8).toNat = A.toNat + 8 := by aw
+    rw [e] at h1 h2
+    exact hpu x (L.off_entry A hA x (by omega) (by omega) (Or.inl (by omega)))
+  have hk88 := (Layout.six L c.coreProg (by simp)).2.1
+  have hcoreU : IsCore u (AccountView.keyPtr c.coreProg) :=
+    isCore_of_frame hcoreW (by omega)
+      fun x h1 h2 => hkey c.coreProg (by simp) x (by revert h1; aw) (by revert h2; aw)
+  have hdistU : ¬ SameKey u (AccountView.keyPtr c.auth) (AccountView.keyPtr c.buyer) :=
+    fun hk => hdistW ((sameKey_congr (p := c.auth + 8) (q := c.buyer + 8) (by aw) (by aw)
+      (hkey c.auth (by simp)) (hkey c.buyer (by simp))).mp hk)
+  obtain ⟨hfitsU, hcntU⟩ := CollectionFits.of_frame (t := u) hfitsW (by omega)
+    fun x h1 h2 _ => hpu x (L.off_coll x (by omega) (by omega))
+  have hcw := hfitsW.counts_within (by omega)
+  have AM := coreCreateSigned_made (r := r) hcall (hcm.of_handler (hhu.trans hh0)) (by omega) Lu
+    ⟨by omega, by omega⟩ r0 r1 r2 r3 r4 r5 hbytes hdl hcoreU hdistU hfitsU
+  obtain ⟨⟨-, wlen, wsys⟩, ⟨wcore, wkey⟩, wauth, wpaid, -, -, -, mlam, mbuyer, mminted, mheld,
+    mframe⟩ := AM
+  rw [hnl, hul] at mlam
+  rw [hcntU] at mminted mheld mframe
+  rw [hnl, hul] at mbuyer wpaid mframe
+  -- from the call to the end: the check writes only below where the call's stack ends
+  have hvs : ∀ x : UInt64, c.buyer.toNat ≤ x.toNat → t'.mem x = v.mem x :=
+    fun x hx => hfrs x (Or.inr (by omega))
+  -- the call leaves every byte off the asset's entry, the buyer's lamports and the counts
+  have hvu : ∀ x : UInt64, c.buyer.toNat ≤ x.toNat →
+      (x.toNat < c.asset.toNat + 40 ∨ c.asset.toNat + 10336 ≤ x.toNat) →
+      (x.toNat < c.buyer.toNat + 72 ∨ c.buyer.toNat + 80 ≤ x.toNat) →
+      (x.toNat < (collCounts t (AccountView.dataPtr c.collection)).toNat ∨
+        (collCounts t (AccountView.dataPtr c.collection)).toNat + 8 ≤ x.toNat) →
+      v.mem x = u.mem x := fun x hx ha hb hc =>
+    mframe x (by omega) (by omega) hb hc
+  -- each treasury that is not the buyer: what the payments left it, to the end
+  have hT : ∀ T ∈ [c.treasury, sp.t2, sp.t3, sp.t4], T ≠ c.buyer →
+      t'.readU64 (T + ABI.accLamportsOffset) = t0.readU64 (T + ABI.accLamportsOffset) := by
+    intro T hT hne
+    have hn : T.toNat ≠ c.buyer.toNat := fun e => hne (UInt64.toNat_inj.mp e)
+    obtain ⟨g1, g2, -, g4⟩ := (Layout.payees L).2.2.2 T hT
+    have hTa : T.toNat + 80 ≤ c.asset.toNat + 40 ∨ c.asset.toNat + 10336 ≤ T.toNat + 72 := by
+      have l6 := L.sysProg
+      obtain ⟨-, -, l3, -, -, -, -, -, m2, m3, m4, -⟩ := L'
+      simp only [List.mem_cons, List.mem_nil_iff, or_false] at hT
+      rcases hT with rfl | rfl | rfl | rfl
+      · clear m2 m3 m4; omega
+      · clear l3 m3 m4; omega
+      · clear l3 m2 m4; omega
+      · clear l3 m2 m3; omega
+    have hTc : T.toNat + 80 ≤ (collCounts t (AccountView.dataPtr c.collection)).toNat ∨
+        (collCounts t (AccountView.dataPtr c.collection)).toNat + 8 ≤ T.toNat + 72 := by
+      have l6 := L.sysProg
+      obtain ⟨-, -, l3, -, -, -, -, -, m2, m3, m4, -⟩ := L'
+      simp only [List.mem_cons, List.mem_nil_iff, or_false] at hT
+      rcases hT with rfl | rfl | rfl | rfl
+      · clear m2 m3 m4; omega
+      · clear l3 m3 m4; omega
+      · clear l3 m2 m4; omega
+      · clear l3 m2 m3; omega
+    refine lamports_congr g1 fun x h1 h2 => ?_
+    rw [hvs x (by omega), hvu x (by omega) (by omega) (by omega) (by omega)]
+    exact hupu x (by omega)
+  refine ⟨hhs.trans (hhv.trans (hhu.trans hh0)), by omega, by omega, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
+    ?_, ⟨?_, ?_⟩, ⟨?_, ?_⟩, ?_, ?_⟩
+  · intro x o ha hc
+    rw [hvs x o.1, hvu x o.1 ha o.2.1 hc]
+    exact hpu x o
+  · -- the buyer paid the treasuries, and Core for the asset
+    have elamB : t'.readU64 (c.buyer + ABI.accLamportsOffset)
+        = v.readU64 (c.buyer + ABI.accLamportsOffset) :=
+      lamports_congr (by omega) fun x h1 h2 => hvs x (by omega)
+    have ulamB : u.readU64 (c.buyer + ABI.accLamportsOffset)
+        = t0.readU64 (c.buyer + ABI.accLamportsOffset) :=
+      lamports_congr (by omega) fun x h1 h2 => hupu x (by omega)
+    rw [ulamB] at mbuyer wpaid
+    rw [elamB, mbuyer, UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr wpaid)]
+    omega
+  · intro hne
+    rw [hT c.treasury (by simp) hne]; exact ht1 hne
+  · intro hne
+    rw [hT sp.t2 (by simp) hne]; exact ht2 hne
+  · intro hne
+    rw [hT sp.t3 (by simp) hne]; exact ht3 hne
+  · intro hne
+    rw [hT sp.t4 (by simp) hne]; exact ht4 hne
+  · have e1 : t'.readU32 (collCounts t (AccountView.dataPtr c.collection))
+        = v.readU32 (collCounts t (AccountView.dataPtr c.collection)) :=
+      readU32_congr (by omega) fun x h1 h2 => hvs x (by omega)
+    have e2 : u.readU32 (collCounts t (AccountView.dataPtr c.collection))
+        = t.readU32 (collCounts t (AccountView.dataPtr c.collection)) :=
+      readU32_congr (by omega) fun x h1 h2 => hpu x (L.off_coll x (by omega) (by omega))
+    rw [e1, mminted, e2]
+  · have e1 : t'.readU32 (collCounts t (AccountView.dataPtr c.collection) + 4)
+        = v.readU32 (collCounts t (AccountView.dataPtr c.collection) + 4) :=
+      readU32_congr (by aw) fun x h1 h2 => hvs x (by revert h1; aw)
+    have e2 : u.readU32 (collCounts t (AccountView.dataPtr c.collection) + 4)
+        = t.readU32 (collCounts t (AccountView.dataPtr c.collection) + 4) :=
+      readU32_congr (by aw) fun x h1 h2 => hpu x (L.off_coll x (by revert h1; aw) (by revert h2; aw))
+    rw [e1, mheld, e2]
+  · rw [← mlam]
+    exact lamports_congr (by omega) fun x h1 h2 => hvs x (by omega)
+  · rw [← wlen]
+    exact (readU64_congr (by aw) fun x h1 h2 => hpu x (L.off_entry c.asset (by simp) x
+      (by revert h1; aw) (by revert h2; aw) (Or.inr (by revert h1; aw)))).symm
+  · exact isSystem_congr (s := t) (t := u) (p := c.asset + 40) (by aw)
+      (fun x h1 h2 => hpu x (L.off_entry c.asset (by simp) x (by revert h1; aw) (by revert h2; aw)
+        (Or.inl (by revert h2; aw)))) wsys
+  · exact isCore_of_bytes (s := t) (t := u) (p := c.collection + 40) (q := c.collection + 40)
+      (fun i hi => (hpu _ (L.off_coll _ (by rw [VerifyNames.toNat_add_ofNat _ _ (by aw)]; aw)
+        (by rw [VerifyNames.toNat_add_ofNat _ _ (by aw)]; aw))).symm) wcore
+  · show t.mem (c.collection + 88) = 5
+    rw [← wkey]
+    exact (hpu _ (L.off_coll _ (by aw) (by aw))).symm
+  · exact (sameKey_congr (s := t) (t := u) (p := c.auth + 8) (q := c.collection + 88 + 1)
+      (by aw) (by aw) (fun x h1 h2 => hkey c.auth (by simp) x (by revert h1; aw) (by revert h2; aw))
+      (fun x h1 h2 => hpu x (L.off_coll x (by revert h1; aw) (by revert h2; aw)))).mp wauth
+  · intro x o ha hc
+    rw [hvs x o.1, mframe x (by have := o.1; omega) ha o.2.1 hc]
+    exact hpu x o
+
+/-- `payAndMint_made_of`, with what it needs of the world as `Good` says it. -/
+theorem payAndMint_made {c : ClaimAccounts} {sp : Splits} {number price r : UInt64}
+    {t t' : SvmState}
+    (h : payAndMint c sp number price t = .ok () t') (L : Layout t c sp)
+    (hroom : 1880 ≤ t.stackSp.toNat) (hstack : t.stackSp.toNat ≤ c.buyer.toNat)
+    (hl : Lengths t (AccountView.dataPtr c.drop))
+    (hsm : SystemModelled t) (hcm : CoreModelled r t) (W : Good t c) :
+    t'.cpiHandler = t.cpiHandler ∧ t'.stackSp.toNat ≤ t.stackSp.toNat ∧
+      t.stackSp.toNat ≤ t'.stackSp.toNat + 1880 ∧
+      (∀ x : UInt64, Off6 c sp x →
+        (x.toNat < c.asset.toNat + 40 ∨ c.asset.toNat + 10336 ≤ x.toNat) →
+        (x.toNat < (collCounts t (AccountView.dataPtr c.collection)).toNat ∨
+          (collCounts t (AccountView.dataPtr c.collection)).toNat + 8 ≤ x.toNat) →
+        t'.mem x = t.mem x) ∧
+      (t'.readU64 (c.buyer + ABI.accLamportsOffset)).toNat + paidAll t c sp price
+        + (CoreModel.rent r (75
+            + ((t.readU8 (AccountView.dataPtr c.drop + offNameLen)).toNat
+              + (decimal number.toNat).length)
+            + ((t.readU8 (AccountView.dataPtr c.drop + offUriLen)).toNat
+              + (decimal number.toNat).length + 5)).toUInt64 + CoreModel.assetFee).toNat
+        = (t.readU64 (c.buyer + ABI.accLamportsOffset)).toNat
+          + (t.readU64 (c.asset + ABI.accLamportsOffset)).toNat ∧
+      (c.treasury ≠ c.buyer → (t'.readU64 (c.treasury + ABI.accLamportsOffset)).toNat
+        = (t.readU64 (c.treasury + ABI.accLamportsOffset)).toNat
+          + (restIn t (AccountView.dataPtr c.drop) price).toNat) ∧
+      (sp.t2 ≠ c.buyer → (t'.readU64 (sp.t2 + ABI.accLamportsOffset)).toNat
+        = (t.readU64 (sp.t2 + ABI.accLamportsOffset)).toNat
+          + (cutIn t (AccountView.dataPtr c.drop) price 1).toNat) ∧
+      (sp.t3 ≠ c.buyer → (t'.readU64 (sp.t3 + ABI.accLamportsOffset)).toNat
+        = (t.readU64 (sp.t3 + ABI.accLamportsOffset)).toNat
+          + (cutIn t (AccountView.dataPtr c.drop) price 2).toNat) ∧
+      (sp.t4 ≠ c.buyer → (t'.readU64 (sp.t4 + ABI.accLamportsOffset)).toNat
+        = (t.readU64 (sp.t4 + ABI.accLamportsOffset)).toNat
+          + (cutIn t (AccountView.dataPtr c.drop) price 3).toNat) ∧
+      (t'.readU32 (collCounts t (AccountView.dataPtr c.collection))).toNat
+        = (t.readU32 (collCounts t (AccountView.dataPtr c.collection))).toNat + 1 ∧
+      (t'.readU32 (collCounts t (AccountView.dataPtr c.collection) + 4)).toNat
+        = (t.readU32 (collCounts t (AccountView.dataPtr c.collection) + 4)).toNat + 1 := by
+  obtain ⟨a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, -, -, -, -, -⟩ :=
+    payAndMint_made_of h L hroom hstack hl hsm hcm W.system W.core W.auth_buyer W.fits
+  exact ⟨a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11⟩
+
+/-- **The entries of the drop's four treasuries, but for their own lamports, are clear of every
+balance a claim's payments and sweep move**, whichever account the asset is. -/
+theorem _root_.LeanDrop.VerifyFrame.Layout.off_payee {s : SvmState} {c : ClaimAccounts} {sp : Splits}
+    (L : Layout s c sp) :
+    ∀ T ∈ [c.treasury, sp.t2, sp.t3, sp.t4], ∀ x : UInt64,
+      T.toNat ≤ x.toNat → x.toNat < T.toNat + 88 →
+      (x.toNat < T.toNat + 72 ∨ T.toNat + 80 ≤ x.toNat) → Off6 c sp x := by
+  have l9 := L.sysAfter
+  have l6 := L.sysProg
+  have O := L.order
+  obtain ⟨l1, l2, l3, l4, l5, -, l7, l8, m2, m3, m4, m23, m24, m34, -⟩ := L
+  obtain ⟨-, -, -, -, -, -, -, -, -, o12, o13, o14, -, -, -⟩ := O
+  have sep : ∀ {A B : UInt64}, (A.toNat ≠ c.buyer.toNat → B.toNat ≠ c.buyer.toNat →
+      A.toNat + 10336 ≤ B.toNat) →
+      A.toNat = c.buyer.toNat ∨ B.toNat = c.buyer.toNat ∨ A.toNat + 10336 ≤ B.toNat := by
+    intro A B h
+    by_cases ha : A.toNat = c.buyer.toNat
+    · exact Or.inl ha
+    · by_cases hb : B.toNat = c.buyer.toNat
+      · exact Or.inr (Or.inl hb)
+      · exact Or.inr (Or.inr (h ha hb))
+  have s12 := sep o12
+  have s13 := sep o13
+  have s14 := sep o14
+  have s23 := sep (fun a b => by have := m23 a b; omega)
+  have s24 := sep (fun a b => by have := m24 a b; omega)
+  have s34 := sep (fun a b => by have := m34 a b; omega)
+  clear o12 o13 o14 m23 m24 m34 sep
+  intro T hT x h1 h2 h3
+  unfold Off6
+  simp only [List.mem_cons, List.mem_nil_iff, or_false] at hT
+  rcases hT with rfl | rfl | rfl | rfl
+  · exact ⟨by clear m2 m3 m4 s12 s13 s14 s23 s24 s34; omega,
+      by clear m2 m3 m4 s12 s13 s14 s23 s24 s34; omega,
+      by clear m2 m3 m4 s12 s13 s14 s23 s24 s34; omega,
+      by clear m3 m4 s13 s14 s23 s24 s34; omega,
+      by clear m2 m4 s12 s14 s23 s24 s34; omega,
+      by clear m2 m3 s12 s13 s23 s24 s34; omega,
+      by clear m2 m3 m4 s12 s13 s14 s23 s24 s34; omega⟩
+  · exact ⟨by clear l3 m3 m4 s12 s13 s14 s23 s24 s34; omega,
+      by clear l3 m3 m4 s12 s13 s14 s23 s24 s34; omega,
+      by clear m3 m4 s13 s14 s23 s24 s34; omega,
+      by clear l3 m3 m4 s12 s13 s14 s23 s24 s34; omega,
+      by clear l3 m4 s12 s13 s14 s24 s34; omega,
+      by clear l3 m3 s12 s13 s14 s23 s34; omega,
+      by clear l3 m3 m4 s12 s13 s14 s23 s24 s34; omega⟩
+  · exact ⟨by clear l3 m2 m4 s12 s13 s14 s23 s24 s34; omega,
+      by clear l3 m2 m4 s12 s13 s14 s23 s24 s34; omega,
+      by clear m2 m4 s12 s14 s23 s24 s34; omega,
+      by clear l3 m4 s12 s13 s14 s24 s34; omega,
+      by clear l3 m2 m4 s12 s13 s14 s23 s24 s34; omega,
+      by clear l3 m2 s12 s13 s14 s23 s24; omega,
+      by clear l3 m2 m4 s12 s13 s14 s23 s24 s34; omega⟩
+  · exact ⟨by clear l3 m2 m3 s12 s13 s14 s23 s24 s34; omega,
+      by clear l3 m2 m3 s12 s13 s14 s23 s24 s34; omega,
+      by clear m2 m3 s12 s13 s23 s24 s34; omega,
+      by clear l3 m3 s12 s13 s14 s23 s34; omega,
+      by clear l3 m2 s12 s13 s14 s23 s24; omega,
+      by clear l3 m2 m3 s12 s13 s14 s23 s24 s34; omega,
+      by clear l3 m2 m3 s12 s13 s14 s23 s24 s34; omega⟩
+
+/-- The bytes a claim's NFTs past the first need to find as the claim found them, in the state `s` it
+began in: of the buyer's, the authority's, the drop's four treasuries', the collection's, the System
+program's and Core's entries, all but their lamports; of the new assets still to mint, `as`, all of
+their entries; and of the collection's entry and data, all but its two counts. -/
+def Watched (s : SvmState) (c : ClaimAccounts) (sp : Splits) (as : List AccountView) (x : UInt64) :
+    Prop :=
+  (∃ A ∈ [c.buyer, c.auth, c.treasury, c.collection, c.sysProg, c.coreProg, sp.t2, sp.t3, sp.t4],
+      A.toNat ≤ x.toNat ∧ x.toNat < A.toNat + 88 ∧ (x.toNat < A.toNat + 72 ∨ A.toNat + 80 ≤ x.toNat)) ∨
+    (∃ A ∈ as, A.toNat ≤ x.toNat ∧ x.toNat < A.toNat + 88) ∨
+    (c.collection.toNat ≤ x.toNat ∧ x.toNat < c.collection.toNat + lenOf s c.collection + 10336 ∧
+      (x.toNat < (collCounts s (AccountView.dataPtr c.collection)).toNat ∨
+        (collCounts s (AccountView.dataPtr c.collection)).toNat + 8 ≤ x.toNat))
+
+theorem Watched.tail {s : SvmState} {c : ClaimAccounts} {sp : Splits} {a : AccountView}
+    {as : List AccountView} {x : UInt64} (h : Watched s c sp as x) : Watched s c sp (a :: as) x := by
+  rcases h with h | ⟨A, hA, h⟩ | h
+  · exact Or.inl h
+  · exact Or.inr (Or.inl ⟨A, List.mem_cons_of_mem _ hA, h⟩)
+  · exact Or.inr (Or.inr h)
+
+/-- **What stays, NFT by NFT**, of the state `s` a claim began in, in a state `u` before the next NFT,
+with the new assets `as` still to mint and `j` NFTs made: the bytes the next ones need (`Watched`);
+the drop's data but for its two counts; the other programs; room on the stack for the rest; the
+collection's two counts, `j` more each; the buyer holding `bal`; and each treasury that is not the
+buyer `j` times its amount more. -/
+structure Along (s u : SvmState) (c : ClaimAccounts) (sp : Splits) (price : UInt64)
+    (as : List AccountView) (j bal : Nat) : Prop where
+  frame : ∀ x : UInt64, Watched s c sp as x → u.mem x = s.mem x
+  drop : ∀ x : UInt64, c.drop.toNat ≤ x.toNat → x.toNat < c.drop.toNat + 10896 →
+    (x.toNat < c.drop.toNat + 120 ∨ c.drop.toNat + 136 ≤ x.toNat) → u.mem x = s.mem x
+  handler : u.cpiHandler = s.cpiHandler
+  room : 1880 * as.length ≤ u.stackSp.toNat
+  stack : u.stackSp.toNat ≤ c.buyer.toNat
+  minted : (u.readU32 (collCounts s (AccountView.dataPtr c.collection))).toNat
+    = (s.readU32 (collCounts s (AccountView.dataPtr c.collection))).toNat + j
+  held : (u.readU32 (collCounts s (AccountView.dataPtr c.collection) + 4)).toNat
+    = (s.readU32 (collCounts s (AccountView.dataPtr c.collection) + 4)).toNat + j
+  buyer : (u.readU64 (c.buyer + ABI.accLamportsOffset)).toNat = bal
+  t1 : c.treasury ≠ c.buyer → (u.readU64 (c.treasury + ABI.accLamportsOffset)).toNat
+    = (s.readU64 (c.treasury + ABI.accLamportsOffset)).toNat
+      + j * (restIn s (AccountView.dataPtr c.drop) price).toNat
+  t2 : sp.t2 ≠ c.buyer → (u.readU64 (sp.t2 + ABI.accLamportsOffset)).toNat
+    = (s.readU64 (sp.t2 + ABI.accLamportsOffset)).toNat
+      + j * (cutIn s (AccountView.dataPtr c.drop) price 1).toNat
+  t3 : sp.t3 ≠ c.buyer → (u.readU64 (sp.t3 + ABI.accLamportsOffset)).toNat
+    = (s.readU64 (sp.t3 + ABI.accLamportsOffset)).toNat
+      + j * (cutIn s (AccountView.dataPtr c.drop) price 2).toNat
+  t4 : sp.t4 ≠ c.buyer → (u.readU64 (sp.t4 + ABI.accLamportsOffset)).toNat
+    = (s.readU64 (sp.t4 + ABI.accLamportsOffset)).toNat
+      + j * (cutIn s (AccountView.dataPtr c.drop) price 3).toNat
+
+/-- Where things are, for the NFT at the new asset `a` with `rest` still to mint after it: the claim's
+accounts laid out as a claim's are with `a` as the asset; the collection with room for its counts; the
+rest past `a`, Core's and the drop's other treasuries'; and the buyer's count, on a drop with a limit,
+at `rd`, in the receipt's data, after Core's entry and before the other treasuries', and apart from
+each new asset's entry. -/
+structure Geo (s : SvmState) (c : ClaimAccounts) (sp : Splits) (a : AccountView)
+    (rest : List AccountView) (rd : Ptr) (limit : UInt64) : Prop where
+  layout : Layout s { c with asset := a } sp
+  fits : CollectionFits s c.collection
+  after : ∀ A ∈ rest, a.toNat + lenOf s a + 10336 ≤ A.toNat ∧ A.toNat + 10336 ≤ 2 ^ 64 ∧
+    c.coreProg.toNat + lenOf s c.coreProg + 10336 ≤ A.toNat ∧
+    ∀ T ∈ [sp.t2, sp.t3, sp.t4], T.toNat ≠ c.buyer.toNat → T.toNat + lenOf s T + 10336 ≤ A.toNat
+  receipt : limit = 0 ∨ ∃ R : AccountView, rd.toNat = R.toNat + 88 ∧
+    c.coreProg.toNat + lenOf s c.coreProg + 10336 ≤ R.toNat ∧ R.toNat + 96 ≤ 2 ^ 64 ∧
+    (∀ T ∈ [sp.t2, sp.t3, sp.t4], T.toNat ≠ c.buyer.toNat → R.toNat + 96 ≤ T.toNat) ∧
+    (∀ A ∈ a :: rest, A.toNat + 10336 ≤ R.toNat ∨ R.toNat + 96 ≤ A.toNat)
+
+/-- **No byte a claim's next NFT needs is its count of the buyer's**: every byte of the claim's fixed
+accounts' entries, the drop's, and the new assets' still to mint, is past the buyer's entry and, on a
+drop with a limit, not one of the 8 bytes at `rd`. -/
+theorem Geo.rd {s : SvmState} {c : ClaimAccounts} {sp : Splits} {a : AccountView}
+    {rest : List AccountView} {rd : Ptr} {limit : UInt64} (G : Geo s c sp a rest rd limit)
+    (x : UInt64)
+    (hx : (∃ A ∈ [c.buyer, c.auth, c.treasury, c.collection, c.sysProg, c.coreProg, sp.t2, sp.t3,
+        sp.t4], A.toNat ≤ x.toNat ∧ x.toNat < A.toNat + 88) ∨
+      (c.collection.toNat ≤ x.toNat ∧ x.toNat < c.collection.toNat + lenOf s c.collection + 10336) ∨
+      (c.drop.toNat ≤ x.toNat ∧ x.toNat < c.drop.toNat + 10896) ∨
+      (∃ A ∈ a :: rest, A.toNat ≤ x.toNat ∧ x.toNat < A.toNat + 88)) :
+    c.buyer.toNat ≤ x.toNat ∧ (limit = 0 ∨ x.toNat < rd.toNat ∨ rd.toNat + 8 ≤ x.toNat) := by
+  have L := G.layout
+  have l9 := L.sysAfter
+  have l6 := L.sysProg
+  obtain ⟨l1, l2, l3, l4, l5, -, l7, l8, m2, m3, m4, -⟩ := L
+  dsimp only at l1 l2 l3 l4 l5 l6 l7 l8 l9 m2 m3 m4
+  have hrest := G.after
+  have hb : c.buyer.toNat ≤ x.toNat := by
+    rcases hx with ⟨A, hA, h1, -⟩ | ⟨h1, -⟩ | ⟨h1, -⟩ | ⟨A, hA, h1, -⟩
+    · simp only [List.mem_cons, List.mem_nil_iff, or_false] at hA
+      rcases hA with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+        first | (clear m2 m3 m4; omega) | (clear l3 m3 m4; omega) | (clear l3 m2 m4; omega) | (clear l3 m2 m3; omega)
+    · clear l3 m2 m3 m4; omega
+    · clear l3 m2 m3 m4; omega
+    · simp only [List.mem_cons] at hA
+      rcases hA with rfl | hA
+      · clear l3 m2 m3 m4; omega
+      · have := (hrest A hA).1; clear l3 m2 m3 m4; omega
+  refine ⟨hb, ?_⟩
+  rcases G.receipt with h0 | ⟨R, e, r1, r2, r3, r4⟩
+  · exact Or.inl h0
+  right
+  rcases hx with ⟨A, hA, h1, h2⟩ | ⟨h1, h2⟩ | ⟨h1, h2⟩ | ⟨A, hA, h1, h2⟩
+  · simp only [List.mem_cons, List.mem_nil_iff, or_false] at hA
+    rcases hA with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+    · clear l3 m2 m3 m4; omega
+    · clear l3 m2 m3 m4; omega
+    · clear m2 m3 m4; omega
+    · clear l3 m2 m3 m4; omega
+    · clear l3 m2 m3 m4; omega
+    · clear l3 m2 m3 m4; omega
+    · by_cases hb2 : sp.t2.toNat = c.buyer.toNat
+      · clear l3 m2 m3 m4; omega
+      · have := r3 sp.t2 (by simp) hb2; clear l3 m2 m3 m4; omega
+    · by_cases hb2 : sp.t3.toNat = c.buyer.toNat
+      · clear l3 m2 m3 m4; omega
+      · have := r3 sp.t3 (by simp) hb2; clear l3 m2 m3 m4; omega
+    · by_cases hb2 : sp.t4.toNat = c.buyer.toNat
+      · clear l3 m2 m3 m4; omega
+      · have := r3 sp.t4 (by simp) hb2; clear l3 m2 m3 m4; omega
+  · clear l3 m2 m3 m4; omega
+  · clear l3 m2 m3 m4; omega
+  · have := r4 A hA; clear l3 m2 m3 m4; omega
+
+/-- **And every byte the NFTs after the next one need is clear of all the next one writes**: of the
+balances its payments and sweep move, of its asset's entry past its address, of the collection's two
+counts, of the drop's two counts, and, on a drop with a limit, of the buyer's count. Of the drop's
+entry too, but for its two counts. -/
+theorem Geo.off {s : SvmState} {c : ClaimAccounts} {sp : Splits} {a : AccountView}
+    {rest : List AccountView} {rd : Ptr} {limit : UInt64} (G : Geo s c sp a rest rd limit)
+    (x : UInt64)
+    (hx : Watched s c sp rest x ∨ (c.drop.toNat ≤ x.toNat ∧ x.toNat < c.drop.toNat + 10896 ∧
+      (x.toNat < c.drop.toNat + 120 ∨ c.drop.toNat + 136 ≤ x.toNat))) :
+    Off6 { c with asset := a } sp x ∧ (x.toNat < a.toNat + 40 ∨ a.toNat + 10336 ≤ x.toNat) ∧
+      (x.toNat < (collCounts s (AccountView.dataPtr c.collection)).toNat ∨
+        (collCounts s (AccountView.dataPtr c.collection)).toNat + 8 ≤ x.toNat) ∧
+      (x.toNat < c.drop.toNat + 120 ∨ c.drop.toNat + 136 ≤ x.toNat) := by
+  have L := G.layout
+  have hcw := G.fits.counts_within (by
+    have := L.sysAfter; have := L.coreProg; have := L.top; dsimp only at *; omega)
+  have hoe := L.off_entry
+  have hop := L.off_payee
+  have hoc := L.off_coll
+  have hod := L.off_drop
+  have l9 := L.sysAfter
+  have l6 := L.sysProg
+  obtain ⟨l1, l2, l3, l4, l5, -, l7, l8, m2, m3, m4, -⟩ := L
+  dsimp only at l1 l2 l3 l4 l5 l6 l7 l8 l9 m2 m3 m4 hoe hop hoc hod
+  have hrest := G.after
+  rcases hx with (⟨A, hA, h1, h2, h3⟩ | ⟨A, hA, h1, h2⟩ | ⟨h1, h2, h3⟩) | ⟨h1, h2, h3⟩
+  · simp only [List.mem_cons, List.mem_nil_iff, or_false] at hA
+    rcases hA with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+    · exact ⟨hoe _ (by simp) x h1 h2 h3, by clear l3 m2 m3 m4; omega, by clear l3 m2 m3 m4; omega,
+        by clear l3 m2 m3 m4; omega⟩
+    · exact ⟨hoe _ (by simp) x h1 h2 h3, by clear l3 m2 m3 m4; omega, by clear l3 m2 m3 m4; omega,
+        by clear l3 m2 m3 m4; omega⟩
+    · exact ⟨hop _ (by simp) x h1 h2 h3, by clear m2 m3 m4; omega, by clear m2 m3 m4; omega,
+        by clear m2 m3 m4; omega⟩
+    · exact ⟨hoe _ (by simp) x h1 h2 h3, by clear l3 m2 m3 m4; omega, by clear l3 m2 m3 m4; omega,
+        by clear l3 m2 m3 m4; omega⟩
+    · exact ⟨hoe _ (by simp) x h1 h2 h3, by clear l3 m2 m3 m4; omega, by clear l3 m2 m3 m4; omega,
+        by clear l3 m2 m3 m4; omega⟩
+    · exact ⟨hoe _ (by simp) x h1 h2 h3, by clear l3 m2 m3 m4; omega, by clear l3 m2 m3 m4; omega,
+        by clear l3 m2 m3 m4; omega⟩
+    · exact ⟨hop _ (by simp) x h1 h2 h3, by clear l3 m3 m4; omega, by clear l3 m3 m4; omega,
+        by clear l3 m3 m4; omega⟩
+    · exact ⟨hop _ (by simp) x h1 h2 h3, by clear l3 m2 m4; omega, by clear l3 m2 m4; omega,
+        by clear l3 m2 m4; omega⟩
+    · exact ⟨hop _ (by simp) x h1 h2 h3, by clear l3 m2 m3; omega, by clear l3 m2 m3; omega,
+        by clear l3 m2 m3; omega⟩
+  · obtain ⟨g1, g2, g3, g4⟩ := hrest A hA
+    have g42 := g4 sp.t2 (by simp)
+    have g43 := g4 sp.t3 (by simp)
+    have g44 := g4 sp.t4 (by simp)
+    clear g4
+    unfold Off6
+    dsimp only
+    exact ⟨⟨by clear l3 m2 m3 m4; omega, by clear l3 m2 m3 m4; omega, by clear m2 m3 m4; omega,
+      by clear l3 m3 m4; omega, by clear l3 m2 m4; omega, by clear l3 m2 m3; omega,
+      by clear l3 m2 m3 m4; omega⟩, by clear l3 m2 m3 m4; omega, by clear l3 m2 m3 m4; omega,
+      by clear l3 m2 m3 m4; omega⟩
+  · exact ⟨hoc x h1 h2, by clear l3 m2 m3 m4; omega, h3, by clear l3 m2 m3 m4; omega⟩
+  · exact ⟨hod x h1 h2, by clear l3 m2 m3 m4; omega, by clear l3 m2 m3 m4; omega, h3⟩
+
+/-- A watched byte is past the buyer's entry and, on a drop with a limit, not the buyer's count. -/
+theorem Geo.watched {s : SvmState} {c : ClaimAccounts} {sp : Splits} {a : AccountView}
+    {rest : List AccountView} {rd : Ptr} {limit : UInt64} (G : Geo s c sp a rest rd limit)
+    {x : UInt64} (hx : Watched s c sp (a :: rest) x) :
+    c.buyer.toNat ≤ x.toNat ∧ (limit = 0 ∨ x.toNat < rd.toNat ∨ rd.toNat + 8 ≤ x.toNat) := by
+  refine G.rd x ?_
+  rcases hx with ⟨A, hA, h1, h2, -⟩ | ⟨A, hA, h1, h2⟩ | ⟨h1, h2, -⟩
+  · exact Or.inl ⟨A, hA, h1, h2⟩
+  · exact Or.inr (Or.inr (Or.inr ⟨A, hA, h1, h2⟩))
+  · exact Or.inr (Or.inl ⟨h1, h2⟩)
+
+/-- The length of `A`'s data is the same in two states the same on its 8 bytes. -/
+theorem len_eq {s t : SvmState} {A : UInt64} (hA : A.toNat + 88 ≤ 2 ^ 64)
+    (h : ∀ y : UInt64, A.toNat + 80 ≤ y.toNat → y.toNat < A.toNat + 88 → t.mem y = s.mem y) :
+    t.readU64 (A + ABI.accDataLenOffset) = s.readU64 (A + ABI.accDataLenOffset) :=
+  readU64_congr (by show (A + 80).toNat + 8 ≤ _; aw) fun y h1 h2 =>
+    h y (by revert h1; show (A + 80).toNat ≤ _ → _; aw) (by revert h2; show _ < (A + 80).toNat + 8 → _; aw)
+
+set_option maxHeartbeats 4000000 in
+/-- **Before the next NFT, the world is still as a claim needs it.** From `Along` in `u`, and a state
+`t` that is `u` past the buyer's entry but for the buyer's count: the accounts are laid out as a
+claim's are with the next new asset `a` as the asset, the world is as a claim needs it (`Good`), the
+drop's prefixes fit, the buyer holds `bal`, and the treasuries, the asset's lamports and the drop's
+shares and prefixes are where `Along` and `s` have them. -/
+theorem along_good {s u t : SvmState} {c : ClaimAccounts} {sp : Splits} {price : UInt64}
+    {a : AccountView} {rest : List AccountView} {j bal : Nat} {rd : Ptr} {limit : UInt64}
+    (G : Geo s c sp a rest rd limit) (W : Good s { c with asset := a })
+    (hl : Lengths s (AccountView.dataPtr c.drop))
+    (hA : Along s u c sp price (a :: rest) j bal)
+    (ht : ∀ x : UInt64, c.buyer.toNat ≤ x.toNat →
+      (limit = 0 ∨ x.toNat < rd.toNat ∨ rd.toNat + 8 ≤ x.toNat) → t.mem x = u.mem x)
+    (hcnt : (s.readU32 (collCounts s (AccountView.dataPtr c.collection))).toNat + j < 4294967295 ∧
+      (s.readU32 (collCounts s (AccountView.dataPtr c.collection) + 4)).toNat + j < 4294967295) :
+    Layout t { c with asset := a } sp ∧ Good t { c with asset := a } ∧
+      Lengths t (AccountView.dataPtr c.drop) ∧
+      (t.readU64 (c.buyer + ABI.accLamportsOffset)).toNat = bal ∧
+      t.readU64 (a + ABI.accLamportsOffset) = s.readU64 (a + ABI.accLamportsOffset) ∧
+      (∀ T ∈ [c.treasury, sp.t2, sp.t3, sp.t4],
+        t.readU64 (T + ABI.accLamportsOffset) = u.readU64 (T + ABI.accLamportsOffset) ∧
+        t.mem (T + ABI.accIsWritableOffset) = s.mem (T + ABI.accIsWritableOffset)) ∧
+      (∀ k : UInt64, k.toNat < 4 → t.readU8 (AccountView.dataPtr c.drop + (offShares + k))
+        = s.readU8 (AccountView.dataPtr c.drop + (offShares + k))) ∧
+      t.readU8 (AccountView.dataPtr c.drop + offNameLen)
+        = s.readU8 (AccountView.dataPtr c.drop + offNameLen) ∧
+      t.readU8 (AccountView.dataPtr c.drop + offUriLen)
+        = s.readU8 (AccountView.dataPtr c.drop + offUriLen) ∧
+      collCounts t (AccountView.dataPtr c.collection) = collCounts s (AccountView.dataPtr c.collection) ∧
+      (t.readU32 (collCounts s (AccountView.dataPtr c.collection))).toNat
+        = (s.readU32 (collCounts s (AccountView.dataPtr c.collection))).toNat + j ∧
+      (t.readU32 (collCounts s (AccountView.dataPtr c.collection) + 4)).toNat
+        = (s.readU32 (collCounts s (AccountView.dataPtr c.collection) + 4)).toNat + j := by
+  have L := G.layout
+  have L' := L
+  have hcw := G.fits.counts_within (by
+    have := L.sysAfter; have := L.coreProg; have := L.top; dsimp only at *; omega)
+  have l9 := L.sysAfter
+  have l6 := L.sysProg
+  have hsix := Layout.six L
+  obtain ⟨l1, l2, l3, l4, l5, -, l7, l8, m2, m3, m4, -⟩ := L'
+  dsimp only at l1 l2 l3 l4 l5 l6 l7 l8 l9 m2 m3 m4 hsix
+  have hlt := c.auth.toNat_lt
+  have hd := dataPtr_toNat (A := c.drop) (by omega)
+  -- `t` is `s` on the watched bytes, and on the drop's but for its counts
+  have tw : ∀ x : UInt64, Watched s c sp (a :: rest) x → t.mem x = s.mem x := fun x hx =>
+    (ht x (G.watched hx).1 (G.watched hx).2).trans (hA.frame x hx)
+  have td : ∀ x : UInt64, c.drop.toNat ≤ x.toNat → x.toNat < c.drop.toNat + 10896 →
+      (x.toNat < c.drop.toNat + 120 ∨ c.drop.toNat + 136 ≤ x.toNat) → t.mem x = s.mem x :=
+    fun x h1 h2 h3 => (ht x (G.rd x (Or.inr (Or.inr (Or.inl ⟨h1, h2⟩)))).1
+      (G.rd x (Or.inr (Or.inr (Or.inl ⟨h1, h2⟩)))).2).trans (hA.drop x h1 h2 h3)
+  have tu : ∀ x : UInt64, (∃ A ∈ [c.buyer, c.auth, c.treasury, c.collection, c.sysProg, c.coreProg,
+      sp.t2, sp.t3, sp.t4], A.toNat ≤ x.toNat ∧ x.toNat < A.toNat + 88) ∨
+      (c.collection.toNat ≤ x.toNat ∧ x.toNat < c.collection.toNat + lenOf s c.collection + 10336) →
+      t.mem x = u.mem x := fun x hx => by
+    have g := G.rd x (by rcases hx with h | h; exact Or.inl h; exact Or.inr (Or.inl h))
+    exact ht x g.1 g.2
+  -- the fixed accounts' entries but for their lamports, the new asset's entry, and the collection
+  have wF : ∀ A ∈ [c.buyer, c.auth, c.treasury, c.collection, c.sysProg, c.coreProg, sp.t2, sp.t3,
+      sp.t4], ∀ x : UInt64, A.toNat ≤ x.toNat → x.toNat < A.toNat + 88 →
+      (x.toNat < A.toNat + 72 ∨ A.toNat + 80 ≤ x.toNat) → t.mem x = s.mem x :=
+    fun A hA x h1 h2 h3 => tw x (Or.inl ⟨A, hA, h1, h2, h3⟩)
+  have wA : ∀ x : UInt64, a.toNat ≤ x.toNat → x.toNat < a.toNat + 88 → t.mem x = s.mem x :=
+    fun x h1 h2 => tw x (Or.inr (Or.inl ⟨a, List.mem_cons_self .., h1, h2⟩))
+  have wC : ∀ x : UInt64, c.collection.toNat ≤ x.toNat →
+      x.toNat < c.collection.toNat + lenOf s c.collection + 10336 →
+      (x.toNat < (collCounts s (AccountView.dataPtr c.collection)).toNat ∨
+        (collCounts s (AccountView.dataPtr c.collection)).toNat + 8 ≤ x.toNat) → t.mem x = s.mem x :=
+    fun x h1 h2 h3 => tw x (Or.inr (Or.inr ⟨h1, h2, h3⟩))
+  have bF : ∀ A ∈ [c.buyer, c.auth, c.treasury, c.collection, c.sysProg, c.coreProg, sp.t2, sp.t3,
+      sp.t4], A.toNat + 88 ≤ 2 ^ 64 := by
+    intro A hA
+    simp only [List.mem_cons, List.mem_nil_iff, or_false] at hA
+    rcases hA with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+      first | (clear m2 m3 m4; omega) | (clear l3 m3 m4; omega) | (clear l3 m2 m4; omega) | (clear l3 m2 m3; omega)
+  have hA88 : a.toNat + 88 ≤ 2 ^ 64 := by have := L.asset_fits; dsimp only at this; omega
+  -- the lengths
+  have lF : ∀ A ∈ [c.buyer, c.auth, c.treasury, c.collection, c.sysProg, c.coreProg, sp.t2, sp.t3,
+      sp.t4], t.readU64 (A + ABI.accDataLenOffset) = s.readU64 (A + ABI.accDataLenOffset) :=
+    fun A hA => len_eq (bF A hA) fun y h1 h2 => wF A hA y (by omega) h2 (Or.inr h1)
+  have lA : t.readU64 (a + ABI.accDataLenOffset) = s.readU64 (a + ABI.accDataLenOffset) :=
+    len_eq hA88 fun y h1 h2 => wA y (by omega) h2
+  have Lt : Layout t { c with asset := a } sp := G.layout.of_lens fun A hA => by
+    simp only [List.mem_cons, List.mem_nil_iff, or_false] at hA
+    rcases hA with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+    · exact lF c.buyer (by simp)
+    · exact lF c.auth (by simp)
+    · exact lF c.treasury (by simp)
+    · exact lF c.collection (by simp)
+    · exact lA
+    · exact lF c.sysProg (by simp)
+    · exact lF c.coreProg (by simp)
+    · exact lF sp.t2 (by simp)
+    · exact lF sp.t3 (by simp)
+    · exact lF sp.t4 (by simp)
+  -- the collection, and its counts
+  have Wfits : CollectionFits s c.collection := W.fits
+  obtain ⟨hfitsT, hccT⟩ := CollectionFits.of_frame (t := t) Wfits (by omega)
+    fun x h1 h2 h3 => wC x (by omega) (by omega) h3
+  have tC : ∀ k : UInt64, k.toNat ≤ 4 → t.readU32 (collCounts s (AccountView.dataPtr c.collection) + k)
+      = u.readU32 (collCounts s (AccountView.dataPtr c.collection) + k) := fun k hk =>
+    readU32_congr (by have := k.toNat_lt; aw) fun x h1 h2 =>
+      tu x (Or.inr ⟨by revert h1; have := k.toNat_lt; aw, by revert h2; have := k.toNat_lt; aw⟩)
+  have e0 : collCounts s (AccountView.dataPtr c.collection) + 0
+      = collCounts s (AccountView.dataPtr c.collection) := UInt64.add_zero _
+  have cm : (t.readU32 (collCounts s (AccountView.dataPtr c.collection))).toNat
+      = (s.readU32 (collCounts s (AccountView.dataPtr c.collection))).toNat + j := by
+    have := tC 0 (by decide); rw [e0] at this; rw [this]; exact hA.minted
+  have ch : (t.readU32 (collCounts s (AccountView.dataPtr c.collection) + 4)).toNat
+      = (s.readU32 (collCounts s (AccountView.dataPtr c.collection) + 4)).toNat + j := by
+    rw [tC 4 (by decide)]; exact hA.held
+  -- keys
+  have hkey : ∀ A ∈ [c.buyer, c.auth, c.treasury, c.collection, c.sysProg, c.coreProg, sp.t2, sp.t3,
+      sp.t4], ∀ x : UInt64, (A + 8).toNat ≤ x.toNat → x.toNat < (A + 8).toNat + 32 →
+      t.mem x = s.mem x := by
+    intro A hA x h1 h2
+    have hb := bF A hA
+    have e : (A + 8).toNat = A.toNat + 8 := by aw
+    rw [e] at h1 h2
+    exact wF A hA x (by omega) (by omega) (Or.inl (by omega))
+  have hkeyA : ∀ x : UInt64, (a + 8).toNat ≤ x.toNat → x.toNat < (a + 8).toNat + 32 →
+      t.mem x = s.mem x := by
+    intro x h1 h2
+    have e : (a + 8).toNat = a.toNat + 8 := by aw
+    rw [e] at h1 h2
+    exact wA x (by omega) (by omega)
+  have W' : Good t { c with asset := a } := by
+    obtain ⟨wsys, wcore, wb, wa, wc, ⟨wn1, wn2⟩, wcc, wk, wau, -, ⟨wcnt1, wcnt2⟩, d01, d03, d13, d23⟩ := W
+    dsimp only at wsys wcore wb wa wc wn1 wn2 wcc wk wau d01 d03 d13 d23
+    have hcB := hkey c.buyer (by simp)
+    have hcA := hkey c.auth (by simp)
+    have hcC := hkey c.collection (by simp)
+    have hbB := bF c.buyer (by simp)
+    have hbA := bF c.auth (by simp)
+    have hbC := bF c.collection (by simp)
+    refine ⟨?_, ?_, ?_, ?_, ?_, ⟨?_, ?_⟩, ?_, ?_, ?_, hfitsT, ⟨?_, ?_⟩, ?_, ?_, ?_, ?_⟩ <;>
+      try dsimp only
+    · exact isSystem_of_frame wsys (by have := bF c.sysProg (by simp); omega)
+        fun x h1 h2 => wF c.sysProg (by simp) x (by omega) (by omega) (Or.inl (by omega))
+    · exact isCore_of_frame wcore (by have := bF c.coreProg (by simp); omega)
+        fun x h1 h2 => wF c.coreProg (by simp) x (by omega) (by omega) (Or.inl (by omega))
+    · show t.mem _ ≠ 0
+      rw [wF c.buyer (by simp) _ (by aw) (by aw) (Or.inl (by aw))]; exact wb
+    · show t.mem _ ≠ 0
+      rw [wA _ (by aw) (by aw)]; exact wa
+    · show t.mem _ ≠ 0
+      rw [wF c.collection (by simp) _ (by aw) (by aw) (Or.inl (by aw))]; exact wc
+    · rw [lA]; exact wn1
+    · exact isSystem_congr (s := t) (t := s) (p := a + 40) (by aw)
+        (fun x h1 h2 => (wA x (by revert h1; aw) (by revert h2; aw)).symm) wn2
+    · exact isCore_of_bytes (s := t) (t := s) (p := c.collection + 40) (q := c.collection + 40)
+        (fun i hi => wF c.collection (by simp) _ (by rw [VerifyNames.toNat_add_ofNat _ _ (by aw)]; aw)
+          (by rw [VerifyNames.toNat_add_ofNat _ _ (by aw)]; aw)
+          (Or.inl (by rw [VerifyNames.toNat_add_ofNat _ _ (by aw)]; aw))) wcc
+    · show t.mem (c.collection + 88) = 5
+      rw [wC _ (by aw) (by aw) (Or.inl (by aw))]; exact wk
+    · exact (sameKey_congr (p := c.auth + 8) (q := c.collection + 88 + 1) (by aw) (by aw)
+        (hkey c.auth (by simp))
+        (fun x h1 h2 => wC x (by revert h1; aw) (by revert h1 h2; aw) (Or.inl (by revert h2; aw)))).mpr
+        wau
+    · rw [hccT]; intro e; rw [e] at cm
+      have : (4294967295 : UInt32).toNat = 4294967295 := rfl
+      omega
+    · rw [hccT]; intro e; rw [e] at ch
+      have : (4294967295 : UInt32).toNat = 4294967295 := rfl
+      omega
+    · exact fun hk => d01 ((sameKey_congr (p := a + 8) (q := c.collection + 8) (by aw) (by aw)
+        hkeyA hcC).mp hk)
+    · exact fun hk => d03 ((sameKey_congr (p := a + 8) (q := c.buyer + 8) (by aw) (by aw)
+        hkeyA hcB).mp hk)
+    · exact fun hk => d13 ((sameKey_congr (p := c.collection + 8) (q := c.buyer + 8) (by aw) (by aw)
+        hcC hcB).mp hk)
+    · exact fun hk => d23 ((sameKey_congr (p := c.auth + 8) (q := c.buyer + 8) (by aw) (by aw)
+        hcA hcB).mp hk)
+  have e9 : (AccountView.dataPtr c.drop + offNameLen).toNat = c.drop.toNat + 97 := by
+    show (c.drop + 88 + 9).toNat = _; aw
+  have e10 : (AccountView.dataPtr c.drop + offUriLen).toNat = c.drop.toNat + 98 := by
+    show (c.drop + 88 + 10).toNat = _; aw
+  have r9 : t.readU8 (AccountView.dataPtr c.drop + offNameLen)
+      = s.readU8 (AccountView.dataPtr c.drop + offNameLen) := td _ (by omega) (by omega) (by omega)
+  have r10 : t.readU8 (AccountView.dataPtr c.drop + offUriLen)
+      = s.readU8 (AccountView.dataPtr c.drop + offUriLen) := td _ (by omega) (by omega) (by omega)
+  have sub : ∀ T ∈ [c.treasury, sp.t2, sp.t3, sp.t4],
+      T ∈ [c.buyer, c.auth, c.treasury, c.collection, c.sysProg, c.coreProg, sp.t2, sp.t3, sp.t4] := by
+    intro T hT
+    simp only [List.mem_cons, List.mem_nil_iff, or_false] at hT ⊢
+    rcases hT with h | h | h | h <;> simp [h]
+  refine ⟨Lt, W', hl.of_frame r9 r10, ?_, ?_, ?_, ?_, r9, r10, hccT, cm, ch⟩
+  · rw [← hA.buyer]
+    have hbB := bF c.buyer (by simp)
+    exact congrArg UInt64.toNat (lamports_congr (by omega) fun x h1 h2 =>
+      tu x (Or.inl ⟨c.buyer, by simp, by omega, by omega⟩))
+  · exact lamports_congr (by omega) fun x h1 h2 => wA x (by omega) (by omega)
+  · intro T hT
+    have hb := bF T (sub T hT)
+    refine ⟨lamports_congr (by omega) fun x h1 h2 => tu x (Or.inl ⟨T, sub T hT, by omega, by omega⟩),
+      ?_⟩
+    exact wF T (sub T hT) _ (by aw) (by aw) (Or.inl (by aw))
+  · intro k hk
+    exact td _ (by show _ ≤ (c.drop + 88 + (448 + k)).toNat; aw)
+      (by show (c.drop + 88 + (448 + k)).toNat < _; aw)
+      (Or.inr (by show _ ≤ (c.drop + 88 + (448 + k)).toNat; aw))
+
+/-- The buyer's count, on a drop with a limit, is clear of every balance the next NFT's payments and
+sweep move, of the next asset's entry and of the collection's counts. -/
+theorem Geo.rd_clear {s : SvmState} {c : ClaimAccounts} {sp : Splits} {a : AccountView}
+    {rest : List AccountView} {rd : Ptr} {limit : UInt64} (G : Geo s c sp a rest rd limit)
+    (hl0 : limit ≠ 0) (x : UInt64) (h1 : rd.toNat ≤ x.toNat) (h2 : x.toNat < rd.toNat + 8) :
+    Off6 { c with asset := a } sp x ∧ (x.toNat < a.toNat + 40 ∨ a.toNat + 10336 ≤ x.toNat) ∧
+      (x.toNat < (collCounts s (AccountView.dataPtr c.collection)).toNat ∨
+        (collCounts s (AccountView.dataPtr c.collection)).toNat + 8 ≤ x.toNat) ∧
+      (x.toNat < c.drop.toNat + 120 ∨ c.drop.toNat + 136 ≤ x.toNat) := by
+  have L := G.layout
+  have hcw := G.fits.counts_within (by
+    have := L.sysAfter; have := L.coreProg; have := L.top; dsimp only at *; omega)
+  have l9 := L.sysAfter
+  have l6 := L.sysProg
+  obtain ⟨l1, l2, l3, l4, l5, -, l7, l8, m2, m3, m4, -⟩ := L
+  dsimp only at l1 l2 l3 l4 l5 l6 l7 l8 l9 m2 m3 m4
+  rcases G.receipt with h0 | ⟨R, e, r1, r2, r3, r4⟩
+  · exact absurd h0 hl0
+  have ra := r4 a (List.mem_cons_self ..)
+  have q2 : sp.t2.toNat = c.buyer.toNat ∨ R.toNat + 96 ≤ sp.t2.toNat := by
+    by_cases h : sp.t2.toNat = c.buyer.toNat
+    · exact Or.inl h
+    · exact Or.inr (r3 sp.t2 (by simp) h)
+  have q3 : sp.t3.toNat = c.buyer.toNat ∨ R.toNat + 96 ≤ sp.t3.toNat := by
+    by_cases h : sp.t3.toNat = c.buyer.toNat
+    · exact Or.inl h
+    · exact Or.inr (r3 sp.t3 (by simp) h)
+  have q4 : sp.t4.toNat = c.buyer.toNat ∨ R.toNat + 96 ≤ sp.t4.toNat := by
+    by_cases h : sp.t4.toNat = c.buyer.toNat
+    · exact Or.inl h
+    · exact Or.inr (r3 sp.t4 (by simp) h)
+  clear r3 r4 m2 m3 m4
+  unfold Off6
+  dsimp only
+  exact ⟨⟨by omega, by omega, by omega, by omega, by omega, by omega, by omega⟩, by omega, by omega,
+    by omega⟩
+
+set_option maxHeartbeats 4000000 in
+/-- **One NFT more keeps `Along`**: from a state `u` where it holds with the new asset `a` next, a
+state `t` that is `u` past the buyer's entry but for the buyer's count, `payAndMint` at `a` from `t`
+to `u1`, and `u'` that is `u1` but for the drop's two counts and the buyer's count: it holds in `u'`
+of the assets after `a`, one NFT more made, and the buyer holding `bal'`, what it held and what was at
+`a`'s address, less what it paid the treasuries and Core. -/
+theorem along_after {r : UInt64} {s u t u1 u' : SvmState} {c : ClaimAccounts} {sp : Splits}
+    {number price : UInt64} {a : AccountView} {rest : List AccountView} {j bal bal' : Nat}
+    {rd : Ptr} {limit : UInt64}
+    (G : Geo s c sp a rest rd limit) (W : Good s { c with asset := a })
+    (hl : Lengths s (AccountView.dataPtr c.drop)) (hsm : SystemModelled s) (hcm : CoreModelled r s)
+    (hA : Along s u c sp price (a :: rest) j bal)
+    (ht : ∀ x : UInt64, c.buyer.toNat ≤ x.toNat →
+      (limit = 0 ∨ x.toNat < rd.toNat ∨ rd.toNat + 8 ≤ x.toNat) → t.mem x = u.mem x)
+    (hth : t.cpiHandler = u.cpiHandler) (htsp : t.stackSp = u.stackSp)
+    (hcnt : (s.readU32 (collCounts s (AccountView.dataPtr c.collection))).toNat + j < 4294967295 ∧
+      (s.readU32 (collCounts s (AccountView.dataPtr c.collection) + 4)).toNat + j < 4294967295)
+    (hpm : payAndMint { c with asset := a } sp number price t = .ok () u1)
+    (hu' : ∀ x : UInt64, (x.toNat < c.drop.toNat + 120 ∨ c.drop.toNat + 136 ≤ x.toNat) →
+      (limit = 0 ∨ x.toNat < rd.toNat ∨ rd.toNat + 8 ≤ x.toNat) → u'.mem x = u1.mem x)
+    (hu'h : u'.cpiHandler = u1.cpiHandler) (hu'sp : u'.stackSp = u1.stackSp)
+    (hbal : bal' + paidAll s c sp price
+        + (CoreModel.rent r (75
+            + ((s.readU8 (AccountView.dataPtr c.drop + offNameLen)).toNat
+              + (decimal number.toNat).length)
+            + ((s.readU8 (AccountView.dataPtr c.drop + offUriLen)).toNat
+              + (decimal number.toNat).length + 5)).toUInt64 + CoreModel.assetFee).toNat
+        = bal + (s.readU64 (a + ABI.accLamportsOffset)).toNat) :
+    Along s u' c sp price rest (j + 1) bal' ∧ (limit ≠ 0 → u1.readU64 rd = t.readU64 rd) := by
+  obtain ⟨Lt, Wt, hlt, hbt, hat, hTt, hsh, hnl, hul, hcc, cm, ch⟩ := along_good G W hl hA ht hcnt
+  have hroom := hA.room
+  simp only [List.length_cons] at hroom
+  have hroomT : 1880 ≤ t.stackSp.toNat := by rw [htsp]; omega
+  have hstkT : t.stackSp.toNat ≤ c.buyer.toNat := by rw [htsp]; exact hA.stack
+  obtain ⟨mh, ms1, ms2, mfr, mb, m1, m2, m3, m4, mc1, mc2⟩ :=
+    payAndMint_made (r := r) hpm Lt hroomT hstkT hlt (hsm.of_handler (hth.trans hA.handler))
+      (hcm.of_handler (hth.trans hA.handler)) Wt
+  dsimp only at mfr mb m1 m2 m3 m4 mc1 mc2
+  rw [hcc] at mfr mc1 mc2
+  obtain ⟨er, e1, e2, e3⟩ := amounts_of_shares (s := s) (t := t) (d := AccountView.dataPtr c.drop)
+    price hsh
+  have epa : paidAll t { c with asset := a } sp price = paidAll s c sp price := by
+    show paidAll t c sp price = _
+    unfold paidAll; rw [er, e1, e2, e3]
+  rw [epa, hnl, hul, hbt, hat] at mb
+  rw [er] at m1
+  rw [e1] at m2
+  rw [e2] at m3
+  rw [e3] at m4
+  -- where things are
+  have L := G.layout
+  have hcw := G.fits.counts_within (by
+    have := L.sysAfter; have := L.coreProg; have := L.top; dsimp only at *; omega)
+  have l9 := L.sysAfter
+  have l6 := L.sysProg
+  obtain ⟨l1, l2, l3, l4, l5, -, l7, l8, m2', m3', m4', -⟩ := L
+  dsimp only at l1 l2 l3 l4 l5 l6 l7 l8 l9 m2' m3' m4'
+  -- a byte of a fixed account's entry, which no write after the call touches
+  have hF : ∀ A ∈ [c.buyer, c.auth, c.treasury, c.collection, c.sysProg, c.coreProg, sp.t2, sp.t3,
+      sp.t4], ∀ x : UInt64, A.toNat ≤ x.toNat → x.toNat < A.toNat + 88 →
+      u'.mem x = u1.mem x ∧ t.mem x = u.mem x := by
+    intro A hA x h1 h2
+    have g := G.rd x (Or.inl ⟨A, hA, h1, h2⟩)
+    have hd : x.toNat < c.drop.toNat + 120 ∨ c.drop.toNat + 136 ≤ x.toNat := by
+      simp only [List.mem_cons, List.mem_nil_iff, or_false] at hA
+      rcases hA with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+        first | (clear m2' m3' m4'; omega) | (clear l3 m3' m4'; omega) | (clear l3 m2' m4'; omega) | (clear l3 m2' m3'; omega)
+    exact ⟨hu' x hd g.2, ht x g.1 g.2⟩
+  have hbF : ∀ A ∈ [c.treasury, sp.t2, sp.t3, sp.t4], A.toNat + 80 ≤ 2 ^ 64 := by
+    intro A hA
+    simp only [List.mem_cons, List.mem_nil_iff, or_false] at hA
+    rcases hA with rfl | rfl | rfl | rfl <;>
+      first | (clear m2' m3' m4'; omega) | (clear l3 m3' m4'; omega) | (clear l3 m2' m4'; omega) | (clear l3 m2' m3'; omega)
+  have lamT : ∀ T ∈ [c.treasury, sp.t2, sp.t3, sp.t4],
+      u'.readU64 (T + ABI.accLamportsOffset) = u1.readU64 (T + ABI.accLamportsOffset) := by
+    intro T hT
+    have hT' : T ∈ [c.buyer, c.auth, c.treasury, c.collection, c.sysProg, c.coreProg, sp.t2, sp.t3,
+        sp.t4] := by
+      simp only [List.mem_cons, List.mem_nil_iff, or_false] at hT ⊢
+      rcases hT with h | h | h | h <;> simp [h]
+    exact lamports_congr (hbF T hT) fun x h1 h2 => (hF T hT' x (by omega) (by omega)).1
+  refine ⟨⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩, ?_⟩
+  · intro x hx
+    obtain ⟨o, ha, hc, hd⟩ := G.off x (Or.inl hx)
+    have g := G.watched hx.tail
+    rw [hu' x hd g.2, mfr x o ha hc, ht x g.1 g.2]
+    exact hA.frame x hx.tail
+  · intro x h1 h2 h3
+    obtain ⟨o, ha, hc, hd⟩ := G.off x (Or.inr ⟨h1, h2, h3⟩)
+    have g := G.rd x (Or.inr (Or.inr (Or.inl ⟨h1, h2⟩)))
+    rw [hu' x hd g.2, mfr x o ha hc, ht x g.1 g.2]
+    exact hA.drop x h1 h2 h3
+  · exact hu'h.trans (mh.trans (hth.trans hA.handler))
+  · have htsp' := congrArg UInt64.toNat htsp
+    rw [hu'sp]; omega
+  · have htsp' := congrArg UInt64.toNat htsp
+    rw [hu'sp]; omega
+  · have hcc' : ∀ x : UInt64, (collCounts s (AccountView.dataPtr c.collection)).toNat ≤ x.toNat →
+        x.toNat < (collCounts s (AccountView.dataPtr c.collection)).toNat + 8 →
+        u'.mem x = u1.mem x := fun x h1 h2 => by
+      have g := G.rd x (Or.inr (Or.inl ⟨by omega, by omega⟩))
+      exact hu' x (by clear l3 m2' m3' m4'; omega) g.2
+    rw [readU32_congr (by omega) fun x h1 h2 => hcc' x h1 (by omega), mc1, cm]
+    omega
+  · have hcc' : ∀ x : UInt64, (collCounts s (AccountView.dataPtr c.collection)).toNat ≤ x.toNat →
+        x.toNat < (collCounts s (AccountView.dataPtr c.collection)).toNat + 8 →
+        u'.mem x = u1.mem x := fun x h1 h2 => by
+      have g := G.rd x (Or.inr (Or.inl ⟨by omega, by omega⟩))
+      exact hu' x (by clear l3 m2' m3' m4'; omega) g.2
+    rw [readU32_congr (by aw) fun x h1 h2 => hcc' x (by revert h1; aw) (by revert h2; aw), mc2, ch]
+    omega
+  · have eb : u'.readU64 (c.buyer + ABI.accLamportsOffset)
+        = u1.readU64 (c.buyer + ABI.accLamportsOffset) :=
+      lamports_congr (by omega) fun x h1 h2 => (hF c.buyer (by simp) x (by omega) (by omega)).1
+    rw [eb]
+    omega
+  · intro hne
+    rw [lamT c.treasury (by simp), m1 hne, (hTt c.treasury (by simp)).1, hA.t1 hne, Nat.succ_mul]
+    omega
+  · intro hne
+    rw [lamT sp.t2 (by simp), m2 hne, (hTt sp.t2 (by simp)).1, hA.t2 hne, Nat.succ_mul]
+    omega
+  · intro hne
+    rw [lamT sp.t3 (by simp), m3 hne, (hTt sp.t3 (by simp)).1, hA.t3 hne, Nat.succ_mul]
+    omega
+  · intro hne
+    rw [lamT sp.t4 (by simp), m4 hne, (hTt sp.t4 (by simp)).1, hA.t4 hne, Nat.succ_mul]
+    omega
+  · intro hl0
+    have hr8 : rd.toNat + 8 ≤ 2 ^ 64 := by
+      rcases G.receipt with h0 | ⟨R, e, -, r2, -⟩
+      · exact absurd h0 hl0
+      · omega
+    exact readU64_congr hr8 fun x h1 h2 => by
+      obtain ⟨o, ha, hc, -⟩ := G.rd_clear hl0 x h1 h2
+      exact mfr x o ha hc
+
+/-- `receiptStep` passes on a count below the limit, and counts one more. -/
+theorem receiptStep_goes {count limit : UInt64} (s : SvmState) (h : count.toNat < limit.toNat) :
+    receiptStep count limit s = .ok (count + 1) s := by
+  unfold receiptStep
+  exact ok_bind (require_true _ _ (decide_eq_true (UInt64.lt_iff_toNat_lt.mpr h))) rfl
+
+/-- What `Ready` says the `j`th NFT costs is what `payAndMint` asks of the buyer for it, when its number
+is the `j`th's, one more than the drop had minted and `j` more. -/
+theorem mintCost_eq (r : UInt64) (s : SvmState) (c : ClaimAccounts) (j : Nat) (number : UInt64)
+    (hn : number.toNat = (s.readU64 (AccountView.dataPtr c.drop + offMinted)).toNat + 1 + j) :
+    Ready.mintCost r s c j = (128 + (75
+        + ((s.readU8 (AccountView.dataPtr c.drop + offNameLen)).toNat + (decimal number.toNat).length)
+        + ((s.readU8 (AccountView.dataPtr c.drop + offUriLen)).toNat + (decimal number.toNat).length
+          + 5))) * r.toNat + CoreModel.assetFee.toNat := by
+  have hnum : Ready.numberOf s c j = number.toNat := by unfold Ready.numberOf; omega
+  unfold Ready.mintCost Ready.assetSize
+  rw [hnum, digitsUpTo_eq 19 _ (Nat.lt_trans number.toNat_lt (by decide))]
+
+set_option maxHeartbeats 4000000 in
+/-- **One more NFT goes through**, with both models, from a state `u` where `Along` holds with the new
+asset `a` next: when the program's `claimStep` passes on the drop's counts in `u`, the wallet's limit
+allows one more, the collection's counts are not full, no treasury's balance passes 64 bits, and the
+buyer holds the price and, with what is at `a`'s address, the price and the NFT's cost. Then
+`mintOneMore` at `a` goes through, to a state where `Along` holds of the assets after it, one NFT more
+made, the buyer holding what it held and what was at `a`'s address less the price and the cost; the
+drop's counts are `claimStep`'s, and the buyer's count, on a drop with a limit, one more. -/
+theorem mintOneMore_goes {r : UInt64} {s u s0 : SvmState} {c : ClaimAccounts} {sp : Splits}
+    {cap limit : UInt64} {rd : Ptr} {a : AccountView} {rest : List AccountView} {j bal : Nat}
+    {m' col' : UInt64}
+    (G : Geo s c sp a rest rd limit) (W : Good s { c with asset := a })
+    (hl : Lengths s (AccountView.dataPtr c.drop)) (hsm : SystemModelled s) (hcm : CoreModelled r s)
+    (hTw : Ready.treasuriesAreWritable s c sp = true)
+    (hA : Along s u c sp (s.readU64 (AccountView.dataPtr c.drop + offPrice)) (a :: rest) j bal)
+    (hm : (u.readU64 (AccountView.dataPtr c.drop + offMinted)).toNat
+      = (s.readU64 (AccountView.dataPtr c.drop + offMinted)).toNat + j)
+    (hcs : claimStep (u.readU64 (AccountView.dataPtr c.drop + offMinted)) cap
+      (s.readU64 (AccountView.dataPtr c.drop + offPrice))
+      (u.readU64 (AccountView.dataPtr c.drop + offCollected)) s = .ok (m', col') s0)
+    (hrc : limit ≠ 0 → (u.readU64 rd).toNat + 1 ≤ limit.toNat)
+    (hcnt : (s.readU32 (collCounts s (AccountView.dataPtr c.collection))).toNat + j < 4294967295 ∧
+      (s.readU32 (collCounts s (AccountView.dataPtr c.collection) + 4)).toNat + j < 4294967295)
+    (hov : ∀ p ∈ Ready.payees s c sp,
+      Ready.lamports s p.1 + (j + 1) * Ready.paidTo c p.1 p.2 < 2 ^ 64)
+    (hp : Ready.paid s c sp ≤ bal)
+    (hr : Ready.paid s c sp + Ready.mintCost r s c j ≤ bal + Ready.lamports s a)
+    (hf : bal + Ready.lamports s a - Ready.paid s c sp < 2 ^ 64) :
+    ∃ u', mintOneMore c sp a rd (s.readU64 (AccountView.dataPtr c.drop + offPrice)) cap limit u
+        = .ok () u' ∧
+      Along s u' c sp (s.readU64 (AccountView.dataPtr c.drop + offPrice)) rest (j + 1)
+        (bal + Ready.lamports s a - Ready.paid s c sp - Ready.mintCost r s c j) ∧
+      u'.readU64 (AccountView.dataPtr c.drop + offMinted) = m' ∧
+      u'.readU64 (AccountView.dataPtr c.drop + offCollected) = col' ∧
+      (limit ≠ 0 → (u'.readU64 rd).toNat = (u.readU64 rd).toNat + 1) := by
+  have hcsu := claimStep_any u hcs
+  obtain ⟨-, hnum, -, -, -⟩ := claimStep_ok _ _ _ _ _ _ _ _ hcs
+  rw [paid_eq] at hp hr hf
+  unfold Ready.lamports at hr hf
+  -- where things are
+  have L := G.layout
+  have l9 := L.sysAfter
+  have l6 := L.sysProg
+  obtain ⟨l1, l2, l3, l4, l5, -, l7, l8, m2, m3, m4, -⟩ := L
+  dsimp only at l1 l2 l3 l4 l5 l6 l7 l8 l9 m2 m3 m4
+  have hd := dataPtr_toNat (A := c.drop) (by clear l3 m2 m3 m4; omega)
+  have hr8 : limit ≠ 0 → rd.toNat + 8 ≤ 2 ^ 64 := fun hl0 => by
+    rcases G.receipt with h0 | ⟨R, e, -, r2, -⟩
+    · exact absurd h0 hl0
+    · omega
+  have e0 : rd + 0 = rd := UInt64.add_zero rd
+  -- the state the payment begins in: `u`, with the buyer's count one more on a drop with a limit
+  obtain ⟨t, htdef⟩ : ∃ t : SvmState,
+      t = if limit = 0 then u else u.writeU64 (rd + 0) (u.readU64 (rd + 0) + 1) := ⟨_, rfl⟩
+  have ht : ∀ x : UInt64, c.buyer.toNat ≤ x.toNat →
+      (limit = 0 ∨ x.toNat < rd.toNat ∨ rd.toNat + 8 ≤ x.toNat) → t.mem x = u.mem x := by
+    intro x _ hx
+    by_cases hl0 : limit = 0
+    · rw [htdef, if_pos hl0]
+    · rw [htdef, if_neg hl0]
+      rcases hx with h0 | hx
+      · exact absurd h0 hl0
+      · rw [e0]; exact writeU64_frame _ _ _ _ (hr8 hl0) hx
+  have hth : t.cpiHandler = u.cpiHandler := by
+    rw [htdef]; split <;> rfl
+  have htsp : t.stackSp = u.stackSp := by
+    rw [htdef]; split <;> rfl
+  obtain ⟨Lt, Wt, hlt, hbt, hat, hTt, hsh, hnl, hul, -, -, -⟩ := along_good G W hl hA ht hcnt
+  have hroom := hA.room
+  simp only [List.length_cons] at hroom
+  obtain ⟨er, e1, e2, e3⟩ := amounts_of_shares (s := s) (t := t) (d := AccountView.dataPtr c.drop)
+    (s.readU64 (AccountView.dataPtr c.drop + offPrice)) hsh
+  have epa : paidAll t { c with asset := a } sp (s.readU64 (AccountView.dataPtr c.drop + offPrice))
+      = paidAll s c sp (s.readU64 (AccountView.dataPtr c.drop + offPrice)) := by
+    show paidAll t c sp _ = _
+    unfold paidAll; rw [er, e1, e2, e3]
+  -- the treasuries, writable when paid and with room for all the NFTs' amounts
+  unfold Ready.treasuriesAreWritable at hTw
+  simp only [Ready.payees, List.all_cons, List.all_nil, Bool.and_true, Bool.and_eq_true] at hTw
+  simp only [Ready.payees, List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp,
+    forall_eq] at hov
+  obtain ⟨o1, o2, o3, o4⟩ := hov
+  obtain ⟨w1, w2, w3, w4⟩ := hTw
+  have wr : ∀ T : AccountView, T ∈ [c.treasury, sp.t2, sp.t3, sp.t4] → ∀ (amt : UInt64),
+      (!Ready.isPaid c (T, amt) || Ready.writable s T) = true →
+      (amt ≠ 0 → T ≠ c.buyer → Writable t T) := by
+    intro T hT amt hw ha hne
+    have hp : Ready.isPaid c (T, amt) = true := by simp [Ready.isPaid, ha, hne]
+    rw [hp] at hw
+    have hw' : Ready.writable s T = true := by simpa using hw
+    show t.readU8 _ ≠ 0
+    rw [show t.readU8 (T + ABI.accIsWritableOffset) = s.readU8 (T + ABI.accIsWritableOffset) from
+      (hTt T hT).2]
+    simpa [Ready.writable] using hw'
+  have ov : ∀ T : AccountView, T ∈ [c.treasury, sp.t2, sp.t3, sp.t4] → ∀ amt : UInt64,
+      (T ≠ c.buyer → (u.readU64 (T + ABI.accLamportsOffset)).toNat
+        = (s.readU64 (T + ABI.accLamportsOffset)).toNat + j * amt.toNat) →
+      Ready.lamports s T + (j + 1) * Ready.paidTo c T amt < 2 ^ 64 →
+      T ≠ c.buyer → (t.readU64 (T + ABI.accLamportsOffset)).toNat + amt.toNat < 2 ^ 64 := by
+    intro T hT amt hu hov hne
+    rw [(hTt T hT).1, hu hne]
+    unfold Ready.paidTo Ready.lamports at hov
+    rw [if_neg hne, Nat.succ_mul] at hov
+    omega
+  -- the payment, the sweep and the minting
+  have hmc := mintCost_eq r s c j m' (by omega)
+  obtain ⟨u1, hpm⟩ := payAndMint_goes (c := { c with asset := a }) (sp := sp) (number := m')
+    (price := s.readU64 (AccountView.dataPtr c.drop + offPrice)) (r := r) (b := t) (t := t)
+    (hsm.of_handler (hth.trans hA.handler)) (hcm.of_handler (hth.trans hA.handler))
+    (by rw [htsp]; omega) (by rw [htsp]; exact hA.stack) Lt (fun _ _ => rfl) Wt hlt
+    (fun h1 h2 => ⟨wr c.treasury (by simp) _ w1 (by rw [er] at h1; exact h1) h2,
+      by rw [er]; exact ov c.treasury (by simp) _ hA.t1 o1 h2⟩)
+    (fun h1 h2 => ⟨wr sp.t2 (by simp) _ w2 (by rw [e1] at h1; exact h1) h2,
+      by rw [e1]; exact ov sp.t2 (by simp) _ hA.t2 o2 h2⟩)
+    (fun h1 h2 => ⟨wr sp.t3 (by simp) _ w3 (by rw [e2] at h1; exact h1) h2,
+      by rw [e2]; exact ov sp.t3 (by simp) _ hA.t3 o3 h2⟩)
+    (fun h1 h2 => ⟨wr sp.t4 (by simp) _ w4 (by rw [e3] at h1; exact h1) h2,
+      by rw [e3]; exact ov sp.t4 (by simp) _ hA.t4 o4 h2⟩)
+    (by rw [epa, hbt]; exact hp)
+    (by rw [epa, hbt, hat]; exact hf)
+    (by dsimp only; rw [epa, hbt, hat, hnl, hul, ← hmc]; exact hr)
+  -- and the drop's two counts
+  obtain ⟨u', hu'def⟩ : ∃ u' : SvmState, u' = (u1.writeU64 (AccountView.dataPtr c.drop + offMinted)
+      m').writeU64 (AccountView.dataPtr c.drop + offCollected) col' := ⟨_, rfl⟩
+  have hrun : mintOneMore c sp a rd (s.readU64 (AccountView.dataPtr c.drop + offPrice)) cap limit u
+      = .ok () u' := by
+    rw [hu'def]
+    unfold mintOneMore
+    refine ok_bind (a := u.readU64 (AccountView.dataPtr c.drop + offMinted)) (s1 := u) rfl ?_
+    refine ok_bind (a := u.readU64 (AccountView.dataPtr c.drop + offCollected)) (s1 := u) rfl ?_
+    refine ok_bind hcsu ?_
+    dsimp only
+    by_cases hl0 : limit = 0
+    · have hb : (limit != 0) = false := by simp [hl0]
+      rw [htdef, if_pos hl0] at hpm
+      simp only [hb, Bool.false_eq_true, ↓reduceIte]
+      exact ok_bind hpm rfl
+    · have hb : (limit != 0) = true := by simp [hl0]
+      rw [htdef, if_neg hl0] at hpm
+      simp only [hb, ↓reduceIte]
+      refine ok_bind (a := u.readU64 (rd + 0)) (s1 := u) rfl ?_
+      refine ok_bind (receiptStep_goes u (by rw [e0]; have := hrc hl0; omega)) ?_
+      refine ok_bind (a := ()) (s1 := u.writeU64 (rd + 0) (u.readU64 (rd + 0) + 1)) rfl ?_
+      exact ok_bind hpm rfl
+  have hwr : ∀ x : UInt64, (x.toNat < c.drop.toNat + 120 ∨ c.drop.toNat + 136 ≤ x.toNat) →
+      u'.mem x = u1.mem x := by
+    intro x hx
+    rw [hu'def, writeU64_frame _ _ _ _ (by show (c.drop + 88 + 40).toNat + 8 ≤ _; aw)
+        (by show _ < (c.drop + 88 + 40).toNat ∨ (c.drop + 88 + 40).toNat + 8 ≤ _; aw),
+      writeU64_frame _ _ _ _ (by show (c.drop + 88 + 32).toNat + 8 ≤ _; aw)
+        (by show _ < (c.drop + 88 + 32).toNat ∨ (c.drop + 88 + 32).toNat + 8 ≤ _; aw)]
+  have hmc64 : (CoreModel.rent r (75
+        + ((s.readU8 (AccountView.dataPtr c.drop + offNameLen)).toNat
+          + (decimal m'.toNat).length)
+        + ((s.readU8 (AccountView.dataPtr c.drop + offUriLen)).toNat
+          + (decimal m'.toNat).length + 5)).toUInt64 + CoreModel.assetFee).toNat
+      = Ready.mintCost r s c j := by
+    have hn := hl.name
+    have hu := hl.uri
+    have hdec := VerifyNames.decimal_length m'.toNat_lt
+    rw [hmc]
+    exact cost_eq r _ (by omega) (by rw [← hmc]; omega)
+  obtain ⟨hA', hrd'⟩ := along_after (r := r) G W hl hsm hcm hA ht hth htsp hcnt hpm
+    (fun x hx _ => hwr x hx) (by rw [hu'def]; rfl) (by rw [hu'def]; rfl)
+    (bal' := bal + (s.readU64 (a + ABI.accLamportsOffset)).toNat
+      - paidAll s c sp (s.readU64 (AccountView.dataPtr c.drop + offPrice)) - Ready.mintCost r s c j)
+    (by rw [hmc64]; omega)
+  refine ⟨u', hrun, hA', ?_, ?_, fun hl0 => ?_⟩
+  · rw [hu'def, read_other_field _ _ _ _ _ (by omega) (by decide) (by decide) (by decide)]
+    exact Bytes.readU64_writeU64_same _ _ _
+  · rw [hu'def]; exact Bytes.readU64_writeU64_same _ _ _
+  · have e1' : u'.readU64 rd = u1.readU64 rd :=
+      readU64_congr (hr8 hl0) fun x h1 h2 => hwr x (by
+        rcases G.receipt with h0 | ⟨R, e, r1, -⟩
+        · exact absurd h0 hl0
+        · clear l3 m2 m3 m4; omega)
+    rw [e1', hrd' hl0, htdef, if_neg hl0, e0, Bytes.readU64_writeU64_same]
+    have := hrc hl0
+    have := limit.toNat_lt
+    rw [UInt64.toNat_add]
+    have h1n : (1 : UInt64).toNat = 1 := rfl
+    rw [h1n]
+    exact Nat.mod_eq_of_lt (by omega)
+
+/-- What a claim does after its first NFT, one `mintOneMore` at each of its other new assets, goes
+through when those do (`LeanDrop.VerifyWrites.claimTail_mints`, the other way). -/
+theorem claimTail_of_mints {c : ClaimAccounts} {sp : Splits} {ex : Extras} {receiptData : Ptr}
+    {price cap limit more : UInt64} {s s' : SvmState}
+    (h : Mints c sp receiptData price cap limit (extraList ex more) s s') :
+    claimTail c sp ex receiptData price cap limit more s = .ok () s' := by
+  unfold claimTail
+  unfold extraList at h
+  by_cases c1 : more ≥ 1
+  · rw [if_pos c1]
+    by_cases c2 : more ≥ 2
+    · rw [if_pos c2]
+      by_cases c3 : more ≥ 3
+      · rw [if_pos c3]
+        by_cases c4 : more ≥ 4
+        · rw [if_pos c4]
+          simp only [c4, ↓reduceIte] at h
+          obtain _ | ⟨h2, h⟩ := h
+          obtain _ | ⟨h3, h⟩ := h
+          obtain _ | ⟨h4, h⟩ := h
+          obtain _ | ⟨h5, h⟩ := h
+          cases h
+          exact ok_bind h2 (ok_bind h3 (ok_bind h4 h5))
+        · rw [if_neg c4]
+          simp only [c4, c3, ↓reduceIte] at h
+          obtain _ | ⟨h2, h⟩ := h
+          obtain _ | ⟨h3, h⟩ := h
+          obtain _ | ⟨h4, h⟩ := h
+          cases h
+          exact ok_bind h2 (ok_bind h3 (ok_bind h4 rfl))
+      · rw [if_neg c3]
+        have c4 : ¬ more ≥ 4 := ge_lower (by decide) c3
+        simp only [c4, c3, c2, ↓reduceIte] at h
+        obtain _ | ⟨h2, h⟩ := h
+        obtain _ | ⟨h3, h⟩ := h
+        cases h
+        exact ok_bind h2 (ok_bind h3 rfl)
+    · rw [if_neg c2]
+      have c3 : ¬ more ≥ 3 := ge_lower (by decide) c2
+      have c4 : ¬ more ≥ 4 := ge_lower (by decide) c2
+      simp only [c4, c3, c2, c1, ↓reduceIte] at h
+      obtain _ | ⟨h2, h⟩ := h
+      cases h
+      exact ok_bind h2 rfl
+  · rw [if_neg c1]
+    have c2 : ¬ more ≥ 2 := ge_lower (by decide) c1
+    have c3 : ¬ more ≥ 3 := ge_lower (by decide) c1
+    have c4 : ¬ more ≥ 4 := ge_lower (by decide) c1
+    simp only [c4, c3, c2, c1, ↓reduceIte] at h
+    cases h
+    rfl
+
+/-- **The NFTs past the first go through, one after another**, with both models, from a state `u`
+where `Along` holds of the new assets `rest` still to mint, `j` NFTs made: when, for each of them, the
+program's `claimStep` passes (`Ready.stepsPass`), the wallet's limit and the collection's counts have
+room, no treasury's balance passes 64 bits, and the buyer has the price and the cost
+(`Ready.eachHasThePrice`, `Ready.eachHasTheRent`, `Ready.eachFits`). -/
+theorem mints_go {r : UInt64} {s : SvmState} {c : ClaimAccounts} {sp : Splits} {rd : Ptr}
+    {cap limit : UInt64} {xs : List AccountView}
+    (hsm : SystemModelled s) (hcm : CoreModelled r s) (hl : Lengths s (AccountView.dataPtr c.drop))
+    (hTw : Ready.treasuriesAreWritable s c sp = true)
+    (hG : ∀ (a : AccountView) (rest : List AccountView), (a :: rest) <:+ xs →
+      Geo s c sp a rest rd limit)
+    (hW : ∀ a ∈ xs, Good s { c with asset := a }) :
+    ∀ (rest : List AccountView) (u : SvmState) (j bal : Nat), rest <:+ xs →
+      Along s u c sp (s.readU64 (AccountView.dataPtr c.drop + offPrice)) rest j bal →
+      (u.readU64 (AccountView.dataPtr c.drop + offMinted)).toNat
+        = (s.readU64 (AccountView.dataPtr c.drop + offMinted)).toNat + j →
+      Ready.stepsPass s cap (s.readU64 (AccountView.dataPtr c.drop + offPrice)) rest.length
+        (u.readU64 (AccountView.dataPtr c.drop + offMinted))
+        (u.readU64 (AccountView.dataPtr c.drop + offCollected)) = true →
+      (limit ≠ 0 → (u.readU64 rd).toNat + rest.length ≤ limit.toNat) →
+      (s.readU32 (collCounts s (AccountView.dataPtr c.collection))).toNat + j + rest.length
+        ≤ 4294967295 →
+      (s.readU32 (collCounts s (AccountView.dataPtr c.collection) + 4)).toNat + j + rest.length
+        ≤ 4294967295 →
+      (∀ p ∈ Ready.payees s c sp,
+        Ready.lamports s p.1 + (j + rest.length) * Ready.paidTo c p.1 p.2 < 2 ^ 64) →
+      Ready.eachHasThePrice (Ready.paid s c sp) bal (Ready.costsFrom r s c j rest) = true →
+      Ready.eachHasTheRent (Ready.paid s c sp) bal (Ready.costsFrom r s c j rest) = true →
+      Ready.eachFits (Ready.paid s c sp) bal (Ready.costsFrom r s c j rest) = true →
+      ∃ u', Mints c sp rd (s.readU64 (AccountView.dataPtr c.drop + offPrice)) cap limit rest u u' := by
+  intro rest
+  induction rest with
+  | nil => intro u _ _ _ _ _ _ _ _ _ _ _ _ _; exact ⟨u, .nil u⟩
+  | cons a rest ih =>
+    intro u j bal hsuf hA hm hst hrc hc1 hc2 hov hp hr hf
+    simp only [Ready.costsFrom, Ready.eachHasThePrice, Ready.eachHasTheRent, Ready.eachFits,
+      Bool.and_eq_true, decide_eq_true_eq] at hp hr hf
+    simp only [List.length_cons] at hst hrc hc1 hc2 hov
+    unfold Ready.stepsPass at hst
+    split at hst
+    · rename_i m' col' s0 hcs
+      obtain ⟨u', hrun, hA', hm', hc', hrd'⟩ := mintOneMore_goes (hG a rest hsuf)
+        (hW a (hsuf.subset (List.mem_cons_self ..))) hl hsm hcm hTw hA hm hcs
+        (fun h => by have := hrc h; omega) ⟨by omega, by omega⟩
+        (fun p hp => Nat.lt_of_le_of_lt (Nat.add_le_add_left (Nat.mul_le_mul_right _ (by omega)) _)
+          (hov p hp)) hp.1 hr.1 hf.1
+      obtain ⟨_, hcs1, -, -, -⟩ := claimStep_ok _ _ _ _ _ _ _ _ hcs
+      obtain ⟨u'', hm''⟩ := ih u' (j + 1) _ (List.IsSuffix.trans (List.suffix_cons a rest) hsuf) hA'
+        (by rw [hm']; omega) (by rw [hm', hc']; exact hst)
+        (fun h => by rw [hrd' h]; have := hrc h; omega) (by omega) (by omega)
+        (fun p hp => by
+          have := hov p hp
+          rwa [show j + 1 + rest.length = j + (rest.length + 1) by omega])
+        hp.2 hr.2 hf.2
+      exact ⟨u'', .cons hrun hm''⟩
+    · exact absurd hst (by decide)
+
+/-- No new asset past the first holds the collection's address or the buyer's, as
+`Ready.distinctAddresses` tests them. -/
+theorem ready_apart_extras {s : SvmState} {c : ClaimAccounts} {sp : Splits} {last : AccountView}
+    {xs : List AccountView} (h : Ready.distinctAddresses s c sp last xs = true) :
+    (∀ A ∈ xs, ¬ SameKey s (AccountView.keyPtr A) (AccountView.keyPtr c.collection)) ∧
+    (∀ A ∈ xs, ¬ SameKey s (AccountView.keyPtr A) (AccountView.keyPtr c.buyer)) := by
+  have hp0 : (Ready.entries c sp last xs).Pairwise
+      (fun p q => ¬ SameKey s (AccountView.keyPtr p) (AccountView.keyPtr q)) :=
+    (allPairs_pairwise h).imp fun {p q} hpq hk => by
+      rw [(keyEq_iff s _ _).mpr hk] at hpq
+      exact absurd hpq (by decide)
+  unfold Ready.entries at hp0
+  obtain ⟨-, -, cross⟩ := List.pairwise_append.mp hp0
+  exact ⟨fun A hA hk => cross c.collection (by simp) A hA hk.symm,
+    fun A hA hk => cross c.buyer (by simp) A hA hk.symm⟩
+
+set_option maxHeartbeats 16000000 in
 /-- **A good claim goes through.** On a machine whose other programs are the System program as
 lean-svm models it (`SystemModelled`) and Metaplex Core as `LeanDrop.CoreModel` models it, at `r`
 lamports of rent a byte (`CoreModelled`): if `LeanDrop.Ready.claimReady` is `true` of the state `s`
@@ -2489,10 +4008,10 @@ world's conditions, each a named test in `LeanDrop.Ready`. So this says that tho
 needs, under the models: a claim that passes its own rules can be made to fail only by making one of
 the tests of (b) false, and the head of this file says, of each, who can.
 
-It is about every claim: with a receipt or without one, on a drop with an allowlist or without one,
-on a drop with one treasury or a price split among up to four, with any of them its own account or
-the buyer. Nothing is assumed but the two models: where the input and the stack are is among the
-tests.
+It is about every claim: of one NFT to five; with a receipt or without one, on a drop with an
+allowlist or without one, on a drop with one treasury or a price split among up to four, with any of
+them its own account or the buyer. Nothing is assumed but the two models: where the input and the
+stack are is among the tests.
 
 What it does not say: that the real Core and the real runtime let the claim through. That is a
 matter of how far the models are the real programs, which is tested and not proven; the tests of
@@ -2503,18 +4022,35 @@ The proof goes through every `require` after the checks: the System program's mo
 payments and the sweep through (`pays_go`, `systemTransfer_goes`); Core's model accepts the call
 under the world's conditions (`createCall_accepts`) and lean-svm commits what it writes
 (`LeanDrop.VerifyCore.coreCreateSigned_made`); and the program's own check of the new account passes
-on what the model wrote (`checkMinted_goes`). -/
+on what the model wrote (`checkMinted_goes`). For each NFT past the first it is the same, from the
+state the one before left: what that one left is `payAndMint_made`, and that the world is still as a
+claim needs it is `along_good`. -/
 theorem claim_goes_through (r : UInt64) (s : SvmState) (a0 : AccountView) (n : UInt64)
     (progId ixPtr : Ptr) (ixLen : UInt64)
     (hsys : SystemModelled s) (hcore : CoreModelled r s)
     (hready : Ready.claimReady r s a0 n progId ixPtr ixLen = true) :
     ∃ s', claim a0 n progId ixPtr ixLen s = .ok () s' := by
-  obtain ⟨c, sp, number, newCollected, sw, sa, t, ⟨receiptData, newCount, last⟩, h1, hc, hstep, hwin,
-    hallow, hrule, hsplit, hsp, hs, hl, W, g6, g7, g8, g16, -, -, -⟩ := ready_parts hready
+  obtain ⟨c, sp, number, newCollected, sw, sa, t, ⟨receiptData, newCount, last⟩, prev, ex, xs, h1,
+    hc, hstep, hwin, hallow, hrule, hsplit, hskip, hextra, hxs, elim, ecnt, hsp, hs, hl, W, g7, g8,
+    g9, g10, g11, g12, g14, g19, g21, g23, g25, hlast, hsf, hxlen, hx4, -, hEC⟩ := ready_parts hready
+  dsimp only at hrule hsplit hskip hextra g9 g25 hlast hsf
+  rw [elim, ecnt] at hrule hextra hxs
+  rw [ecnt] at hsplit hskip
   -- the machine
   have L := layout hc hsp hs
+  have hfirst := layout_first hc hsp hs
   have hroom := hs.room
   have hstack := hs.stack
+  have hlow := hs.low
+  have l1 := L.drop
+  have l2 := L.auth
+  have l4 := L.collection
+  have l5 := L.asset
+  have l7 := L.coreProg
+  have l8 := L.top
+  have l9 := L.sysAfter
+  have hlt := c.auth.toNat_lt
+  have hd := dataPtr_toNat (A := c.drop) (by omega)
   -- the checks write only to the stack, which is below the accounts
   obtain ⟨-, -, W0⟩ := windowRule_ok hwin (by omega)
   have W0sp := W0.sp_ge
@@ -2522,6 +4058,8 @@ theorem claim_goes_through (r : UInt64) (s : SvmState) (a0 : AccountView) (n : U
   clear W0 W0sp
   have csp1 := Wk.sp_le
   have csp2 := Wk.sp_ge
+  have hupa : ∀ y : UInt64, c.buyer.toNat ≤ y.toNat → sa.mem y = s.mem y :=
+    fun y hy => Wk.frame y (by omega)
   obtain ⟨wh, wsp1, wsp2, wfr⟩ := walletRule_frame hrule (by omega)
   replace wh := wh.trans Wk.handler
   have hup : ∀ y : UInt64, c.buyer.toNat ≤ y.toNat → t.mem y = s.mem y :=
@@ -2529,56 +4067,293 @@ theorem claim_goes_through (r : UInt64) (s : SvmState) (a0 : AccountView) (n : U
   -- the numbers
   have hnum : number.toNat = (s.readU64 (AccountView.dataPtr c.drop + offMinted)).toNat + 1 :=
     (claimStep_ok _ _ _ _ _ _ _ _ hstep).2.1
-  have hnum' : Ready.number s c = number := by
-    apply UInt64.toNat_inj.mp
-    unfold Ready.number
-    rw [UInt64.toNat_add, hnum]
-    have := number.toNat_lt
-    have e1 : (1 : UInt64).toNat = 1 := rfl
-    omega
-  unfold Ready.buyerHasThePrice at g6
-  unfold Ready.buyerHasTheRent Ready.mintCost Ready.assetSize at g7
-  unfold Ready.nothingOverflows at g8
-  unfold Ready.treasuriesAreWritable at g16
-  rw [hnum', digits_eq] at g7
-  simp only [Ready.payees, List.all_cons, List.all_nil, Bool.and_true, Bool.and_eq_true,
-    decide_eq_true_eq] at g6 g7 g8 g16
-  obtain ⟨o1, o2, o3, o4⟩ := g8.1
-  obtain ⟨w1, w2, w3, w4⟩ := g16
-  rw [paid_eq] at g6 g7 g8
-  -- the payments, the sweep and the minting
+  have hnc : newCollected.toNat = (s.readU64 (AccountView.dataPtr c.drop + offCollected)).toNat
+      + (s.readU64 (AccountView.dataPtr c.drop + offPrice)).toNat :=
+    (claimStep_ok _ _ _ _ _ _ _ _ hstep).2.2.2.1
+  -- the buyer's lamports, NFT by NFT
+  unfold Ready.buyerHasThePrice Ready.costs at g10
+  unfold Ready.buyerHasTheRent Ready.costs at g11
+  unfold Ready.nothingOverflows Ready.costs at g12
+  simp only [Ready.costsFrom, Ready.eachHasThePrice, Ready.eachHasTheRent, Ready.eachFits,
+    Bool.and_eq_true, decide_eq_true_eq] at g10 g11 g12
+  obtain ⟨hov, g12⟩ := g12
+  have hov' := List.all_eq_true.mp hov
+  simp only [decide_eq_true_eq] at hov'
+  unfold Ready.treasuriesAreWritable at g21
+  have hTw := g21
+  simp only [Ready.payees, List.all_cons, List.all_nil, Bool.and_true, Bool.and_eq_true] at g21
+  obtain ⟨w1, w2, w3, w4⟩ := g21
+  have hov1 : ∀ p ∈ Ready.payees s c sp, Ready.lamports s p.1 + Ready.paidTo c p.1 p.2 < 2 ^ 64 :=
+    fun p hp => Nat.lt_of_le_of_lt (Nat.add_le_add_left (Nat.le_mul_of_pos_left _ (by
+      unfold Ready.nfts; omega)) _) (hov' p hp)
+  simp only [Ready.payees, List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp,
+    forall_eq] at hov1
+  obtain ⟨o1, o2, o3, o4⟩ := hov1
+  obtain ⟨p0, g10⟩ := g10
+  obtain ⟨q0, g11⟩ := g11
+  obtain ⟨f0, g12⟩ := g12
+  rw [paid_eq] at p0 q0 f0
+  try simp only [Ready.lamports] at p0 q0 f0
+  have hmc0 := mintCost_eq r s c 0 number (by omega)
+  -- the payments, the sweep and the minting of the first NFT
   obtain ⟨s3, hpm⟩ := payAndMint_goes (c := c) (sp := sp) (number := number)
     (price := s.readU64 (AccountView.dataPtr c.drop + offPrice)) (r := r) (b := s) (t := t)
     (hsys.of_handler wh) (hcore.of_handler wh) (by omega) (by omega) L hup W hl
     (ready_payee w1 (decide_eq_true o1)) (ready_payee w2 (decide_eq_true o2))
     (ready_payee w3 (decide_eq_true o3)) (ready_payee w4 (decide_eq_true o4))
-    g6 g8.2 g7
-  -- so the claim: its checks, then that, then what it writes
+    p0 f0 (by rw [← hmc0]; exact q0)
+  -- the buyer's count and the drop's two counts
+  obtain ⟨s7, hs7⟩ : ∃ s7 : SvmState, s7 =
+      ((if (receiptData != 0) = true then s3.writeU64 (receiptData + 0) newCount else s3).writeU64
+        (AccountView.dataPtr c.drop + offMinted) number).writeU64
+        (AccountView.dataPtr c.drop + offCollected) newCollected := ⟨_, rfl⟩
+  -- the NFTs past the first
+  have hmints : ∃ s' : SvmState, Mints c sp receiptData
+      (s.readU64 (AccountView.dataPtr c.drop + offPrice))
+      (s.readU64 (AccountView.dataPtr c.drop + offCap))
+      (s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 xs s7 s' := by
+    by_cases hx0 : xs = []
+    · rw [hx0]; exact ⟨s7, .nil s7⟩
+    -- a claim of more than one NFT is on a drop with one to four treasuries
+    have hc14 : 1 ≤ (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toNat ∧
+        (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toNat ≤ 4 := by
+      unfold Ready.treasuriesAreADrops Ready.treasuries at g7
+      simp only [Bool.or_eq_true, List.isEmpty_iff, Bool.and_eq_true, decide_eq_true_eq] at g7
+      rcases g7 with h0 | h0
+      · exact absurd h0 hx0
+      · exact h0
+    have hEC' := hEC hx0
+    have XP := extras_placed hc hsp hs hEC' hc14.1 hc14.2
+    obtain ⟨last2, hlast2, a2, a3, a4⟩ := others_above hc hsp hs
+    have hcw := W.fits.counts_within (by omega)
+    -- the buyer's receipt, on a drop with a limit
+    have hR : ((s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 = 0 ∧ receiptData = 0) ∨
+        ((s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 ≠ 0 ∧
+          ∃ R : AccountView, receiptData = AccountView.dataPtr R ∧ Follows s c.coreProg R ∧
+            last = R ∧ last2 = R ∧ lenOf s R = 8 ∧
+            newCount.toNat = (s.readU64 (AccountView.dataPtr R)).toNat + 1) := by
+      rcases walletRule_run hrule with ⟨hl0, -, hr, -⟩ |
+        ⟨receipt, count, hl0, -, hfol, hfull, hrc, hlt0, hr, hadd⟩
+      · simp only [Prod.mk.injEq] at hr
+        exact Or.inl ⟨hl0, hr.1⟩
+      · simp only [Prod.mk.injEq] at hr
+        obtain ⟨hr1, hr2, hr3⟩ := hr
+        have hfol' : Follows s c.coreProg receipt :=
+          (follows_of_frame hupa (by omega) (by omega)).mp hfol
+        obtain ⟨ra, rb⟩ := receipt_above hc hsp hs hfol'
+        rcases hlast2 with ⟨he, -⟩ | ⟨-, hf2, -, hsz2⟩
+        · exact absurd he hl0
+        have e2 : last2 = receipt := hf2.unique hfol'
+        have hcount : s.readU64 (AccountView.dataPtr receipt) = count := by
+          have := (receiptCount_run hrc).2.2.2.1
+          rw [← this]
+          exact readU64_congr (by show (receipt + 88).toNat + 8 ≤ _; aw) fun y hy _ =>
+            (hupa y (by revert hy; show (receipt + 88).toNat ≤ _ → _; aw)).symm
+        refine Or.inr ⟨hl0, receipt, hr1, hfol', hr3, e2, by rw [← e2, hsz2]; rfl, ?_⟩
+        rw [hr2, hadd, hcount]
+    have hRgeo : ∀ (a : AccountView) (rest : List AccountView),
+        (∀ A ∈ a :: rest, A = c.asset ∨ A ∈ xs) →
+        (s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 = 0 ∨
+        ∃ R : AccountView, receiptData.toNat = R.toNat + 88 ∧
+          c.coreProg.toNat + lenOf s c.coreProg + 10336 ≤ R.toNat ∧ R.toNat + 96 ≤ 2 ^ 64 ∧
+          (∀ T ∈ [sp.t2, sp.t3, sp.t4], T.toNat ≠ c.buyer.toNat → R.toNat + 96 ≤ T.toNat) ∧
+          (∀ A ∈ a :: rest, A.toNat + 10336 ≤ R.toNat ∨ R.toNat + 96 ≤ A.toNat) := by
+      intro a rest hin
+      rcases hR with ⟨hl0, -⟩ | ⟨hl0, R, hrd, hfol, -, hl2, hlen, -⟩
+      · exact Or.inl hl0
+      · subst hl2
+        obtain ⟨ra, rb⟩ := receipt_above hc hsp hs hfol
+        refine Or.inr ⟨last2, by rw [hrd]; exact dataPtr_toNat (by omega), ra, by omega, ?_, ?_⟩
+        · intro T hT hne
+          simp only [List.mem_cons, List.mem_nil_iff, or_false] at hT
+          rcases hT with rfl | rfl | rfl
+          · have := a2 hne; omega
+          · have := a3 hne; omega
+          · have := a4 hne; omega
+        · intro A hA
+          rcases hin A hA with rfl | hA'
+          · left; omega
+          · right; have := XP.receipt A hA' last2 hl0 hfol; omega
+    have hrd0 : (s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 = 0 → receiptData = 0 := by
+      intro h0
+      rcases hR with ⟨-, h⟩ | ⟨hl0, -⟩
+      · exact h
+      · exact absurd h0 hl0
+    -- where things are, for each NFT
+    have G0 : Geo s c sp c.asset xs receiptData
+        (s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 := by
+      refine ⟨L, W.fits, fun A hA => ?_, hRgeo c.asset xs fun A hA => ?_⟩
+      · obtain ⟨g1, g2, g3, g4, g5, -⟩ := XP.after A hA
+        refine ⟨by omega, by omega, g1, fun T hT _ => ?_⟩
+        simp only [List.mem_cons, List.mem_nil_iff, or_false] at hT
+        rcases hT with rfl | rfl | rfl
+        · exact g2
+        · exact g3
+        · exact g4
+      · simp only [List.mem_cons] at hA
+        rcases hA with h | h
+        · exact Or.inl h
+        · exact Or.inr h
+    have hG : ∀ (a : AccountView) (rest : List AccountView), (a :: rest) <:+ xs →
+        Geo s c sp a rest receiptData (s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 := by
+      intro a rest hsuf
+      have ha : a ∈ xs := hsuf.subset (List.mem_cons_self ..)
+      have hpw := List.pairwise_cons.mp (XP.apart.sublist hsuf.sublist)
+      refine ⟨layout_extra L XP ha, W.fits, fun A hA => ?_,
+        hRgeo a rest fun A hA => Or.inr (hsuf.subset hA)⟩
+      obtain ⟨g1, g2, g3, g4, g5, -⟩ := XP.after A (hsuf.subset (List.mem_cons_of_mem _ hA))
+      refine ⟨hpw.1 A hA, by omega, g1, fun T hT _ => ?_⟩
+      simp only [List.mem_cons, List.mem_nil_iff, or_false] at hT
+      rcases hT with rfl | rfl | rfl
+      · exact g2
+      · exact g3
+      · exact g4
+    -- the world, for each NFT past the first
+    obtain ⟨hapC, hapB⟩ := ready_apart_extras g25
+    have hW : ∀ a ∈ xs, Good s { c with asset := a } := by
+      intro a ha
+      have hn := List.all_eq_true.mp g14 a ha
+      simp only [Bool.and_eq_true, beq_iff_eq] at hn
+      have hw := List.all_eq_true.mp g23 a ha
+      exact ⟨W.system, W.core, W.buyer_writable,
+        by simpa [Ready.writable, Writable] using hw, W.collection_writable,
+        ⟨UInt64.toNat_inj.mp hn.1, (isSystem_iff s _).mp hn.2⟩, W.collection_cores,
+        W.collection_kind, W.authority, W.fits, W.counts, hapC a ha, hapB a ha, W.collection_buyer,
+        W.auth_buyer⟩
+    -- what stays when the first NFT is made
+    have hroomT : 9400 ≤ t.stackSp.toNat := by omega
+    have A0 : Along s t c sp (s.readU64 (AccountView.dataPtr c.drop + offPrice)) (c.asset :: xs) 0
+        (s.readU64 (c.buyer + ABI.accLamportsOffset)).toNat := by
+      refine ⟨fun x hx => hup x (G0.watched hx).1, fun x h1 h2 _ => hup x (by omega), wh,
+        by simp only [List.length_cons]; omega, by omega, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+      · rw [readU32_congr (by omega) fun x h1 h2 => hup x (by omega)]; rfl
+      · rw [readU32_congr (by aw) fun x h1 h2 => hup x (by revert h1; aw)]; rfl
+      · rw [lamports_congr (by omega) fun x h1 h2 => hup x (by omega)]
+      · intro hne
+        have := (Layout.payees L).2.2.2 c.treasury (by simp)
+        rw [lamports_congr this.1 fun x h1 h2 => hup x (by omega)]; simp
+      · intro hne
+        have := (Layout.payees L).2.2.2 sp.t2 (by simp)
+        rw [lamports_congr this.1 fun x h1 h2 => hup x (by omega)]; simp
+      · intro hne
+        have := (Layout.payees L).2.2.2 sp.t3 (by simp)
+        rw [lamports_congr this.1 fun x h1 h2 => hup x (by omega)]; simp
+      · intro hne
+        have := (Layout.payees L).2.2.2 sp.t4 (by simp)
+        rw [lamports_congr this.1 fun x h1 h2 => hup x (by omega)]; simp
+    have hcnt0 := g19
+    unfold Ready.countsNotFull Ready.nfts at hcnt0
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at hcnt0
+    have hc1 : (s.readU32 (collCounts s (AccountView.dataPtr c.collection))).toNat + (xs.length + 1)
+        ≤ 4294967295 := hcnt0.1
+    have hc2 : (s.readU32 (collCounts s (AccountView.dataPtr c.collection) + 4)).toNat
+        + (xs.length + 1) ≤ 4294967295 := hcnt0.2
+    have hdec := VerifyNames.decimal_length number.toNat_lt
+    have hn := hl.name
+    have hu := hl.uri
+    obtain ⟨A1, -⟩ := along_after (r := r) G0 W hl hsys hcore A0 (fun _ _ _ => rfl) rfl rfl
+      ⟨by omega, by omega⟩ hpm
+      (u' := s7) (fun x hx hr => by
+        rw [hs7]
+        rw [writeU64_frame _ _ _ _ (by show (c.drop + 88 + 40).toNat + 8 ≤ _; aw)
+            (by show _ < (c.drop + 88 + 40).toNat ∨ (c.drop + 88 + 40).toNat + 8 ≤ _; aw),
+          writeU64_frame _ _ _ _ (by show (c.drop + 88 + 32).toNat + 8 ≤ _; aw)
+            (by show _ < (c.drop + 88 + 32).toNat ∨ (c.drop + 88 + 32).toNat + 8 ≤ _; aw)]
+        split
+        · next hr0 =>
+          rcases hr with h0 | hr
+          · exact absurd (hrd0 h0) (by simpa using hr0)
+          · rcases hR with ⟨h0, -⟩ | ⟨-, R, hrd, hfol, -⟩
+            · exact absurd (hrd0 h0) (by simpa using hr0)
+            · obtain ⟨ra, rb⟩ := receipt_above hc hsp hs hfol
+              have e := dataPtr_toNat (A := R) (by omega)
+              rw [UInt64.add_zero]
+              exact writeU64_frame _ _ _ _ (by rw [hrd, e]; omega) hr
+        · rfl)
+      (by rw [hs7]; split <;> rfl) (by rw [hs7]; split <;> rfl)
+      (bal' := (s.readU64 (c.buyer + ABI.accLamportsOffset)).toNat
+        + (s.readU64 (c.asset + ABI.accLamportsOffset)).toNat
+        - paidAll s c sp (s.readU64 (AccountView.dataPtr c.drop + offPrice)) - Ready.mintCost r s c 0)
+      (by
+        rw [cost_eq r _ (by omega) (by rw [← hmc0]; omega), ← hmc0]
+        omega)
+    -- and the NFTs after it
+    have hm7 : s7.readU64 (AccountView.dataPtr c.drop + offMinted) = number := by
+      rw [hs7, read_other_field _ _ _ _ _ (by omega) (by decide) (by decide) (by decide)]
+      exact Bytes.readU64_writeU64_same _ _ _
+    have hc7 : s7.readU64 (AccountView.dataPtr c.drop + offCollected) = newCollected := by
+      rw [hs7]; exact Bytes.readU64_writeU64_same _ _ _
+    unfold Ready.dropHasRoom Ready.nfts Ready.price at g8
+    unfold Ready.stepsPass at g8
+    rw [hstep] at g8
+    dsimp only at g8
+    refine mints_go hsys hcore hl hTw hG hW xs s7 1 _ (List.suffix_refl xs) A1 (by rw [hm7]; omega)
+      (by rw [hm7, hc7]; exact g8) ?_ (by omega) (by omega)
+      (fun p hp => by have := hov' p hp; unfold Ready.nfts at this; rwa [Nat.add_comm 1]) g10
+      g11 g12
+    intro hl0
+    rcases hR with ⟨h0, -⟩ | ⟨-, R, hrd, hfol, hlR, -, -, hnew⟩
+    · exact absurd h0 hl0
+    · obtain ⟨ra, rb⟩ := receipt_above hc hsp hs hfol
+      have e := dataPtr_toNat (A := R) (by omega)
+      have hne : (receiptData != 0) = true := by
+        rw [bne_iff_ne]; intro h0; rw [hrd] at h0; rw [h0] at e
+        have : (0 : UInt64).toNat = 0 := rfl
+        omega
+      have hr7 : s7.readU64 receiptData = newCount := by
+        rw [hs7, if_pos hne]
+        rw [readU64_congr (a := receiptData) (s := ((s3.writeU64 (receiptData + 0) newCount).writeU64
+            (AccountView.dataPtr c.drop + offMinted) number).writeU64
+            (AccountView.dataPtr c.drop + offCollected) newCollected)
+            (t := s3.writeU64 (receiptData + 0) newCount) (by rw [hrd, e]; omega) fun x h1 h2 => by
+          rw [writeU64_frame _ _ _ _ (by show (c.drop + 88 + 40).toNat + 8 ≤ _; aw)
+              (by rw [hrd, e] at h1 h2; show _ < (c.drop + 88 + 40).toNat ∨ _ ≤ _; aw),
+            writeU64_frame _ _ _ _ (by show (c.drop + 88 + 32).toNat + 8 ≤ _; aw)
+              (by rw [hrd, e] at h1 h2; show _ < (c.drop + 88 + 32).toNat ∨ _ ≤ _; aw)]]
+        rw [UInt64.add_zero]
+        exact Bytes.readU64_writeU64_same _ _ _
+      unfold Ready.walletHasRoom Ready.limit Ready.nfts at g9
+      simp only [Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at g9
+      rcases g9 with h0 | g9
+      · exact absurd h0 hl0
+      · rw [hr7, hnew, ← hrd]; rw [hlR] at g9; rw [← hrd] at g9; omega
+  obtain ⟨s', hm⟩ := hmints
+  rw [hxs] at hm
+  -- so the claim: its checks, then the first NFT, what it writes, and the others
+  refine ⟨s', ?_⟩
   unfold claim
-  refine runs_bind h1 ?_
-  step minted s1 h2
-  obtain ⟨rfl, rfl⟩ := loadU64_ok h2
-  step cap s1 h2
-  obtain ⟨rfl, rfl⟩ := loadU64_ok h2
-  step price s1 h2
-  obtain ⟨rfl, rfl⟩ := loadU64_ok h2
-  step collected s1 h2
-  obtain ⟨rfl, rfl⟩ := loadU64_ok h2
-  refine runs_bind hstep ?_
+  refine ok_bind h1 ?_
+  refine ok_bind (a := s.readU64 (AccountView.dataPtr c.drop + offMinted)) (s1 := s) rfl ?_
+  refine ok_bind (a := s.readU64 (AccountView.dataPtr c.drop + offCap)) (s1 := s) rfl ?_
+  refine ok_bind (a := s.readU64 (AccountView.dataPtr c.drop + offPrice)) (s1 := s) rfl ?_
+  refine ok_bind (a := s.readU64 (AccountView.dataPtr c.drop + offCollected)) (s1 := s) rfl ?_
+  refine ok_bind hstep ?_
   dsimp only
-  refine runs_bind hwin ?_
-  refine runs_bind hallow ?_
-  step limit s1 h2
-  obtain ⟨rfl, rfl⟩ := loadU32_ok h2
-  step cnt s1 h2
-  obtain ⟨rfl, rfl⟩ := loadU8_ok h2
-  refine runs_bind hrule ?_
+  refine ok_bind hwin ?_
+  refine ok_bind hallow ?_
+  refine ok_bind (a := sa.readU32 (AccountView.dataPtr c.drop + offLimit)) (s1 := sa) rfl ?_
+  refine ok_bind (a := sa.readU8 (AccountView.dataPtr c.drop + offTreasuries)) (s1 := sa) rfl ?_
+  rw [elim, ecnt]
+  refine ok_bind hrule ?_
   dsimp only
-  refine runs_bind hsplit ?_
-  refine runs_bind hpm ?_
+  refine ok_bind hsplit ?_
+  refine ok_bind hskip ?_
+  refine ok_bind hextra ?_
+  refine ok_bind hpm ?_
   by_cases hr : (receiptData != 0) = true
-  · exact when_runs ⟨_, Or.inr ⟨hr, rfl⟩, _, rfl⟩
-  · exact when_runs ⟨_, Or.inl ⟨by simpa using hr, rfl⟩, _, rfl⟩
+  · rw [if_pos hr] at hs7
+    simp only [hr, ↓reduceIte]
+    refine ok_bind (a := ()) (s1 := s3.writeU64 (receiptData + 0) newCount) rfl ?_
+    refine ok_bind (a := ()) (s1 := (s3.writeU64 (receiptData + 0) newCount).writeU64
+      (AccountView.dataPtr c.drop + offMinted) number) rfl ?_
+    refine ok_bind (a := ()) (s1 := s7) (by rw [hs7]; rfl) ?_
+    exact claimTail_of_mints hm
+  · rw [if_neg hr] at hs7
+    have hr' : (receiptData != 0) = false := by simpa using hr
+    simp only [hr', Bool.false_eq_true, ↓reduceIte]
+    refine ok_bind (a := ()) (s1 := s3.writeU64 (AccountView.dataPtr c.drop + offMinted) number) rfl ?_
+    refine ok_bind (a := ()) (s1 := s7) (by rw [hs7]; rfl) ?_
+    exact claimTail_of_mints hm
 
 /-! ## What a good claim meets, and leaves -/
 
@@ -2595,8 +4370,8 @@ theorem ready_assumptions {r : UInt64} {s : SvmState} {a0 : AccountView} {n : UI
     ∃ (c : ClaimAccounts) (sp : Splits), ClaimChecked s a0 progId c ∧ SplitChecked s c sp ∧
       Setting s c sp ∧ Lengths s (AccountView.dataPtr c.drop) ∧ DistinctAccounts s a0 8 ∧
       CollectionFits s c.collection := by
-  obtain ⟨c, sp, -, -, -, -, -, found, -, hc, -, -, -, -, -, hsp, hs, hl, W, -, -, -, -, hdis, -,
-    -⟩ := ready_parts hready
+  obtain ⟨c, sp, _, _, _, _, _, _, _, _, _, _, hc, _, _, _, _, _, _, _, _, _, _, hsp, hs, hl, W, _, _,
+    _, _, _, _, _, _, _, _, hdis, _⟩ := ready_parts hready
   exact ⟨c, sp, hc, hsp, hs, hl, ready_distinct hc hs hdis, W.fits⟩
 
 /-- Entries in order, and entries in order from the last of them, are entries in order. -/
@@ -2606,6 +4381,27 @@ theorem inOrder_append {s : SvmState} :
   | [], _, _, _, h => h
   | [_], _, _, h1, h2 => ⟨h1.1, h2⟩
   | _ :: q :: l, _, _, h1, h2 => ⟨h1.1, inOrder_append (l := q :: l) h1.2 h2⟩
+
+/-- New assets one after another from `p` are entries in order from `p`. -/
+theorem inOrder_of_assets {s : SvmState} :
+    ∀ (p : AccountView) (xs : List AccountView), AssetsFrom s p xs → InOrder s (p :: xs)
+  | _, [], _ => trivial
+  | p, a :: xs, h => ⟨h.1, inOrder_of_assets a xs h.2.2.2⟩
+
+/-- Entries in order from `p`, and the new assets after the entry as many on from `p`, are entries in
+order. -/
+theorem inOrder_skips_assets {s : SvmState} :
+    ∀ (es : List AccountView) (p q : AccountView) (xs : List AccountView),
+      InOrder s (p :: es) → Skips s p es.length q → AssetsFrom s q xs → InOrder s (p :: (es ++ xs))
+  | [], p, q, xs, _, hsk, ha => by
+      have hq : q = p := hsk
+      subst hq
+      exact inOrder_of_assets q xs ha
+  | e :: es, p, q, xs, h, hsk, ha => by
+      obtain ⟨e', hf, hrest⟩ := hsk
+      have he : e = e' := h.1.unique hf
+      subst he
+      exact ⟨h.1, inOrder_skips_assets es e q xs h.2 hrest ha⟩
 
 /-- **The entries a walk of the other treasuries reads**: one for each treasury walked, one after
 another from `prev`; and the full entries among them are the walked treasuries that are not the
@@ -2656,30 +4452,38 @@ theorem walk_entries {s : SvmState} {c : ClaimAccounts} :
     · simp only [List.filter_cons, h1, h2, List.map_cons, ite_true, hfil]
     · simp only [List.filter_cons, h1, h2, List.map_cons, Bool.false_eq_true, ite_false, hfil]
 
-/-- **No two of all the accounts a good claim reads hold the same address**:
-`LeanDrop.VerifyChecks.DistinctAccounts` of the input's first `8 + r + k` entries, `r` being 1 when
-the drop has a limit per wallet and the claim reads the buyer's receipt, and `k` the number of the
-drop's other treasuries the claim walks (`others`). It is what `Ready.distinctAddresses` tests, of the
-entries that are full: the fourth entry and an other treasury's may be references back to the buyer,
-which are not. -/
-theorem ready_distinct_all {r : UInt64} {s : SvmState} {a0 : AccountView} {n : UInt64}
+/-- **No two of all the accounts a good claim reads hold the same address**, its new assets past the
+first among them: `LeanDrop.VerifyChecks.DistinctAccounts` of the input's first `8 + r + k` entries,
+`r` being 1 when the drop has a limit per wallet and the claim reads the buyer's receipt, and `k` the
+number of the drop's other treasuries the claim walks (`others`); and, on a drop with one to four
+treasuries, of those and the new assets past the first, `xs`, after them. It is what
+`Ready.distinctAddresses` tests, of the entries that are full. -/
+theorem ready_distinct_every {r : UInt64} {s : SvmState} {a0 : AccountView} {n : UInt64}
     {progId ixPtr : Ptr} {ixLen : UInt64}
     (hready : Ready.claimReady r s a0 n progId ixPtr ixLen = true) :
-    ∃ (c : ClaimAccounts) (sp : Splits), ClaimChecked s a0 progId c ∧ SplitChecked s c sp ∧
+    ∃ (c : ClaimAccounts) (sp : Splits) (xs : List AccountView), ClaimChecked s a0 progId c ∧
+      SplitChecked s c sp ∧ (fixedOf s c).toNat + xs.length = n.toNat ∧
       DistinctAccounts s a0
         (8 + (if (s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 = 0 then 0 else 1)
-          + (others (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 sp).length) := by
-  obtain ⟨c, sp, -, -, -, -, -, ⟨rd, nc, last⟩, -, hc, -, -, -, -, -, hsp, hs, -, -, -, -, -, -,
-    hdis, hlast, hsf⟩ := ready_parts hready
+          + (others (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 sp).length) ∧
+      (1 ≤ (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toNat →
+        (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toNat ≤ 4 →
+        DistinctAccounts s a0
+          (8 + (if (s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 = 0 then 0 else 1)
+            + (others (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 sp).length
+            + xs.length)) := by
+  obtain ⟨c, sp, _, _, _, _, _, ⟨rd, nc, last⟩, _, _, xs, _, hc, _, _, _, _, _, _, _, _, _, _, hsp,
+    hs, _, _, _, _, _, _, _, _, _, _, _, _, hdis, hlast, hsf, hxlen, hx4, hfn, hEC⟩ :=
+    ready_parts hready
   simp only at hdis hlast hsf
-  refine ⟨c, sp, hc, hsp, ?_⟩
-  obtain ⟨L8, hlo⟩ := layout_eight hc hs
+  refine ⟨c, sp, xs, hc, hsp, hfn, ?_⟩
+  obtain ⟨L8, hlo⟩ := layout_eight hc hs.sizes hs.low
   have l7 := L8.coreProg
   have l1 := L8.drop
   have l2 := L8.auth
   have l4 := L8.collection
   have l5 := L8.asset
-  have l6 := L8.sysProg
+  have l9 := L8.sysAfter
   have z8 := hs.sizes c.coreProg (by simp)
   -- the entry the other treasuries follow
   have hb : Full s last ∧ lenOf s last ≤ 10485760 ∧ c.coreProg.toNat ≤ last.toNat ∧
@@ -2693,60 +4497,28 @@ theorem ready_distinct_all {r : UInt64} {s : SvmState} {a0 : AccountView} {n : U
   have hlenO : (others (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 sp).length
       ≤ 3 := by
     unfold others
-    by_cases c2 : (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 ≥ 2 <;> by_cases c3 : (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 ≥ 3 <;>
-      by_cases c4 : (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 ≥ 4 <;> simp [c2, c3, c4]
-  have hsz' : ∀ p ∈ others (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 sp,
-      lenOf s p.2 ≤ 10485760 := by
-    intro p hp
-    unfold others at hp
     by_cases c2 : (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 ≥ 2 <;>
       by_cases c3 : (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 ≥ 3 <;>
       by_cases c4 : (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 ≥ 4 <;>
-      simp [c2, c3, c4] at hp <;>
-      (rcases hp with rfl | rfl | rfl <;> first
-        | exact hs.sizes sp.t2 (by simp) | exact hs.sizes sp.t3 (by simp)
-        | exact hs.sizes sp.t4 (by simp))
+      simp [c2, c3, c4]
+  have hsz' : ∀ p ∈ others (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 sp,
+      lenOf s p.2 ≤ 10485760 := by
+    intro p hp
+    rcases others_mem hp with rfl | rfl | rfl
+    · exact hs.sizes sp.t2 (by simp)
+    · exact hs.sizes sp.t3 (by simp)
+    · exact hs.sizes sp.t4 (by simp)
   obtain ⟨es, hlen, hord, hfil⟩ := walk_entries _ last (by omega) (by
       generalize (others (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 sp).length
         = L at hlenO ⊢
       have h4 : (L + 1) * 10496103 ≤ 4 * 10496103 := Nat.mul_le_mul_right _ (Nat.succ_le_succ hlenO)
       omega) (fun _ => hb.2.1) hsz' hsf.walk
-  -- the receipt, if the claim reads one
-  obtain ⟨R, hR, hRord, hRfil⟩ : ∃ R : List AccountView,
-      R.length = (if (s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 = 0 then 0 else 1) ∧
-      InOrder s (c.coreProg :: (R ++ es)) ∧
-      R.filter (fun e => (s.mem e == ABI.nonDupMarker)) = (if last == c.coreProg then [] else [last]) := by
-    rcases hlast with ⟨h0, rfl⟩ | ⟨h0, hf, hfull, hsize⟩
-    · exact ⟨[], by simp [h0], hord, by simp⟩
-    · have b := follows_bounds hf hc.coreProg.2 (by omega)
-      have hne : (last == c.coreProg) = false := by
-        simp only [beq_eq_false_iff_ne, ne_eq]
-        intro h; rw [h] at b; omega
-      exact ⟨[last], by simp [h0], ⟨hf, hord⟩, by simp [hne, beq_iff_eq.mpr hfull]⟩
-  -- the eight, in order
-  obtain ⟨fourth, f3, f4, hcase⟩ := hc.fourth
-  have hbuyer : c.buyer = a0 := hc.buyer.1
-  subst hbuyer
-  have hin : InOrder s ([c.buyer, c.drop, c.auth, fourth, c.collection, c.asset, c.sysProg] ++
-      c.coreProg :: (R ++ es)) := by
-    refine inOrder_append ?_ hRord
-    exact ⟨hc.drop.1, hc.auth.1, f3, f4, hc.asset.1, hc.sysProg.1, hc.coreProg.1, trivial⟩
-  have hcount : ([c.drop, c.auth, fourth, c.collection, c.asset, c.sysProg] ++
-      c.coreProg :: (R ++ es)).length + 1
-      = 8 + (if (s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 = 0 then 0 else 1)
-        + (others (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 sp).length := by
-    simp only [List.length_append, List.length_cons, List.length_nil, hR, hlen]
-    omega
-  rw [← hcount]
-  refine distinctAccounts_of_entries
-    (l := [c.drop, c.auth, fourth, c.collection, c.asset, c.sysProg] ++ c.coreProg :: (R ++ es)) hin ?_
-  -- the full entries among them are among those `Ready.distinctAddresses` tested
-  have hK : (Ready.entries c sp last).Pairwise
+  have hK : (Ready.entries c sp last xs).Pairwise
       (fun p q => ¬ SameKey s (AccountView.keyPtr p) (AccountView.keyPtr q)) :=
     (allPairs_pairwise hdis).imp fun {p q} hpq hk => by
       rw [(keyEq_iff s _ _).mpr hk] at hpq
       exact absurd hpq (by decide)
-  have hfull : ∀ A ∈ [c.buyer, c.drop, c.auth, c.collection, c.asset, c.sysProg, c.coreProg],
+  have hfull8 : ∀ A ∈ [c.buyer, c.drop, c.auth, c.collection, c.asset, c.sysProg, c.coreProg],
       (s.mem A == ABI.nonDupMarker) = true := by
     intro A hA
     simp only [List.mem_cons, List.mem_nil_iff, or_false] at hA
@@ -2758,6 +4530,15 @@ theorem ready_distinct_all {r : UInt64} {s : SvmState} {a0 : AccountView} {n : U
     · exact beq_iff_eq.mpr hc.asset.2
     · exact beq_iff_eq.mpr hc.sysProg.2
     · exact beq_iff_eq.mpr hc.coreProg.2
+  have hsub3 : ((others (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 sp).map
+      Prod.snd).Sublist [sp.t2, sp.t3, sp.t4] := by
+    unfold others
+    by_cases c2 : (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 ≥ 2 <;>
+      by_cases c3 : (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 ≥ 3 <;>
+      by_cases c4 : (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 ≥ 4 <;>
+      simp [c2, c3, c4]
+  obtain ⟨fourth, f3, f4, hcase⟩ := hc.fourth
+  have hbuyer : c.buyer = a0 := hc.buyer.1
   have hT : [fourth].filter (fun e => (s.mem e == ABI.nonDupMarker))
       = (if c.treasury == c.buyer then [] else [c.treasury]) := by
     rcases hcase with ⟨hfu, hT⟩ | ⟨hrep, hown⟩
@@ -2773,37 +4554,108 @@ theorem ready_distinct_all {r : UInt64} {s : SvmState} {a0 : AccountView} {n : U
       simp [beq_iff_eq.mpr hfu]
     · have hnf : ¬ Full s fourth := fun hf => absurd (hf.symm.trans hrep.1) (by decide)
       simp [hown, beq_eq_false_iff_ne.mpr hnf]
-  have hsub3 : ((others (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 sp).map
-      Prod.snd).Sublist [sp.t2, sp.t3, sp.t4] := by
-    unfold others
-    by_cases c2 : (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 ≥ 2 <;> by_cases c3 : (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 ≥ 3 <;>
-      by_cases c4 : (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 ≥ 4 <;> simp [c2, c3, c4]
-  have hL : ([c.buyer, c.drop, c.auth, fourth, c.collection, c.asset, c.sysProg] ++
-      c.coreProg :: (R ++ es)).filter (fun e => (s.mem e == ABI.nonDupMarker)) =
-      [c.buyer, c.drop, c.auth] ++ (if c.treasury == c.buyer then [] else [c.treasury])
-        ++ [c.collection, c.asset, c.sysProg, c.coreProg]
-        ++ (if last == c.coreProg then [] else [last])
-        ++ es.filter (fun e => (s.mem e == ABI.nonDupMarker)) := by
-    rw [← hT, ← hRfil]
-    by_cases hf4 : (s.mem fourth == ABI.nonDupMarker) = true <;>
-    simp only [List.filter_append, List.filter_cons, List.cons_append, List.nil_append,
-      List.append_assoc, hfull c.buyer (by simp), hfull c.drop (by simp), hfull c.auth (by simp),
-      hfull c.collection (by simp), hfull c.asset (by simp), hfull c.sysProg (by simp),
-      hfull c.coreProg (by simp), hf4, ite_true, ite_false, Bool.false_eq_true, List.filter_nil]
-  have hsub : (([c.buyer, c.drop, c.auth, fourth, c.collection, c.asset, c.sysProg] ++
-      c.coreProg :: (R ++ es)).filter (fun e => (s.mem e == ABI.nonDupMarker))).Sublist
-      (Ready.entries c sp last) := by
-    rw [hL, hfil]
-    unfold Ready.entries
-    exact List.Sublist.append (List.Sublist.refl _) (hsub3.filter _)
-  have hpw := List.pairwise_filter.mp (hK.sublist hsub)
-  exact hpw.imp fun h hp hq => h (beq_iff_eq.mpr hp) (beq_iff_eq.mpr hq)
+  -- the accounts, from the first to the last of `ys`, which are full entries among the new assets
+  have key : ∀ ys : List AccountView, ys.Sublist xs → (∀ A ∈ ys, Full s A) →
+      InOrder s (last :: (es ++ ys)) →
+      DistinctAccounts s a0
+        (8 + (if (s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 = 0 then 0 else 1)
+          + (others (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 sp).length
+          + ys.length) := by
+    intro ys hys hyf hord'
+    -- the receipt, if the claim reads one
+    obtain ⟨R, hR, hRord, hRfil⟩ : ∃ R : List AccountView,
+        R.length = (if (s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 = 0 then 0 else 1) ∧
+        InOrder s (c.coreProg :: (R ++ (es ++ ys))) ∧
+        R.filter (fun e => (s.mem e == ABI.nonDupMarker)) = (if last == c.coreProg then [] else [last]) := by
+      rcases hlast with ⟨h0, rfl⟩ | ⟨h0, hf, hfull, hsize⟩
+      · exact ⟨[], by simp [h0], hord', by simp⟩
+      · have b := follows_bounds hf hc.coreProg.2 (by omega)
+        have hne : (last == c.coreProg) = false := by
+          simp only [beq_eq_false_iff_ne, ne_eq]
+          intro h; rw [h] at b; omega
+        exact ⟨[last], by simp [h0], ⟨hf, hord'⟩, by simp [hne, beq_iff_eq.mpr hfull]⟩
+    have hin : InOrder s ([a0, c.drop, c.auth, fourth, c.collection, c.asset, c.sysProg] ++
+        c.coreProg :: (R ++ (es ++ ys))) := by
+      refine inOrder_append ?_ hRord
+      rw [← hbuyer]
+      exact ⟨hc.drop.1, hc.auth.1, f3, f4, hc.asset.1, hc.sysProg.1, hc.coreProg.1, trivial⟩
+    have hcount : ([c.drop, c.auth, fourth, c.collection, c.asset, c.sysProg] ++
+        c.coreProg :: (R ++ (es ++ ys))).length + 1
+        = 8 + (if (s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 = 0 then 0 else 1)
+          + (others (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 sp).length
+          + ys.length := by
+      simp only [List.length_append, List.length_cons, List.length_nil, hR, hlen]
+      omega
+    rw [← hcount]
+    refine distinctAccounts_of_entries
+      (l := [c.drop, c.auth, fourth, c.collection, c.asset, c.sysProg] ++ c.coreProg :: (R ++ (es ++ ys)))
+      hin ?_
+    rw [← hbuyer]
+    have hyfil : ys.filter (fun e => (s.mem e == ABI.nonDupMarker)) = ys :=
+      List.filter_eq_self.mpr fun A hA => beq_iff_eq.mpr (hyf A hA)
+    have hL : ([c.buyer, c.drop, c.auth, fourth, c.collection, c.asset, c.sysProg] ++
+        c.coreProg :: (R ++ (es ++ ys))).filter (fun e => (s.mem e == ABI.nonDupMarker)) =
+        [c.buyer, c.drop, c.auth] ++ (if c.treasury == c.buyer then [] else [c.treasury])
+          ++ [c.collection, c.asset, c.sysProg, c.coreProg]
+          ++ (if last == c.coreProg then [] else [last])
+          ++ es.filter (fun e => (s.mem e == ABI.nonDupMarker)) ++ ys := by
+      rw [← hT, ← hRfil, ← hyfil]
+      by_cases hf4 : (s.mem fourth == ABI.nonDupMarker) = true <;>
+      simp only [List.filter_append, List.filter_cons, List.cons_append, List.nil_append,
+        List.append_assoc, hfull8 c.buyer (by simp), hfull8 c.drop (by simp),
+        hfull8 c.auth (by simp), hfull8 c.collection (by simp), hfull8 c.asset (by simp),
+        hfull8 c.sysProg (by simp), hfull8 c.coreProg (by simp), hf4, ite_true, ite_false,
+        Bool.false_eq_true, List.filter_nil, List.filter_filter, Bool.and_self]
+    have hsub : (([c.buyer, c.drop, c.auth, fourth, c.collection, c.asset, c.sysProg] ++
+        c.coreProg :: (R ++ (es ++ ys))).filter (fun e => (s.mem e == ABI.nonDupMarker))).Sublist
+        (Ready.entries c sp last xs) := by
+      rw [hL, hfil]
+      unfold Ready.entries
+      exact List.Sublist.append (List.Sublist.append (List.Sublist.refl _) (hsub3.filter _)) hys
+    have hpw := List.pairwise_filter.mp (hK.sublist hsub)
+    exact hpw.imp fun h hp hq => h (beq_iff_eq.mpr hp) (beq_iff_eq.mpr hq)
+  refine ⟨?_, fun h1c h4c => ?_⟩
+  · have := key [] (List.nil_sublist _) (fun _ h => absurd h List.not_mem_nil)
+      (by rw [List.append_nil]; exact hord)
+    simpa using this
+  · by_cases hx0 : xs = []
+    · have := key [] (List.nil_sublist _) (fun _ h => absurd h List.not_mem_nil)
+        (by rw [List.append_nil]; exact hord)
+      rw [hx0]; simpa using this
+    obtain ⟨⟨last', prev, hlast', hsk, hxs⟩, -, -⟩ := hEC hx0
+    obtain rfl := lastFixed_unique hlast' hlast
+    have hcU1 : 1 ≤ (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64.toNat := by
+      rw [UInt8.toNat_toUInt64]; exact h1c
+    have hcU4 : (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64.toNat ≤ 4 := by
+      rw [UInt8.toNat_toUInt64]; exact h4c
+    have hol := others_length
+      (count := (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64) sp hcU1 hcU4
+    rw [← hol, ← hlen] at hsk
+    exact key xs (List.Sublist.refl _) (fun A hA => (AssetsFrom.full hxs A hA).1)
+      (inOrder_skips_assets es last' prev xs hord hsk hxs)
+
+/-- **No two of all the accounts a good claim reads hold the same address**:
+`LeanDrop.VerifyChecks.DistinctAccounts` of the input's first `8 + r + k` entries, `r` being 1 when
+the drop has a limit per wallet and the claim reads the buyer's receipt, and `k` the number of the
+drop's other treasuries the claim walks (`others`). It is what `Ready.distinctAddresses` tests, of the
+entries that are full: the fourth entry and an other treasury's may be references back to the buyer,
+which are not. (`ready_distinct_every` adds the new assets past the first.) -/
+theorem ready_distinct_all {r : UInt64} {s : SvmState} {a0 : AccountView} {n : UInt64}
+    {progId ixPtr : Ptr} {ixLen : UInt64}
+    (hready : Ready.claimReady r s a0 n progId ixPtr ixLen = true) :
+    ∃ (c : ClaimAccounts) (sp : Splits), ClaimChecked s a0 progId c ∧ SplitChecked s c sp ∧
+      DistinctAccounts s a0
+        (8 + (if (s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 = 0 then 0 else 1)
+          + (others (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 sp).length) := by
+  obtain ⟨c, sp, -, hc, hsp, -, hd, -⟩ := ready_distinct_every hready
+  exact ⟨c, sp, hc, hsp, hd⟩
 
 /-- **And for the number of accounts the claim was given**, on a drop whose count of treasuries is
 one to four, as every drop this program opened has (`DropSplit`,
 `LeanDrop.VerifyText.openDrop_records_a_split`, `LeanDrop.VerifyHistory.History.split`): then a
-claim that passes its checks was given exactly the accounts it reads (`walletRule` checks `n`), and no
-two full entries of all `n` hold the same address. -/
+claim that passes its checks was given exactly the accounts it reads (`walletRule` checks `n`, and the
+accounts past those of a claim of one NFT are its new assets past the first), and no two full entries
+of all `n` hold the same address. -/
 theorem ready_distinct_n {r : UInt64} {s : SvmState} {a0 : AccountView} {n : UInt64}
     {progId ixPtr : Ptr} {ixLen : UInt64}
     (hready : Ready.claimReady r s a0 n progId ixPtr ixLen = true) :
@@ -2811,85 +4663,159 @@ theorem ready_distinct_n {r : UInt64} {s : SvmState} {a0 : AccountView} {n : UIn
       (1 ≤ (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toNat →
         (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toNat ≤ 4 →
         DistinctAccounts s a0 n.toNat) := by
-  obtain ⟨c, sp, hc, hsp, hd⟩ := ready_distinct_all hready
-  obtain ⟨c', sp', -, -, sw, sa, t, ⟨rd, nc, last⟩, h1, hc', -, hwin, hallow, hrule, -, hsp',
-    hs, -⟩ := ready_parts hready
-  obtain rfl := claimChecked_unique hc hc'
+  obtain ⟨c, sp, xs, hc, hsp, hfn, -, hd⟩ := ready_distinct_every hready
   refine ⟨c, sp, hc, hsp, fun h1c h4c => ?_⟩
-  -- the limit and the count the claim read are the drop's as it began
-  have hs' := hs
-  obtain ⟨L8, hlo⟩ := layout_eight hc hs
-  have l1 := L8.drop
-  have l2 := L8.auth
-  have hroom := hs.room
-  have hstack := hs.stack
-  have hlt := c.auth.toNat_lt
-  have hdp := dataPtr_toNat (A := c.drop) (by omega)
-  obtain ⟨-, -, W0⟩ := windowRule_ok hwin (by omega)
-  have W0sp := W0.sp_ge
-  have Wk : Took s sa 160 := (took_of_clock W0).trans (allowRule_frame hallow (by omega))
-  have hupa : ∀ y : UInt64, c.buyer.toNat ≤ y.toNat → sa.mem y = s.mem y :=
-    fun y hy => Wk.frame y (by have := Wk.sp_le; omega)
-  have elim : sa.readU32 (AccountView.dataPtr c.drop + offLimit)
-      = s.readU32 (AccountView.dataPtr c.drop + offLimit) :=
-    readU32_congr (by show (c.drop + 88 + 12).toNat + 4 ≤ _; aw) fun y hy _ =>
-      hupa y (by revert hy; show (c.drop + 88 + 12).toNat ≤ _ → _; aw)
-  have ecnt : sa.readU8 (AccountView.dataPtr c.drop + offTreasuries)
-      = s.readU8 (AccountView.dataPtr c.drop + offTreasuries) :=
-    hupa _ (by show _ ≤ (c.drop + 88 + 452).toNat; aw)
-  rw [elim, ecnt] at hrule
-  -- how many accounts `walletRule` asked for
   have hO : (others (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 sp).length
       = (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toNat - 1 := by
-    have e : ∀ k : UInt64, k.toNat = (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toNat →
-        (others k sp).length = k.toNat - 1 := by
-      intro k hk
-      have e2 : (2 : UInt64).toNat = 2 := rfl
-      have e3 : (3 : UInt64).toNat = 3 := rfl
-      have e4 : (4 : UInt64).toNat = 4 := rfl
-      rw [← hk] at h1c h4c
-      by_cases c2 : 2 ≤ k.toNat <;> by_cases c3 : 3 ≤ k.toNat <;> by_cases c4 : 4 ≤ k.toNat <;>
-        simp only [others, ge_iff_le, UInt64.le_iff_toNat_le, e2, e3, e4, c2, c3, c4, if_true,
-          if_false, List.length_cons, List.length_nil] <;> omega
-    exact e _ (UInt8.toNat_toUInt64 _)
-  have hn : n.toNat = 8
-      + (if (s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 = 0 then 0 else 1)
-      + (others (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 sp).length := by
-    rw [hO]
     have hk := UInt8.toNat_toUInt64 (s.readU8 (AccountView.dataPtr c.drop + offTreasuries))
+    rw [others_length sp (by rw [hk]; exact h1c) (by rw [hk]; exact h4c)]
+    have h1n : (1 : UInt64).toNat = 1 := rfl
+    rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by rw [hk, h1n]; exact h1c)), hk, h1n]
+  have hfix : (fixedOf s c).toNat = 8
+      + (if (s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 = 0 then 0 else 1)
+      + ((s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toNat - 1) := by
+    have hk := UInt8.toNat_toUInt64 (s.readU8 (AccountView.dataPtr c.drop + offTreasuries))
+    have h1n : (1 : UInt64).toNat = 1 := rfl
     have hsub : ((s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 - 1).toNat
         = (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toNat - 1 := by
-      rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by rw [hk]; exact h1c)), hk]
-      rfl
-    rcases walletRule_run hrule with ⟨hl0, hn, -, -⟩ | ⟨-, -, hl0, hn, -⟩
-    · rw [if_pos hl0, hn, UInt64.toNat_add, hsub]
+      rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by rw [hk, h1n]; exact h1c)), hk, h1n]
+    have hlt := (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toNat_lt
+    unfold fixedOf
+    by_cases hl0 : (s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 = 0
+    · have hb : ((s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 == 0) = true := by
+        simpa using hl0
+      rw [hb, if_pos rfl, if_pos hl0, UInt64.toNat_add, hsub]
       have : (8 : UInt64).toNat = 8 := rfl
       omega
-    · rw [if_neg hl0, hn, UInt64.toNat_add, hsub]
+    · have hb : ((s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 == 0) = false := by
+        simpa using hl0
+      rw [hb, if_neg (by decide), if_neg hl0, UInt64.toNat_add, hsub]
       have : (9 : UInt64).toNat = 9 := rfl
       omega
+  have hn : n.toNat = 8
+      + (if (s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 = 0 then 0 else 1)
+      + (others (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 sp).length
+      + xs.length := by
+    rw [hO, ← hfn, hfix]
   rw [hn]
-  exact hd
+  exact hd h1c h4c
 
-/-- **A good claim goes through, and leaves the NFT.** Under the two models, a claim of which
-`Ready.claimReady` is `true` ends in `.ok`, in a state `s'` of which
-`LeanDrop.VerifyCore.Minted` holds against the state `s` it began in: the new asset's account is
-Core's, an asset owned by the buyer in the drop's collection with the drop's name and URI for it,
-holding its rent and Core's fee; the buyer and each of the drop's treasuries hold what that theorem
-says; the collection counts one more; and nothing else of the claim's accounts changed but the drop's
-two counts. This is `claim_goes_through` and `LeanDrop.VerifyCore.claim_mints` together, the second's
-assumptions being met by `ready_assumptions`. -/
-theorem good_claim_mints (r : UInt64) (s : SvmState) (a0 : AccountView) (n : UInt64)
+/-- **Metaplex Core as modelled keeps the lengths a claim of several NFTs needs kept**
+(`LeanDrop.VerifyFrame.CallsKeepLengths`), when the authority account's address is not the buyer's:
+a call such as the claim makes leaves the collection with room for its counts and the lengths of the
+buyer's, the authority's, the collection's, the System program's and Core's data as it found them. -/
+theorem callsKeepLengths_of_model {r : UInt64} {s : SvmState} {c : ClaimAccounts}
+    (hcm : CoreModelled r s)
+    (hdist : ¬ SameKey s (AccountView.keyPtr c.auth) (AccountView.keyPtr c.buyer)) :
+    CallsKeepLengths s c := by
+  intro w v a sp accs data dataLen key bump name uri hh Lw hsp hd1 hd2 r0 r1 r2 r3 r4 r5 hbytes hdl
+    hcore hdW hfits hcall
+  have AM := coreCreateSigned_made (r := r) hcall (hcm.of_handler hh) hsp Lw ⟨hd1, hd2⟩ r0 r1 r2 r3
+    r4 r5 hbytes hdl hcore (fun hk => hdist (hdW hk)) hfits
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, mframe⟩ := AM
+  dsimp only at mframe
+  have hdlen : dataLen.toNat = 11 + name.length + uri.length := by
+    have := congrArg List.length hbytes
+    rw [VerifyNames.readBytes_length] at this
+    simp only [createV1, List.length_append, List.length_cons, List.length_nil, VerifyNames.le32]
+      at this
+    omega
+  have l9 := Lw.sysAfter
+  have l6 := Lw.sysProg
+  obtain ⟨l1, l2, -, l4, l5, -, l7, l8, -⟩ := Lw
+  dsimp only at l1 l2 l4 l5 l6 l7 l8 l9
+  have hcw := hfits.counts_within (by omega)
+  refine ⟨(CollectionFits.of_frame hfits (by omega) fun x h1 h2 h3 => mframe x (by omega)
+    (by omega) (by omega) h3).1, fun A hA x h1 h2 => ?_⟩
+  simp only [List.mem_cons, List.mem_nil_iff, or_false] at hA
+  rcases hA with rfl | rfl | rfl | rfl | rfl <;>
+    exact mframe x (by omega) (by omega) (by omega) (by omega)
+
+set_option maxHeartbeats 4000000 in
+/-- **A good claim goes through, and counts as many NFTs as it was given new assets.** Under the two
+models, a claim of which `Ready.claimReady` is `true` ends in `.ok`, and the drop's counts after it
+are those of `k` of the model's claims from the counts before, all going through and numbered
+`minted + 1` to `minted + k`, `k` being one more than the accounts the claim was given past those of a
+claim of one NFT (`fixedOf`): one to five. This is `claim_goes_through` and
+`LeanDrop.VerifyFrame.claim_is_k_steps` together, the second's assumptions being met by
+`ready_parts` and, of Metaplex Core, by `callsKeepLengths_of_model`. -/
+theorem good_claim_counts (r : UInt64) (s : SvmState) (a0 : AccountView) (n : UInt64)
     (progId ixPtr : Ptr) (ixLen : UInt64)
     (hsys : SystemModelled s) (hcore : CoreModelled r s)
     (hready : Ready.claimReady r s a0 n progId ixPtr ixLen = true) :
-    ∃ (s' : SvmState) (c : ClaimAccounts) (sp : Splits), claim a0 n progId ixPtr ixLen s = .ok () s' ∧
-      ClaimChecked s a0 progId c ∧ SplitChecked s c sp ∧ Minted r s s' c sp := by
+    ∃ (s' : SvmState) (c : ClaimAccounts), claim a0 n progId ixPtr ixLen s = .ok () s' ∧
+      ClaimChecked s a0 progId c ∧
+      let d := AccountView.dataPtr c.drop
+      let cap := s.readU64 (d + offCap)
+      let price := s.readU64 (d + offPrice)
+      let k := (n - fixedOf s c).toNat + 1
+      1 ≤ k ∧ k ≤ 5 ∧
+      Math.claimK (asDrop cap price (s.readU64 (d + offMinted)) (s.readU64 (d + offCollected))) k =
+        some (List.range' ((s.readU64 (d + offMinted)).toNat + 1) k,
+          asDrop cap price (s'.readU64 (d + offMinted)) (s'.readU64 (d + offCollected))) ∧
+      (s'.readU64 (d + offMinted)).toNat = (s.readU64 (d + offMinted)).toNat + k ∧
+      (s'.readU64 (d + offCollected)).toNat = (s.readU64 (d + offCollected)).toNat + k * price.toNat := by
   obtain ⟨s', h⟩ := claim_goes_through r s a0 n progId ixPtr ixLen hsys hcore hready
-  obtain ⟨c, hc, hm⟩ := claim_mints r a0 n progId ixPtr ixLen s s' h
-  obtain ⟨c', sp, hc', hsp, hs, hl, hdis, hfits⟩ := ready_assumptions hready
+  obtain ⟨c, sp, _, _, _, _, _, _, _, _, xs, _, hc, _, _, _, _, _, _, _, _, _, _, hsp, hs, hl, W, g7,
+    _, _, _, _, _, _, _, _, _, _, _, _, hxlen, _, hfn, _⟩ := ready_parts hready
+  obtain ⟨c', hc', hk⟩ := claim_is_k_steps a0 n progId ixPtr ixLen s s' h
   obtain rfl := claimChecked_unique hc hc'
-  exact ⟨s', c, sp, h, hc, hsp, hm sp hsp hs hl hsys hcore hdis hfits⟩
+  have hmany : ManySetting s c n := by
+    by_cases hx0 : xs = []
+    · left
+      rw [hx0] at hfn
+      simp only [List.length_nil, Nat.add_zero] at hfn
+      exact UInt64.toNat_inj.mp hfn.symm
+    · right
+      unfold Ready.treasuriesAreADrops Ready.treasuries at g7
+      simp only [Bool.or_eq_true, List.isEmpty_iff, Bool.and_eq_true, decide_eq_true_eq] at g7
+      rcases g7 with h0 | h0
+      · exact absurd h0 hx0
+      · exact ⟨h0.1, h0.2, W.fits, callsKeepLengths_of_model hcore W.auth_buyer⟩
+  obtain ⟨k1, k5, hmodel, hm, -, hcol⟩ := hk sp hsp hs hl hmany (Or.inl hsys)
+  exact ⟨s', c, h, hc, k1, k5, hmodel, hm, hcol⟩
+
+set_option maxHeartbeats 4000000 in
+/-- **A good claim leaves its NFTs**: under the two models, a claim of which `Ready.claimReady` is
+`true` ends in `.ok`, and in the state it ends in each of its `k` new assets, its sixth account first
+and then the new assets its checks found past all its other accounts, holds the NFT numbered
+`minted + 1` on, in order (`LeanDrop.VerifyNft.HasNft`): Core's, owned by the buyer, in the
+collection, with the drop's name and URI for its number. This is `claim_goes_through` and
+`LeanDrop.VerifyNft.claim_leaves_the_nfts` together, as `good_claim_counts` is. -/
+theorem good_claim_leaves_the_nfts (r : UInt64) (s : SvmState) (a0 : AccountView) (n : UInt64)
+    (progId ixPtr : Ptr) (ixLen : UInt64)
+    (hsys : SystemModelled s) (hcore : CoreModelled r s)
+    (hready : Ready.claimReady r s a0 n progId ixPtr ixLen = true) :
+    ∃ (s' : SvmState) (c : ClaimAccounts) (xs : List AccountView),
+      claim a0 n progId ixPtr ixLen s = .ok () s' ∧ ClaimChecked s a0 progId c ∧
+      xs.length = (n - fixedOf s c).toNat ∧
+      ∀ (i : Nat) (hi : i < xs.length + 1),
+        VerifyNft.HasNft s' ((c.asset :: xs)[i]'(by simpa using hi))
+          (s.readBytes (AccountView.keyPtr c.buyer) 32)
+          (s.readBytes (AccountView.keyPtr c.collection) 32)
+          (VerifyNft.nameOf s (AccountView.dataPtr c.drop)
+            ((s.readU64 (AccountView.dataPtr c.drop + offMinted)).toNat + 1 + i))
+          (VerifyNft.uriOf s (AccountView.dataPtr c.drop)
+            ((s.readU64 (AccountView.dataPtr c.drop + offMinted)).toNat + 1 + i)) := by
+  obtain ⟨s', h⟩ := claim_goes_through r s a0 n progId ixPtr ixLen hsys hcore hready
+  obtain ⟨c, sp, _, _, _, _, _, _, _, _, xs, _, hc, _, _, _, _, _, _, _, _, _, _, hsp, hs, hl, W, g7,
+    _, _, _, _, _, _, _, _, _, _, _, _, hxlen, _, hfn, _⟩ := ready_parts hready
+  obtain ⟨c', hc', hk⟩ := VerifyNft.claim_leaves_the_nfts a0 n progId ixPtr ixLen s s' h
+  obtain rfl := claimChecked_unique hc hc'
+  have hmany : ManySetting s c n := by
+    by_cases hx0 : xs = []
+    · left
+      rw [hx0] at hfn
+      simp only [List.length_nil, Nat.add_zero] at hfn
+      exact UInt64.toNat_inj.mp hfn.symm
+    · right
+      unfold Ready.treasuriesAreADrops Ready.treasuries at g7
+      simp only [Bool.or_eq_true, List.isEmpty_iff, Bool.and_eq_true, decide_eq_true_eq] at g7
+      rcases g7 with h0 | h0
+      · exact absurd h0 hx0
+      · exact ⟨h0.1, h0.2, W.fits, callsKeepLengths_of_model hcore W.auth_buyer⟩
+  obtain ⟨ys, hys, -, -, hall⟩ := hk sp hsp hs hl hmany (Or.inl hsys)
+  exact ⟨s', c, ys, h, hc, hys, hall⟩
 
 /-! ## It is not about nothing
 
@@ -3033,17 +4959,6 @@ theorem a_claim_goes_through :
   obtain ⟨s', h⟩ := the_good_claim_goes_through
   exact ⟨goodMachine, 17179869192, 8, 17179952505, 17179952504, 1, s', h⟩
 
-/-- **And it leaves the NFT**: the claim on that state goes through and leaves
-`LeanDrop.VerifyCore.Minted`. -/
-theorem a_claim_mints :
-    ∃ (s s' : SvmState) (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : UInt64)
-      (c : ClaimAccounts) (sp : Splits), claim a0 n progId ixPtr ixLen s = .ok () s' ∧
-      ClaimChecked s a0 progId c ∧ SplitChecked s c sp ∧ Minted 6960 s s' c sp := by
-  obtain ⟨s', c, sp, h, hc, hsp, hm⟩ := good_claim_mints 6960 goodMachine 17179869192 8 17179952505
-    17179952504 1 (modelled_with_handler 6960 goodMachine).1
-    (modelled_with_handler 6960 goodMachine).2 the_good_claim_is_ready
-  exact ⟨goodMachine, s', 17179869192, 8, 17179952505, 17179952504, 1, c, sp, h, hc, hsp, hm⟩
-
 /-! ## A claim that splits the price
 
 The same input, but for a drop that splits its price between two treasuries, 60 and 40 percent, the
@@ -3096,5 +5011,88 @@ theorem the_split_claim_goes_through :
   claim_goes_through 6960 splitMachine 17179869192 9 17179962841 17179962840 1
     (modelled_with_handler 6960 splitMachine).1 (modelled_with_handler 6960 splitMachine).2
     the_split_claim_is_ready
+
+/-! ## A claim of three NFTs
+
+The same input, but for a claim of three NFTs: after Metaplex Core's entry, where the good claim's
+instruction's data was, two more new assets, each a full entry that signed and is writable, with no
+data and the System program's, the first holding 7 lamports a stranger sent it; and the instruction's
+data and the program's address after them. The drop, with one treasury and no limit per wallet, has
+minted none of its ten. -/
+
+/-- The bytes of that input: those of `goodBytes`, but for what is written first. -/
+def tripleBytes : List (UInt64 × UInt8) :=
+  [
+    -- the second new asset: a full entry where Core's ends, which signed and is writable, with an
+    -- address that begins with 9, the System program's, with no data, and 7 lamports
+    (17179952496, 0xff), (17179952497, 0x01), (17179952498, 0x01),
+    (17179952504, 0x09), (17179952505, 0x00),
+    (17179952568, 0x07),
+    -- the third: a full entry where the second's ends, which signed and is writable, with an address
+    -- that begins with 10, the System program's, with no data
+    (17179962832, 0xff), (17179962833, 0x01), (17179962834, 0x01),
+    (17179962840, 0x0a),
+    -- the instruction's data, one byte: 1, a claim; and after it the program's address (7…)
+    (17179973176, 0x01),
+    (17179973177, 0x07)
+  ] ++ goodBytes
+
+/-- A machine holding that input, with both models, as `goodMachine`. -/
+def tripleMachine : SvmState :=
+  { mem := fun a => (tripleBytes.lookup a).getD 0, cpiHandler := CoreModel.handler 6960 }
+
+/-- **`Ready.claimReady` is `true` of that state**, for the claim with ten accounts whose first is at
+`0x400000008`: eight, and two new assets past the first. Lean's kernel computes it. -/
+theorem the_triple_claim_is_ready :
+    Ready.claimReady 6960 tripleMachine 17179869192 10 17179973177 17179973176 1 = true := by
+  decide +kernel
+
+/-- **It is a claim of three NFTs, numbered one after another**: its checks find the two new assets
+past the first, at the two entries after Core's, so it mints three, and the numbers `Ready` works out
+their costs by are 1, 2 and 3. -/
+theorem the_triple_claim_is_of_three :
+    (Ready.checked? tripleMachine 17179869192 10 17179973177 17179973176 1).any
+      (fun r => r.2.2.2 == [17179952496, 17179962832] && Ready.nfts r.2.2.2 == 3 &&
+        (List.range (Ready.nfts r.2.2.2)).map (Ready.numberOf tripleMachine r.1) == [1, 2, 3]) = true := by
+  decide +kernel
+
+/-- **The claim of three NFTs goes through**, with both models. -/
+theorem the_triple_claim_goes_through :
+    ∃ s', claim 17179869192 10 17179973177 17179973176 1 tripleMachine = .ok () s' :=
+  claim_goes_through 6960 tripleMachine 17179869192 10 17179973177 17179973176 1
+    (modelled_with_handler 6960 tripleMachine).1 (modelled_with_handler 6960 tripleMachine).2
+    the_triple_claim_is_ready
+
+/-- **And it mints three NFTs, numbered 1, 2 and 3**: the claim goes through, and the drop's counts
+after it are those of three of the model's claims from none minted, numbered 1, 2 and 3, all going
+through; the drop counts 3 minted (`good_claim_counts`). -/
+theorem the_triple_claim_mints_three :
+    ∃ (s' : SvmState) (c : ClaimAccounts),
+      claim 17179869192 10 17179973177 17179973176 1 tripleMachine = .ok () s' ∧
+      ClaimChecked tripleMachine 17179869192 17179973177 c ∧
+      Math.claimK (asDrop 10 1000 0 0) 3 =
+        some ([1, 2, 3], asDrop 10 1000 (s'.readU64 (AccountView.dataPtr c.drop + offMinted))
+          (s'.readU64 (AccountView.dataPtr c.drop + offCollected))) ∧
+      (s'.readU64 (AccountView.dataPtr c.drop + offMinted)).toNat = 3 := by
+  obtain ⟨s', c, h, hc, -, -, hmodel, hm, -⟩ := good_claim_counts 6960 tripleMachine 17179869192 10
+    17179973177 17179973176 1 (modelled_with_handler 6960 tripleMachine).1
+    (modelled_with_handler 6960 tripleMachine).2 the_triple_claim_is_ready
+  -- the drop is the second entry: one treasury, no limit per wallet, none minted of ten at 1000
+  have hf : Follows tripleMachine 17179869192 17179879528 := rfl
+  have hdrop : c.drop = 17179879528 := (hc.buyer.1 ▸ hc.drop.1).unique hf
+  have hk : (10 - fixedOf tripleMachine c).toNat + 1 = 3 := by
+    unfold fixedOf
+    rw [hdrop]
+    decide +kernel
+  have h0 : tripleMachine.readU64 (AccountView.dataPtr c.drop + offMinted) = 0 := by
+    rw [hdrop]; decide +kernel
+  have h0' : tripleMachine.readU64 (AccountView.dataPtr c.drop + offCollected) = 0 := by
+    rw [hdrop]; decide +kernel
+  have hcap : tripleMachine.readU64 (AccountView.dataPtr c.drop + offCap) = 10 := by
+    rw [hdrop]; decide +kernel
+  have hpr : tripleMachine.readU64 (AccountView.dataPtr c.drop + offPrice) = 1000 := by
+    rw [hdrop]; decide +kernel
+  simp only [hk, h0, h0', hcap, hpr] at hmodel hm
+  refine ⟨s', c, h, hc, hmodel, hm⟩
 
 end LeanDrop.VerifyReady

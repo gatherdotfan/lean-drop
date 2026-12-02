@@ -14,38 +14,52 @@ It is ordinary Lean, not the on-chain program: it can be run on a real input (`M
 this file, which imports nothing of the proofs), and Lean's kernel can compute it on a state that is
 written out (`LeanDrop.VerifyReady.claim_ready_can_hold`).
 
+A claim mints one to five NFTs (`maxPerClaim`): one at its sixth account, and one at each of the new
+assets it names after all its other accounts (`extraAssets`). `claimReady` is about all of them: `k`
+below is how many, `nfts`.
+
 `claimReady` is two things, and the file is the list of them.
 
 ## (a) The claim's own rules
 
 What a claim is *meant* to be refused for: the wrong accounts, a drop that is sold out, a claim
-outside the drop's window, a buyer who is not on its allowlist or has had as many as one wallet may.
+outside the drop's window, a buyer who is not on its allowlist or has had as many as one wallet may,
+a new asset past the first that did not sign or is not an account of its own.
 These are not written out again here. `claimChecks` is the program's own checks, the very functions
 `LeanDrop.claim` runs before it pays and mints (`claimAccounts`, `claimStep` on the drop's four
-numbers, `windowRule`, `allowRule`, `walletRule`, `splitAccounts`), in the order it runs them and each
-from the state the one before left, and (a) is that they all end in `.ok` (`rulesPass`).
+numbers, `windowRule`, `allowRule`, `walletRule`, `splitAccounts`, `skipEntries`, `extraAssets`), in
+the order it runs them and each from the state the one before left, and (a) is that they all end in
+`.ok` (`rulesPass`).
 
 ## (b) The world's conditions
 
-Everything else a claim needs, of the accounts `c` and the drop's other treasuries `sp` that (a)
-found, each as a test on the state the claim begins in, each with a name and a line saying what it is.
-They are of four kinds.
+Everything else a claim needs, of the accounts `c`, the drop's other treasuries `sp` and the new
+assets past the first `xs` that (a) found, each as a test on the state the claim begins in, each with
+a name and a line saying what it is. They are of four kinds.
 
 * **The machine's**: where the input and the stack are, and how long an account can be
-  (`sizesAreSolanas`, `inputIsLow`, `stackHasRoom`, `stackIsBelowInput`, which together are
-  `LeanDrop.VerifyFrame.Setting`). They are so of every input a validator hands a program.
+  (`sizesAreSolanas`, `extrasAreSolanas`, `inputIsLow`, `stackHasRoom`, `stackIsBelowInput`, which
+  together are `LeanDrop.VerifyFrame.Setting`). They are so of every input a validator hands a
+  program.
 * **The drop's**: `prefixesFit`, which every drop this program opened has
-  (`LeanDrop.VerifyWrites.openDrop_lengths`, `LeanDrop.VerifyFrame.claim_keeps_lengths`).
-* **The claim's world**: the buyer's lamports (`buyerHasThePrice`, `buyerHasTheRent`,
-  `nothingOverflows`, the price being split among the drop's treasuries as `payees` says); the new
-  NFT's account (`assetIsNew`); the collection's account (`collectionIsCores`,
-  `collectionIsACollection`, `collectionAuthority`, `collectionFits`, `countsNotFull`); how the
-  transaction marked its accounts (`buyerIsWritable`, `treasuriesAreWritable`, `assetIsWritable`,
-  `collectionIsWritable`); and that its accounts are different accounts (`distinctAddresses`).
+  (`LeanDrop.VerifyWrites.openDrop_lengths`, `LeanDrop.VerifyFrame.claim_keeps_lengths`); and for a
+  claim of more than one NFT `treasuriesAreADrops`, which every drop this program opened has too
+  (`LeanDrop.VerifyText.openDrop_records_a_split`).
+* **The claim's world**: the drop's having `k` left (`dropHasRoom`) and the wallet's limit allowing
+  `k` (`walletHasRoom`); the buyer's lamports (`buyerHasThePrice`, `buyerHasTheRent`,
+  `nothingOverflows`, the price being split among the drop's treasuries as `payees` says, for each
+  NFT); the new NFTs' accounts (`assetIsNew`, `extrasAreNew`); the collection's account
+  (`collectionIsCores`, `collectionIsACollection`, `collectionAuthority`, `collectionFits`,
+  `countsNotFull`); how the transaction marked its accounts (`buyerIsWritable`,
+  `treasuriesAreWritable`, `assetIsWritable`, `extrasAreWritable`, `collectionIsWritable`); and that
+  its accounts are different accounts (`distinctAddresses`).
 * **The real chain's, which neither model asks for**: `assetSigned`, `buyerIsAWallet`,
   `buyerStaysRentExempt`, `treasuriesStayRentExempt`. The theorem does not use them. They are here so
   that `claimReady` can be compared, by test, with the real program beside the real Metaplex Core:
-  Solana refuses a transaction for each of them, and the models do not.
+  Solana refuses a transaction for each of them, and the models do not. (That the new assets past the
+  first signed is one of the claim's own checks, `nextAsset`, in (a).)
+
+For a claim of one NFT (`k = 1`) each of these says what it said before claims of more were possible.
 
 The numbers are compared as natural numbers, with no wrapping: `buyerHasTheRent` asks that the buyer
 hold the rent and the fee as numbers, which is more than the model's own 64-bit comparison asks when
@@ -58,16 +72,26 @@ namespace LeanDrop.Ready
 
 /-! ## (a) The claim's own rules -/
 
+/-- The new assets past the first that a claim's checks found (`extraAssets`), when it has `more` of
+them: the first `more` of the four, in order. (It is `LeanDrop.VerifyWrites.extraList`.) -/
+def extrasOf (ex : Extras) (more : UInt64) : List AccountView :=
+  if more ≥ 4 then [ex.a2, ex.a3, ex.a4, ex.a5]
+  else if more ≥ 3 then [ex.a2, ex.a3, ex.a4]
+  else if more ≥ 2 then [ex.a2, ex.a3]
+  else if more ≥ 1 then [ex.a2]
+  else []
+
 /-- **A claim's own checks**, as `LeanDrop.claim` runs them before it pays and mints: the accounts
 (`claimAccounts`); the drop's four numbers and whether it is sold out (`claimStep`); the time
 (`windowRule`); the allowlist (`allowRule`); and the limit per wallet (`walletRule`), whose limit is
-read where the program reads it, after the two rules before it; and the drop's other treasuries
-(`splitAccounts`), which follow Core's entry or the buyer's receipt. They only read, but for the stack
-the time, the allowlist and the receipt take. It returns the accounts the first of them found, the
-other treasuries the last found, and the entry those follow: Core's, or the buyer's receipt on a drop
-with a limit per wallet. -/
+read where the program reads it, after the two rules before it; the drop's other treasuries
+(`splitAccounts`), which follow Core's entry or the buyer's receipt; and the new assets past the first,
+after the last of those (`skipEntries`, then `extraAssets`, which finds each a full entry that signed).
+They only read, but for the stack the time, the allowlist and the receipt take. It returns the accounts
+the first of them found, the other treasuries, the entry those follow (Core's, or the buyer's receipt
+on a drop with a limit per wallet), and the new assets past the first. -/
 def claimChecks (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : UInt64) :
-    SolanaM (ClaimAccounts × Splits × AccountView) := do
+    SolanaM (ClaimAccounts × Splits × AccountView × List AccountView) := do
   let c ← claimAccounts a0 progId
   let d := AccountView.dataPtr c.drop
   let minted ← loadU64 d offMinted
@@ -81,12 +105,16 @@ def claimChecks (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : UI
   let treasuries := (← loadU8 d offTreasuries).toUInt64
   let (_, _, last) ← walletRule c n progId limit (treasuries - 1)
   let sp ← splitAccounts c last treasuries
-  return (c, sp, last)
+  let fixed := (if limit == 0 then 8 else 9) + (treasuries - 1)
+  let more := n - fixed
+  let lastTreasury ← skipEntries last (treasuries - 1)
+  let ex ← extraAssets c lastTreasury more
+  return (c, sp, last, extrasOf ex more)
 
-/-- The accounts, the other treasuries and the entry those follow that a claim's checks find in the
-state `s`, if every one of the checks passes. -/
+/-- The accounts, the other treasuries, the entry those follow and the new assets past the first, that
+a claim's checks find in the state `s`, if every one of the checks passes. -/
 def checked? (s : SvmState) (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : UInt64) :
-    Option (ClaimAccounts × Splits × AccountView) :=
+    Option (ClaimAccounts × Splits × AccountView × List AccountView) :=
   match claimChecks a0 n progId ixPtr ixLen s with
   | .ok r _ => some r
   | .err _ _ => none
@@ -114,6 +142,11 @@ def writable (s : SvmState) (A : AccountView) : Bool :=
 def signed (s : SvmState) (A : AccountView) : Bool :=
   s.readU8 (A + ABI.accIsSignerOffset) != 0
 
+/-- How many NFTs a claim with the new assets `xs` past its first mints: one at its sixth account and
+one at each of those. -/
+def nfts (xs : List AccountView) : Nat :=
+  xs.length + 1
+
 /-- The drop's price, in lamports. -/
 def price (s : SvmState) (c : ClaimAccounts) : UInt64 :=
   s.readU64 (AccountView.dataPtr c.drop + offPrice)
@@ -123,8 +156,8 @@ the second, the third and the fourth are 1, 2 and 3. -/
 def share (s : SvmState) (c : ClaimAccounts) (k : UInt64) : UInt64 :=
   (s.readU8 (AccountView.dataPtr c.drop + (offShares + k))).toUInt64
 
-/-- What a claim pays the drop's treasury `k` (1, 2 or 3), as `LeanDrop.payAndMint` works it out: its
-share of the price, rounded down (`shareOf`). -/
+/-- What a claim pays the drop's treasury `k` (1, 2 or 3) for each NFT, as `LeanDrop.payAndMint`
+works it out: its share of the price, rounded down (`shareOf`). -/
 def cut (s : SvmState) (c : ClaimAccounts) (k : UInt64) : UInt64 :=
   shareOf (price s c) (share s c k)
 
@@ -133,8 +166,8 @@ def rest (s : SvmState) (c : ClaimAccounts) : UInt64 :=
   price s c - cut s c 1 - cut s c 2 - cut s c 3
 
 /-- The drop's four treasuries as the claim was given them, the first and the other three (`sp`),
-each with the amount the claim pays it. A treasury the drop does not have is the buyer, and is paid
-nothing. -/
+each with the amount the claim pays it for each NFT. A treasury the drop does not have is the buyer,
+and is paid nothing. -/
 def payees (s : SvmState) (c : ClaimAccounts) (sp : Splits) : List (AccountView × UInt64) :=
   [(c.treasury, rest s c), (sp.t2, cut s c 1), (sp.t3, cut s c 2), (sp.t4, cut s c 3)]
 
@@ -148,8 +181,8 @@ buyer. -/
 def paidTo (c : ClaimAccounts) (A : AccountView) (a : UInt64) : Nat :=
   if A = c.buyer then 0 else a.toNat
 
-/-- The lamports the buyer pays the drop's treasuries between them: the price, less what it would
-pay itself. -/
+/-- The lamports the buyer pays the drop's treasuries between them for each NFT: the price, less what
+it would pay itself. -/
 def paid (s : SvmState) (c : ClaimAccounts) (sp : Splits) : Nat :=
   paidTo c c.treasury (rest s c) + paidTo c sp.t2 (cut s c 1) + paidTo c sp.t3 (cut s c 2) +
     paidTo c sp.t4 (cut s c 3)
@@ -159,9 +192,10 @@ before Metaplex Core is called. -/
 def stray (s : SvmState) (c : ClaimAccounts) : Nat :=
   lamports s c.asset
 
-/-- The number of the NFT this claim mints: one more than the drop has minted. -/
-def number (s : SvmState) (c : ClaimAccounts) : UInt64 :=
-  s.readU64 (AccountView.dataPtr c.drop + offMinted) + 1
+/-- The number of the claim's NFT `j`, counting from 0: one more than the drop has minted, and `j`
+more. As a number: nothing wraps. -/
+def numberOf (s : SvmState) (c : ClaimAccounts) (j : Nat) : Nat :=
+  (s.readU64 (AccountView.dataPtr c.drop + offMinted)).toNat + 1 + j
 
 /-- How many decimal digits `n` has, for `n` of no more than `fuel + 1` digits. -/
 def digitsUpTo : Nat → Nat → Nat
@@ -172,18 +206,51 @@ def digitsUpTo : Nat → Nat → Nat
 def digits (n : UInt64) : Nat :=
   digitsUpTo 19 n.toNat
 
-/-- The length of the new NFT's account data: Core's 75 bytes around a name and a URI, the name being
-the drop's name prefix and the NFT's number, and the URI its URI prefix, the number and `.json`
-(`LeanDrop.VerifyCore.assetV1`). -/
-def assetSize (s : SvmState) (c : ClaimAccounts) : Nat :=
-  75 + ((s.readU8 (AccountView.dataPtr c.drop + offNameLen)).toNat + digits (number s c))
-    + ((s.readU8 (AccountView.dataPtr c.drop + offUriLen)).toNat + digits (number s c) + 5)
+/-- The length of the account data of the claim's NFT `j`: Core's 75 bytes around a name and a URI,
+the name being the drop's name prefix and the NFT's number, and the URI its URI prefix, the number and
+`.json` (`LeanDrop.VerifyCore.assetV1`). Each NFT's number, and so its length, is its own. -/
+def assetSize (s : SvmState) (c : ClaimAccounts) (j : Nat) : Nat :=
+  75 + ((s.readU8 (AccountView.dataPtr c.drop + offNameLen)).toNat + digitsUpTo 19 (numberOf s c j))
+    + ((s.readU8 (AccountView.dataPtr c.drop + offUriLen)).toNat + digitsUpTo 19 (numberOf s c j) + 5)
 
-/-- What Metaplex Core takes from the buyer for the new NFT: the rent of its account at `r` lamports
-a byte, which is `CoreModel.rent r` of its length, and Core's fee, `CoreModel.assetFee`. As a number:
-nothing wraps. -/
-def mintCost (r : UInt64) (s : SvmState) (c : ClaimAccounts) : Nat :=
-  (128 + assetSize s c) * r.toNat + CoreModel.assetFee.toNat
+/-- What Metaplex Core takes from the buyer for the claim's NFT `j`: the rent of its account at `r`
+lamports a byte, which is `CoreModel.rent r` of its length, and Core's fee, `CoreModel.assetFee`. As
+a number: nothing wraps. -/
+def mintCost (r : UInt64) (s : SvmState) (c : ClaimAccounts) (j : Nat) : Nat :=
+  (128 + assetSize s c j) * r.toNat + CoreModel.assetFee.toNat
+
+/-- Of each of the claim's NFTs from number `j` on, made at the new assets `as`: the lamports at its
+address when the claim begins, which the claim sends the buyer, and what Core takes for it. -/
+def costsFrom (r : UInt64) (s : SvmState) (c : ClaimAccounts) : Nat → List AccountView →
+    List (Nat × Nat)
+  | _, [] => []
+  | j, a :: as => (lamports s a, mintCost r s c j) :: costsFrom r s c (j + 1) as
+
+/-- Those of all the claim's NFTs, at its sixth account and at the new assets past it, `xs`. -/
+def costs (r : UInt64) (s : SvmState) (c : ClaimAccounts) (xs : List AccountView) :
+    List (Nat × Nat) :=
+  costsFrom r s c 0 (c.asset :: xs)
+
+/-- Before each NFT, from a buyer holding `b`, which pays `p` for each NFT: the buyer holds `p`. After
+each, the buyer holds what it held, with what was at the NFT's address, less `p` and the NFT's cost. -/
+def eachHasThePrice (p : Nat) : Nat → List (Nat × Nat) → Bool
+  | _, [] => true
+  | b, (st, co) :: more => decide (p ≤ b) && eachHasThePrice p (b + st - p - co) more
+
+/-- For each NFT, the buyer holds, with what was at its address, `p` and the NFT's cost. -/
+def eachHasTheRent (p : Nat) : Nat → List (Nat × Nat) → Bool
+  | _, [] => true
+  | b, (st, co) :: more => decide (p + co ≤ b + st) && eachHasTheRent p (b + st - p - co) more
+
+/-- For each NFT, the buyer's lamports with what was at its address, less `p`, fit in 64 bits. -/
+def eachFits (p : Nat) : Nat → List (Nat × Nat) → Bool
+  | _, [] => true
+  | b, (st, co) :: more => decide (b + st - p < 2 ^ 64) && eachFits p (b + st - p - co) more
+
+/-- What the buyer is left with after all the NFTs. -/
+def leftAfter (p : Nat) : Nat → List (Nat × Nat) → Nat
+  | b, [] => b
+  | b, (st, co) :: more => leftAfter p (b + st - p - co) more
 
 /-- Where the collection's data is. -/
 def collData (c : ClaimAccounts) : Ptr :=
@@ -196,6 +263,14 @@ def collCounts (s : SvmState) (c : ClaimAccounts) : Ptr :=
   collData c + 41 + (s.readU32 (collData c + 33)).toUInt64
     + (s.readU32 (collData c + 37 + (s.readU32 (collData c + 33)).toUInt64)).toUInt64
 
+/-- The drop's limit per wallet, 0 for none. -/
+def limit (s : SvmState) (c : ClaimAccounts) : UInt64 :=
+  (s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64
+
+/-- How many treasuries the drop records. -/
+def treasuries (s : SvmState) (c : ClaimAccounts) : Nat :=
+  (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toNat
+
 /-- Is `p` true of every two of `l`, the earlier first? -/
 def allPairs {α : Type} (p : α → α → Bool) : List α → Bool
   | [] => true
@@ -203,13 +278,15 @@ def allPairs {α : Type} (p : α → α → Bool) : List α → Bool
 
 /-- The claim's accounts that have an entry of their own in its input: the eight, but the treasury
 when it is the buyer, which Solana then writes once; the buyer's receipt, when there is one (the entry
-`last` the other treasuries follow, when it is not Core's); and those of the drop's other treasuries
-that are not the buyer. -/
-def entries (c : ClaimAccounts) (sp : Splits) (last : AccountView) : List AccountView :=
+`last` the other treasuries follow, when it is not Core's); those of the drop's other treasuries
+that are not the buyer; and the new assets past the first, `xs`. -/
+def entries (c : ClaimAccounts) (sp : Splits) (last : AccountView) (xs : List AccountView) :
+    List AccountView :=
   [c.buyer, c.drop, c.auth] ++ (if c.treasury == c.buyer then [] else [c.treasury])
     ++ [c.collection, c.asset, c.sysProg, c.coreProg]
     ++ (if last == c.coreProg then [] else [last])
     ++ [sp.t2, sp.t3, sp.t4].filter (· != c.buyer)
+    ++ xs
 
 /-! ## (b) The machine's
 
@@ -221,13 +298,31 @@ def sizesAreSolanas (s : SvmState) (c : ClaimAccounts) (sp : Splits) : Bool :=
       sp.t4].all
     fun A => decide (dataLen s A ≤ 10485760)
 
+/-- Of the full entries that signed, one after another from `prev`, `k` at the most: none has more
+than 10 MiB of data. -/
+def signedSized (s : SvmState) : Nat → AccountView → Bool
+  | 0, _ => true
+  | k + 1, prev =>
+    match nextAsset prev s with
+    | .ok a _ => decide (dataLen s a ≤ 10485760) && signedSized s k a
+    | .err _ _ => true
+
+/-- Nor has any of the up to four full entries that signed which follow the last of the drop's
+treasuries' entries, as many entries on from `last` (Core's, or the receipt's) as the drop has
+treasuries past its first (`skipEntries`): where a claim's new assets past its first are
+(`extraAssets`). -/
+def extrasAreSolanas (s : SvmState) (c : ClaimAccounts) (last : AccountView) : Bool :=
+  match skipEntries last ((s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 - 1) s with
+  | .ok prev _ => signedSized s 4 prev
+  | .err _ _ => true
+
 /-- The input is low in the address space: Solana puts it at `0x400000000`. -/
 def inputIsLow (c : ClaimAccounts) : Bool :=
   decide (c.buyer.toNat ≤ 2 ^ 48)
 
-/-- There are the 2152 bytes of stack a claim takes at the most. -/
+/-- There are the 9672 bytes of stack a claim of five NFTs takes at the most. -/
 def stackHasRoom (s : SvmState) : Bool :=
-  decide (2152 ≤ s.stackSp.toNat)
+  decide (9672 ≤ s.stackSp.toNat)
 
 /-- The stack is below the input: Solana puts it at `0x200000000`. -/
 def stackIsBelowInput (s : SvmState) (c : ClaimAccounts) : Bool :=
@@ -241,29 +336,67 @@ def prefixesFit (s : SvmState) (c : ClaimAccounts) : Bool :=
   decide ((s.readU8 (AccountView.dataPtr c.drop + offNameLen)).toNat ≤ 32) &&
   decide ((s.readU8 (AccountView.dataPtr c.drop + offUriLen)).toNat ≤ 128)
 
+/-- A claim of more than one NFT is on a drop with one to four treasuries, as every drop this program
+opened is (`LeanDrop.VerifyText.openDrop_records_a_split`). (A claim of one NFT asks nothing.) -/
+def treasuriesAreADrops (s : SvmState) (c : ClaimAccounts) (xs : List AccountView) : Bool :=
+  xs.isEmpty || (decide (1 ≤ treasuries s c) && decide (treasuries s c ≤ 4))
+
+/-! ## (b) The drop's and the wallet's counts -/
+
+/-- The program's `claimStep` passes `k` times, each on the counts the one before left. -/
+def stepsPass (s : SvmState) (cap price : UInt64) : Nat → UInt64 → UInt64 → Bool
+  | 0, _, _ => true
+  | k + 1, minted, collected =>
+    match claimStep minted cap price collected s with
+    | .ok (number, newCollected) _ => stepsPass s cap price k number newCollected
+    | .err _ _ => false
+
+/-- The drop has as many NFTs left as the claim mints, and what they are paid with fits its count of
+lamports collected: the program's `claimStep` passes for each of them, on the counts the one before
+left. -/
+def dropHasRoom (s : SvmState) (c : ClaimAccounts) (xs : List AccountView) : Bool :=
+  stepsPass s (s.readU64 (AccountView.dataPtr c.drop + offCap)) (price s c) (nfts xs)
+    (s.readU64 (AccountView.dataPtr c.drop + offMinted))
+    (s.readU64 (AccountView.dataPtr c.drop + offCollected))
+
+/-- On a drop with a limit per wallet, the buyer's receipt (the entry `last`) counts few enough that
+all the claim's NFTs fit under the limit. -/
+def walletHasRoom (s : SvmState) (c : ClaimAccounts) (last : AccountView) (xs : List AccountView) :
+    Bool :=
+  limit s c == 0 ||
+    decide ((s.readU64 (AccountView.dataPtr last)).toNat + nfts xs ≤ (limit s c).toNat)
+
 /-! ## (b) The buyer's lamports -/
 
-/-- The buyer holds what this claim moves of the price. -/
-def buyerHasThePrice (s : SvmState) (c : ClaimAccounts) (sp : Splits) : Bool :=
-  decide (paid s c sp ≤ lamports s c.buyer)
+/-- Before each NFT the buyer holds what the claim moves of its price, having paid for those before it
+and been sent what was at their addresses. -/
+def buyerHasThePrice (r : UInt64) (s : SvmState) (c : ClaimAccounts) (sp : Splits)
+    (xs : List AccountView) : Bool :=
+  eachHasThePrice (paid s c sp) (lamports s c.buyer) (costs r s c xs)
 
-/-- And, with whatever was at the new NFT's address, which the claim sends the buyer after paying the
+/-- And, with whatever was at the NFT's address, which the claim sends the buyer after paying the
 treasuries, the rent of the NFT's account and Core's fee beside it. -/
-def buyerHasTheRent (r : UInt64) (s : SvmState) (c : ClaimAccounts) (sp : Splits) : Bool :=
-  decide (paid s c sp + mintCost r s c ≤ lamports s c.buyer + stray s c)
+def buyerHasTheRent (r : UInt64) (s : SvmState) (c : ClaimAccounts) (sp : Splits)
+    (xs : List AccountView) : Bool :=
+  eachHasTheRent (paid s c sp) (lamports s c.buyer) (costs r s c xs)
 
-/-- No balance passes 64 bits where the models add to one: each treasury's with what it is paid, and
-the buyer's with what was at the new NFT's address. -/
-def nothingOverflows (s : SvmState) (c : ClaimAccounts) (sp : Splits) : Bool :=
-  (payees s c sp).all (fun p => decide (lamports s p.1 + paidTo c p.1 p.2 < 2 ^ 64)) &&
-  decide (lamports s c.buyer + stray s c - paid s c sp < 2 ^ 64)
+/-- No balance passes 64 bits where the models add to one: each treasury's with what it is paid for
+all the NFTs, and the buyer's, for each NFT, with what was at its address. -/
+def nothingOverflows (r : UInt64) (s : SvmState) (c : ClaimAccounts) (sp : Splits)
+    (xs : List AccountView) : Bool :=
+  (payees s c sp).all (fun p => decide (lamports s p.1 + nfts xs * paidTo c p.1 p.2 < 2 ^ 64)) &&
+  eachFits (paid s c sp) (lamports s c.buyer) (costs r s c xs)
 
-/-! ## (b) The new NFT's account -/
+/-! ## (b) The new NFTs' accounts -/
 
 /-- The new NFT's account holds no data and is the System program's. It may hold lamports: the claim
 sends them to the buyer. -/
 def assetIsNew (s : SvmState) (c : ClaimAccounts) : Bool :=
   dataLen s c.asset == 0 && CoreModel.isSystem s.mem (AccountView.ownerPtr c.asset)
+
+/-- So is each of the new assets past the first. -/
+def extrasAreNew (s : SvmState) (xs : List AccountView) : Bool :=
+  xs.all fun A => dataLen s A == 0 && CoreModel.isSystem s.mem (AccountView.ownerPtr A)
 
 /-! ## (b) The collection's account -/
 
@@ -287,9 +420,11 @@ def collectionFits (s : SvmState) (c : ClaimAccounts) : Bool :=
       + (s.readU32 (collData c + 37 + (s.readU32 (collData c + 33)).toUInt64)).toNat
     ≤ dataLen s c.collection)
 
-/-- Neither of the collection's two counts is at the most 32 bits hold. -/
-def countsNotFull (s : SvmState) (c : ClaimAccounts) : Bool :=
-  s.readU32 (collCounts s c) != 0xFFFFFFFF && s.readU32 (collCounts s c + 4) != 0xFFFFFFFF
+/-- Neither of the collection's two counts reaches the most 32 bits hold by the claim's NFTs: each
+with them is at most `0xFFFFFFFF`. (For one NFT: neither is at that most.) -/
+def countsNotFull (s : SvmState) (c : ClaimAccounts) (xs : List AccountView) : Bool :=
+  decide ((s.readU32 (collCounts s c)).toNat + nfts xs ≤ 0xFFFFFFFF) &&
+  decide ((s.readU32 (collCounts s c + 4)).toNat + nfts xs ≤ 0xFFFFFFFF)
 
 /-! ## (b) How the transaction marked its accounts
 
@@ -308,19 +443,26 @@ def treasuriesAreWritable (s : SvmState) (c : ClaimAccounts) (sp : Splits) : Boo
 def assetIsWritable (s : SvmState) (c : ClaimAccounts) : Bool :=
   writable s c.asset
 
+/-- So is each of the new assets past the first. -/
+def extrasAreWritable (s : SvmState) (xs : List AccountView) : Bool :=
+  xs.all (writable s)
+
 /-- The collection's account is writable: it counts the NFT. -/
 def collectionIsWritable (s : SvmState) (c : ClaimAccounts) : Bool :=
   writable s c.collection
 
 /-! ## (b) Different accounts -/
 
-/-- No two of the claim's accounts that have an entry of their own (`entries`) hold the same address.
-It is so of every input Solana gives a program, and it is `LeanDrop.VerifyChecks.DistinctAccounts` of
-the claim's eight accounts (`LeanDrop.VerifyReady.ready_distinct`), and of all the accounts the
-claim reads, the receipt and the other treasuries too (`LeanDrop.VerifyReady.ready_distinct_all`). -/
-def distinctAddresses (s : SvmState) (c : ClaimAccounts) (sp : Splits) (last : AccountView) : Bool :=
+/-- No two of the claim's accounts that have an entry of their own (`entries`) hold the same address,
+the new assets past the first among them. It is so of every input Solana gives a program, and it is
+`LeanDrop.VerifyChecks.DistinctAccounts` of the claim's eight accounts
+(`LeanDrop.VerifyReady.ready_distinct`), and of all the accounts the claim reads, the receipt, the
+other treasuries and the new assets too (`LeanDrop.VerifyReady.ready_distinct_all`,
+`LeanDrop.VerifyReady.ready_distinct_n`). -/
+def distinctAddresses (s : SvmState) (c : ClaimAccounts) (sp : Splits) (last : AccountView)
+    (xs : List AccountView) : Bool :=
   allPairs (fun p q => !CoreModel.keyEq s.mem (AccountView.keyPtr p) (AccountView.keyPtr q))
-    (entries c sp last)
+    (entries c sp last xs)
 
 /-! ## (b) The real chain's
 
@@ -331,7 +473,8 @@ Metaplex Core, can be held to by test. -/
 /-- The new NFT's account signed the transaction. **The models do not need it**: `CoreModel` reads
 whether the *instruction* names the account as signing, which the program writes, and lean-svm does
 not model the runtime's check that a caller may sign for what it names so. On Solana that check
-refuses a claim whose new NFT's keypair did not sign. -/
+refuses a claim whose new NFT's keypair did not sign. (The new assets past the first the program
+itself requires to have signed, `nextAsset`: that is in (a).) -/
 def assetSigned (s : SvmState) (c : ClaimAccounts) : Bool :=
   signed s c.asset
 
@@ -342,19 +485,20 @@ the price and Core's payment for the new account are such moves out of the buyer
 def buyerIsAWallet (s : SvmState) (c : ClaimAccounts) : Bool :=
   dataLen s c.buyer == 0 && CoreModel.isSystem s.mem (AccountView.ownerPtr c.buyer)
 
-/-- After the claim the buyer is left with nothing, or with at least what an account with no data
-must hold to stay, `r * 128`. **The models do not need it**: neither refuses a claim for what it
-leaves the buyer. Solana refuses a transaction that takes an account from holding that much to
+/-- After the claim, all its NFTs, the buyer is left with nothing, or with at least what an account
+with no data must hold to stay, `r * 128`. **The models do not need it**: neither refuses a claim for
+what it leaves the buyer. Solana refuses a transaction that takes an account from holding that much to
 holding less and more than nothing. (This asks a little more than Solana does: an account that held
 less to begin with may be left with less still.) -/
-def buyerStaysRentExempt (r : UInt64) (s : SvmState) (c : ClaimAccounts) (sp : Splits) : Bool :=
-  let left := lamports s c.buyer + stray s c - paid s c sp - mintCost r s c
+def buyerStaysRentExempt (r : UInt64) (s : SvmState) (c : ClaimAccounts) (sp : Splits)
+    (xs : List AccountView) : Bool :=
+  let left := leftAfter (paid s c sp) (lamports s c.buyer) (costs r s c xs)
   left == 0 || decide (r.toNat * 128 ≤ left)
 
-/-- Each treasury this claim pays ends with at least what an account of its size must hold to stay,
-`r * (128 + the length of its data)`. **The models do not need it**: neither refuses a payment for
-what it leaves the payee. Solana refuses a transaction that adds lamports to an account and leaves it
-with less than that. -/
+/-- Each treasury this claim pays ends its first payment with at least what an account of its size
+must hold to stay, `r * (128 + the length of its data)` (each payment after adds to it). **The models
+do not need it**: neither refuses a payment for what it leaves the payee. Solana refuses a transaction
+that adds lamports to an account and leaves it with less than that. -/
 def treasuriesStayRentExempt (r : UInt64) (s : SvmState) (c : ClaimAccounts) (sp : Splits) : Bool :=
   (payees s c sp).all fun p =>
     !isPaid c p || decide (r.toNat * (128 + dataLen s p.1) ≤ lamports s p.1 + p.2.toNat)
@@ -363,33 +507,38 @@ def treasuriesStayRentExempt (r : UInt64) (s : SvmState) (c : ClaimAccounts) (sp
 
 /-- **This claim is good**: at `r` lamports of rent a byte, in the state `s`, the claim with these
 arguments (those of `LeanDrop.claim`) passes its own rules, (a), and the world is as a claim needs
-it, (b). `LeanDrop.VerifyReady.claim_goes_through`: then, with the System program as lean-svm models
-it and Metaplex Core as `LeanDrop.CoreModel` models it, the claim goes through. -/
+it, (b), for each of the one to five NFTs it mints. `LeanDrop.VerifyReady.claim_goes_through`: then,
+with the System program as lean-svm models it and Metaplex Core as `LeanDrop.CoreModel` models it,
+the claim goes through. -/
 def claimReady (r : UInt64) (s : SvmState) (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
     (ixLen : UInt64) : Bool :=
   match checked? s a0 n progId ixPtr ixLen with
   -- (a) one of the claim's own rules refuses it
   | none => false
-  -- (b) of the accounts, the other treasuries and the entry they follow, which (a) found
-  | some (c, sp, last) =>
+  -- (b) of the accounts, the other treasuries, the entry they follow, and the new assets past the
+  -- first, which (a) found
+  | some (c, sp, last, xs) =>
     -- the machine's
-    sizesAreSolanas s c sp && inputIsLow c && stackHasRoom s && stackIsBelowInput s c &&
+    sizesAreSolanas s c sp && extrasAreSolanas s c last && inputIsLow c && stackHasRoom s &&
+    stackIsBelowInput s c &&
     -- the drop's
-    prefixesFit s c &&
+    prefixesFit s c && treasuriesAreADrops s c xs &&
+    -- the drop's and the wallet's counts
+    dropHasRoom s c xs && walletHasRoom s c last xs &&
     -- the buyer's lamports
-    buyerHasThePrice s c sp && buyerHasTheRent r s c sp && nothingOverflows s c sp &&
-    -- the new NFT's account
-    assetIsNew s c &&
+    buyerHasThePrice r s c sp xs && buyerHasTheRent r s c sp xs && nothingOverflows r s c sp xs &&
+    -- the new NFTs' accounts
+    assetIsNew s c && extrasAreNew s xs &&
     -- the collection's account
     collectionIsCores s c && collectionIsACollection s c && collectionAuthority s c &&
-    collectionFits s c && countsNotFull s c &&
+    collectionFits s c && countsNotFull s c xs &&
     -- how the transaction marked its accounts
     buyerIsWritable s c && treasuriesAreWritable s c sp && assetIsWritable s c &&
-    collectionIsWritable s c &&
+    extrasAreWritable s xs && collectionIsWritable s c &&
     -- different accounts
-    distinctAddresses s c sp last &&
+    distinctAddresses s c sp last xs &&
     -- the real chain's, which the models do not need
-    assetSigned s c && buyerIsAWallet s c && buyerStaysRentExempt r s c sp &&
+    assetSigned s c && buyerIsAWallet s c && buyerStaysRentExempt r s c sp xs &&
     treasuriesStayRentExempt r s c sp
 
 end LeanDrop.Ready

@@ -309,10 +309,12 @@ and `sp` the drop's other treasuries as its checks found them (`SplitChecked`);
 What is assumed of the machine is what the theorems about one claim assume, and no more:
 
 * `Setting`: no account's data is longer than Solana's 10 MiB, the input is below `2^48`, and the
-  stack is below the input with 2152 bytes to take;
+  stack is below the input with 9672 bytes to take;
 * `SystemModelled`: a call to the System program does what lean-svm's model of it says; or else the
-  claim made no such call, the drop being free and the new asset's address holding no lamports. Of
-  Metaplex Core nothing is assumed.
+  claim made no such call, the drop being free and the new assets' addresses holding no lamports
+  (`NoSweep`). Of Metaplex Core nothing is assumed for a claim of one NFT; for a claim of more,
+  `ManySetting`: that each call to it leaves the lengths of the accounts it is given, but the new
+  asset's, as it found them, which Solana's rules make so and lean-svm's machine does not.
 
 Nothing is assumed of what the drop holds. In particular `LeanDrop.VerifyNames.Lengths`, which those
 theorems take of the state a claim begins in, is not here: `History.fits` derives it.
@@ -327,9 +329,8 @@ def Claims (before after : List UInt8) : Prop :=
     claim a0 n progId ixPtr ixLen s = .ok () s' ∧
     ClaimChecked s a0 progId c ∧
     SplitChecked s c sp ∧
-    Setting s c sp ∧
-    (SystemModelled s ∨ (s.readU64 (AccountView.dataPtr c.drop + offPrice) = 0 ∧
-      s.readU64 (c.asset + ABI.accLamportsOffset) = 0)) ∧
+    Setting s c sp ∧ ManySetting s c n ∧
+    (SystemModelled s ∨ (s.readU64 (AccountView.dataPtr c.drop + offPrice) = 0 ∧ NoSweep s c n)) ∧
     before = s.readBytes (AccountView.dataPtr c.drop) 560 ∧
     after = s'.readBytes (AccountView.dataPtr c.drop) 560
 
@@ -376,17 +377,21 @@ theorem claims_setting_can_hold : ∃ (s : SvmState) (c : ClaimAccounts) (sp : S
   have esp : (0x200001000 : UInt64).toNat = 8589938688 := rfl
   refine ⟨{ mem := fun _ => 0 },
     ⟨0x400000008, 0x400000008, 0x400000008, 0x400000008, 0x400000008, 0x400000008, 0x400000008,
-      0x400000008⟩, ⟨0x400000008, 0x400000008, 0x400000008⟩, ⟨fun A _ => ?_, ?_, ?_, ?_⟩,
+      0x400000008⟩, ⟨0x400000008, 0x400000008, 0x400000008⟩, ⟨fun A _ => ?_, ?_, ?_, ?_, ?_⟩,
     fun _ _ _ _ _ _ => rfl,
     distinctAccounts_of_none fun _ (hp : (0 : UInt8) = ABI.nonDupMarker) => absurd hp (by decide)⟩
   · rw [readU64_of_no_memory]
     exact Nat.zero_le _
   · show (0x400000008 : UInt64).toNat ≤ 2 ^ 48
     omega
-  · show 2152 ≤ (0x200001000 : UInt64).toNat
+  · show 9672 ≤ (0x200001000 : UInt64).toNat
     omega
   · show (0x200001000 : UInt64).toNat ≤ (0x400000008 : UInt64).toNat
     omega
+  · -- the memory is all zeros: no entry is a full one, so there are no new assets to find
+    intro xs _ ⟨_, prev, _, _, hx⟩ A hA
+    exact absurd (AssetsFrom.full hx A hA).1 (by
+      show ¬ (0 : UInt8) = ABI.nonDupMarker; decide)
 
 /-- A handing back's, likewise. -/
 theorem handsBack_setting_can_hold : ∃ (s : SvmState) (b : HandBackAccounts), HandBackSetting s b := by
@@ -466,34 +471,36 @@ theorem Opens.spec {b : List UInt8} (h : Opens b) :
     hprice, hminted, hcollected]
   exact ⟨rfl, rfl, ho1.some, ho1.cap_fits, ho1.sale_fits, rfl, (fits_readBytes s' _).mpr hlen⟩
 
-/-- **What a claim does to the counts.** It mints one more, which is no more than the cap, and counts
-the price more as collected, as numbers with no largest one: nothing wrapped. This is
-`LeanDrop.VerifyWrites.claim_is_the_model's` said of the bytes. -/
-theorem Claims.counts {b b' : List UInt8} (h : Claims b b') :
-    minted b' = minted b + 1 ∧ minted b' ≤ cap b ∧ collected b' = collected b + price b := by
-  obtain ⟨a0, n, progId, ixPtr, ixLen, s, s', c, sp, hrun, hc, hsp, hs, -, rfl, rfl⟩ := h
-  obtain ⟨c', hc', hm⟩ := claim_is_the_model's a0 n progId ixPtr ixLen s s' hrun
+/-- **What a claim does to the counts.** It mints `k` more, one to five, which is no more than the
+cap, and counts `k` times the price more as collected, as numbers with no largest one: nothing
+wrapped. This is `LeanDrop.VerifyFrame.claim_is_k_steps` said of the bytes. (The step needs the
+drop's lengths to fit, which every drop with a history has: `History.fits`.) -/
+theorem Claims.counts {b b' : List UInt8} (h : Claims b b') (hf : Fits b) :
+    ∃ k : Nat, 1 ≤ k ∧ k ≤ 5 ∧
+      minted b' = minted b + k ∧ minted b' ≤ cap b ∧ collected b' = collected b + k * price b := by
+  obtain ⟨a0, n, progId, ixPtr, ixLen, s, s', c, sp, hrun, hc, hsp, hs, hmany, hm, rfl, rfl⟩ := h
+  obtain ⟨c', hc', hk⟩ := claim_is_k_steps a0 n progId ixPtr ixLen s s' hrun
   obtain rfl := claimChecked_unique hc hc'
-  have hd := claim_drop_in_range hc hsp hs
-  obtain ⟨-, h1, h2, h3⟩ := hm (by omega)
+  obtain ⟨h1, h5, -, h2, h3, h4⟩ := hk sp hsp hs ((fits_readBytes s _).mp hf) hmany hm
   rw [minted_readBytes, minted_readBytes, collected_readBytes, collected_readBytes, cap_readBytes,
     price_readBytes]
-  exact ⟨h1, h2, h3⟩
+  exact ⟨_, h1, h5, h2, h3, h4⟩
 
 /-- **No claim goes through on a drop that has minted its cap.** -/
-theorem Claims.not_sold_out {b b' : List UInt8} (h : Claims b b') : minted b < cap b := by
-  obtain ⟨h1, h2, -⟩ := h.counts
+theorem Claims.not_sold_out {b b' : List UInt8} (h : Claims b b') (hf : Fits b) :
+    minted b < cap b := by
+  obtain ⟨k, h1, -, h2, h3, -⟩ := h.counts hf
   omega
 
 /-- **What a claim leaves alone.** On a drop whose lengths fit, a claim changes no byte outside
 `minted` and `collected`: the terms after are the terms before. This is
 `LeanDrop.VerifyFrame.claim_keeps_the_rest` said of the bytes. -/
 theorem Claims.terms {b b' : List UInt8} (h : Claims b b') (hf : Fits b) : terms b' = terms b := by
-  obtain ⟨a0, n, progId, ixPtr, ixLen, s, s', c, sp, hrun, hc, hsp, hs, hm, rfl, rfl⟩ := h
+  obtain ⟨a0, n, progId, ixPtr, ixLen, s, s', c, sp, hrun, hc, hsp, hs, hmany, hm, rfl, rfl⟩ := h
   obtain ⟨c', hc', hkeep⟩ := claim_keeps_the_rest a0 n progId ixPtr ixLen s s' hrun
   obtain rfl := claimChecked_unique hc hc'
   have hd := claim_drop_in_range hc hsp hs
-  exact terms_eq_of_mem (by omega) (hkeep sp hsp hs ((fits_readBytes s _).mp hf) hm)
+  exact terms_eq_of_mem (by omega) (hkeep sp hsp hs ((fits_readBytes s _).mp hf) hmany hm)
 
 /-- **A handing back changes nothing of the drop.** This is
 `LeanDrop.VerifyHandBack.handBack_keeps_the_drop` said of the bytes. -/
@@ -627,11 +634,11 @@ theorem History.counts {b0 b : List UInt8} (h : History b0 b) :
     exact ⟨Nat.zero_le _, rfl, h1, h2, h3⟩
   | claimed hist hc ih =>
     obtain ⟨i1, i2, i3, i4, i5⟩ := ih
-    obtain ⟨c1, c2, c3⟩ := hc.counts
+    obtain ⟨k, -, -, c1, c2, c3⟩ := hc.counts hist.fits
     have ht := hc.terms hist.fits
     have ecap : cap _ = cap _ := u64At_of_terms ht 16 (by omega)
     have eprice : price _ = price _ := u64At_of_terms ht 24 (by omega)
-    rw [ecap, eprice, c1, c3, i2, Nat.mul_succ]
+    rw [ecap, eprice, c1, c3, i2, Nat.mul_add, Nat.mul_comm k]
     exact ⟨by omega, rfl, i3, i4, i5⟩
   | handedBack _ hb ih =>
     rw [hb.same]
@@ -683,15 +690,17 @@ theorem History.is_the_model's {b0 b : List UInt8} (h : History b0 b) :
 
 /-- Some more steps on a drop, from when it held `b`: claims and handings back, any number of them in
 any order, the last of which left it holding `b'`; and `ns`, the numbers of the NFTs the claims among
-them minted, in order. The number a claim mints is the count minted after it
-(`LeanDrop.VerifyFrame.claim_names_the_nft` is that it is the number in the NFT's name). The same
-is assumed here as in `History`: each step begins with the bytes the one before it left. -/
+them minted, in order. The numbers a claim mints are those after the count minted before it, up to
+the count minted after it: one for a claim of one NFT, up to five for a claim of more
+(`LeanDrop.VerifyFrame.claim_names_the_nft` is that the first is the number in the first NFT's name).
+The same is assumed here as in `History`: each step begins with the bytes the one before it left. -/
 inductive Steps (b : List UInt8) : List Nat → List UInt8 → Prop
   /-- no step at all -/
   | refl : Steps b [] b
-  /-- and then a claim, which minted number `minted b2` -/
+  /-- and then a claim, which minted the numbers after `minted b1` up to `minted b2` -/
   | claimed {ns : List Nat} {b1 b2 : List UInt8} :
-      Steps b ns b1 → Claims b1 b2 → Steps b (ns ++ [minted b2]) b2
+      Steps b ns b1 → Claims b1 b2 →
+        Steps b (ns ++ List.range' (minted b1 + 1) (minted b2 - minted b1)) b2
   /-- or a handing back, which mints nothing -/
   | handedBack {ns : List Nat} {b1 b2 : List UInt8} : Steps b ns b1 → HandsBack b1 b2 → Steps b ns b2
 
@@ -710,17 +719,32 @@ theorem History.and_then {b0 b b' : List UInt8} {ns : List Nat} (h : History b0 
   | claimed _ hc ih => exact ih.claimed hc
   | handedBack _ hb ih => exact ih.handedBack hb
 
-/-- The claims among some steps mint the next numbers in order: from a drop that has minted `m`, they
-are `m + 1, m + 2, …` up to the count minted after, which is `m` and how many claims there were. -/
-theorem Steps.numbers {b b' : List UInt8} {ns : List Nat} (h : Steps b ns b') :
+/-- Some steps from a drop whose lengths fit leave a drop whose lengths fit. -/
+theorem Steps.fits {b b' : List UInt8} {ns : List Nat} (h : Steps b ns b') (hf : Fits b) :
+    Fits b' := by
+  induction h with
+  | refl => exact hf
+  | claimed _ hc ih => exact fits_of_terms (hc.terms ih) ih
+  | handedBack _ hb ih => rw [hb.same]; exact ih
+
+/-- The claims among some steps mint the next numbers in order: from a drop that has minted `m`, and
+whose lengths fit, they are `m + 1, m + 2, …` up to the count minted after, which is `m` and how many
+NFTs the claims minted. -/
+theorem Steps.numbers {b b' : List UInt8} {ns : List Nat} (h : Steps b ns b') (hf : Fits b) :
     minted b' = minted b + ns.length ∧ ns = List.range' (minted b + 1) ns.length := by
   induction h with
   | refl => exact ⟨(Nat.add_zero _).symm, rfl⟩
-  | claimed _ hc ih =>
+  | @claimed ns0 b1 b2 hs hc ih =>
     obtain ⟨i1, i2⟩ := ih
-    obtain ⟨c1, -, -⟩ := hc.counts
-    rw [List.length_append, List.length_singleton, List.range'_1_concat, ← i2, c1, i1]
-    exact ⟨by omega, by rw [Nat.add_right_comm]⟩
+    obtain ⟨k, -, -, c1, -, -⟩ := hc.counts (hs.fits hf)
+    have hk : minted b2 - minted b1 = k := by omega
+    rw [hk, List.length_append, List.length_range']
+    refine ⟨by omega, ?_⟩
+    calc ns0 ++ List.range' (minted b1 + 1) k
+        = List.range' (minted b + 1) ns0.length ++
+            List.range' (minted b + 1 + 1 * ns0.length) k := by
+          rw [← i2, i1]; congr 2; omega
+      _ = List.range' (minted b + 1) (ns0.length + k) := List.range'_append ..
   | handedBack _ hb ih =>
     rw [hb.same]
     exact ih
@@ -735,7 +759,7 @@ theorem History.numbered {b0 b : List UInt8} {ns : List Nat} (ho : Opens b0) (hs
     (∀ n ∈ ns, 1 ≤ n ∧ n ≤ cap b0) ∧
     ns = (Math.claims (Math.opened (cap b0) (price b0)) (minted b)).1 := by
   have h : History b0 b := (History.opened ho).and_then hs
-  obtain ⟨n1, n2⟩ := hs.numbers
+  obtain ⟨n1, n2⟩ := hs.numbers ho.spec.2.2.2.2.2.2
   rw [ho.spec.1, Nat.zero_add] at n1 n2
   have e : ns = List.range' 1 (minted b) := by rw [n1]; exact n2
   have hmodel : (Math.claims (Math.opened (cap b0) (price b0)) (minted b)).1
@@ -751,12 +775,12 @@ theorem History.numbered {b0 b : List UInt8} {ns : List Nat} (ho : Opens b0) (hs
 back go through on it from then on, there is no claim among them (`Claims.not_sold_out`), and a
 handing back changes nothing: all 560 bytes are as they were, `minted` and `collected` among them. -/
 theorem Steps.sold_out {b b' : List UInt8} {ns : List Nat} (h : Steps b ns b')
-    (hsold : minted b = cap b) : b' = b ∧ ns = [] := by
+    (hsold : minted b = cap b) (hf : Fits b) : b' = b ∧ ns = [] := by
   induction h with
   | refl => exact ⟨rfl, rfl⟩
   | claimed _ hc ih =>
     obtain ⟨rfl, -⟩ := ih
-    have := hc.not_sold_out
+    have := hc.not_sold_out hf
     omega
   | handedBack _ hb ih =>
     obtain ⟨rfl, rfl⟩ := ih
@@ -793,7 +817,7 @@ program's address `progId` (`parseIxOnly_ok` says what they are); the data has a
 by that first byte
 
 * 0, with six accounts: `openDrop a0 progId ix.ptr ix.len` ran from `s` and ended in `.ok`, in `s'`;
-* 1, with eight accounts to twelve: `claim a0 n progId ix.ptr ix.len` did (how many of those it
+* 1, with eight accounts to sixteen: `claim a0 n progId ix.ptr ix.len` did (how many of those it
   takes is the drop's to say: `LeanDrop.VerifyReceipts.walletRule_ok`);
 * 2, with six accounts: `handBack a0 progId` did.
 
@@ -803,7 +827,7 @@ theorem entrypoint_ok (input : Ptr) (s s' : SvmState) (h : entrypoint input s = 
       Input.parseIxOnly input s = .ok (n, a0, ix, progId) s ∧
       1 ≤ ix.len.toNat ∧
       ((s.readU8 ix.ptr = 0 ∧ n = 6 ∧ openDrop a0 progId ix.ptr ix.len s = .ok () s') ∨
-       (s.readU8 ix.ptr = 1 ∧ (8 ≤ n ∧ n ≤ 12) ∧ claim a0 n progId ix.ptr ix.len s = .ok () s') ∨
+       (s.readU8 ix.ptr = 1 ∧ (8 ≤ n ∧ n ≤ 16) ∧ claim a0 n progId ix.ptr ix.len s = .ok () s') ∨
        (s.readU8 ix.ptr = 2 ∧ n = 6 ∧ handBack a0 progId s = .ok () s')) := by
   unfold entrypoint at h
   obtain ⟨r, s1, hparse, h⟩ := bind_ok h
@@ -844,8 +868,8 @@ theorem entrypoint_ok (input : Ptr) (s s' : SvmState) (h : entrypoint input s = 
 * it opened a drop: its checks found `o`, and, the 560 bytes of `o.drop`'s data not running off the
   end of the address space, `Opens` holds of those bytes in `s'`;
 * it claimed: its checks found `c`, and the drop's other treasuries `sp` (`SplitChecked`), and, on
-  the machine a claim runs on (`Setting`, and `SystemModelled` or a claim that makes no call to the
-  System program), `Claims` holds of the bytes of `c.drop`'s data in `s` and in `s'`;
+  the machine a claim runs on (`Setting`, `ManySetting`, and `SystemModelled` or a claim that makes no
+  call to the System program), `Claims` holds of the bytes of `c.drop`'s data in `s` and in `s'`;
 * it handed back: its checks found `b`, and, on the machine a handing back runs on
   (`HandBackSetting`), `HandsBack` holds of the bytes of `b.drop`'s data in `s` and in `s'`.
 
@@ -858,9 +882,9 @@ theorem entrypoint_step (input : Ptr) (s s' : SvmState) (h : entrypoint input s 
           ((AccountView.dataPtr o.drop).toNat + 560 ≤ 2 ^ 64 →
             Opens (s'.readBytes (AccountView.dataPtr o.drop) 560))) ∨
        (s.readU8 ix.ptr = 1 ∧ ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧
-          ∀ sp : Splits, SplitChecked s c sp → (Setting s c sp →
+          ∀ sp : Splits, SplitChecked s c sp → (Setting s c sp → ManySetting s c n →
             (SystemModelled s ∨ (s.readU64 (AccountView.dataPtr c.drop + offPrice) = 0 ∧
-              s.readU64 (c.asset + ABI.accLamportsOffset) = 0)) →
+              NoSweep s c n)) →
             Claims (s.readBytes (AccountView.dataPtr c.drop) 560)
               (s'.readBytes (AccountView.dataPtr c.drop) 560))) ∨
        (s.readU8 ix.ptr = 2 ∧ ∃ b : HandBackAccounts, HandBackChecked s a0 progId b ∧
@@ -874,8 +898,8 @@ theorem entrypoint_step (input : Ptr) (s s' : SvmState) (h : entrypoint input s 
     exact Or.inl ⟨hop, o, ho, fun hd =>
       ⟨a0, progId, ix.ptr, ix.len, s, s', o, hrun, ho, hd, rfl⟩⟩
   · obtain ⟨c, hc, -⟩ := claim_was_in_the_window a0 n progId ix.ptr ix.len s s' hrun
-    exact Or.inr (Or.inl ⟨hop, c, hc, fun sp hsp hs hm =>
-      ⟨a0, n, progId, ix.ptr, ix.len, s, s', c, sp, hrun, hc, hsp, hs, hm, rfl, rfl⟩⟩)
+    exact Or.inr (Or.inl ⟨hop, c, hc, fun sp hsp hs hmany hm =>
+      ⟨a0, n, progId, ix.ptr, ix.len, s, s', c, sp, hrun, hc, hsp, hs, hmany, hm, rfl, rfl⟩⟩)
   · obtain ⟨b, hb, -⟩ := handBack_ok a0 progId s s' hrun
     exact Or.inr (Or.inr ⟨hop, b, hb, fun hs =>
       ⟨a0, progId, s, s', b, hrun, hb, hs, rfl, rfl⟩⟩)

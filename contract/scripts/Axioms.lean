@@ -23,6 +23,7 @@ import LeanDrop.VerifyClaimSends
 import LeanDrop.VerifyNft
 import LeanDrop.VerifyLife
 import LeanDrop.VerifyReady
+import LeanDrop.VerifyMany
 -- What each theorem rests on: Lean's own axioms at most, and no `sorryAx` anywhere.
 -- The model (LeanDrop.Math): any sequence of claims on a drop
 #print axioms LeanDrop.Math.claim_sound
@@ -54,6 +55,19 @@ import LeanDrop.VerifyReady
 #print axioms LeanDrop.Math.over_later
 #print axioms LeanDrop.Math.over_mints_no_more
 #print axioms LeanDrop.Math.claims_sold_out
+-- claims of up to five NFTs (LeanDrop.Math)
+#print axioms LeanDrop.Math.claimK_eq_claims
+#print axioms LeanDrop.Math.claimK_one
+#print axioms LeanDrop.Math.claimK_refused_iff
+#print axioms LeanDrop.Math.claimK_sound
+#print axioms LeanDrop.Math.claimsK_numbers
+#print axioms LeanDrop.Math.claimsK_sound
+#print axioms LeanDrop.Math.claims_with_room
+#print axioms LeanDrop.Math.collected_is_price_times_minted_k
+#print axioms LeanDrop.Math.never_over_cap_k
+#print axioms LeanDrop.Math.numbered_from_one_k
+#print axioms LeanDrop.Math.numbers_distinct_k
+#print axioms LeanDrop.Math.numbers_within_cap_k
 -- The program's own functions (LeanDrop.Verify), as lean-svm runs them
 #print axioms LeanDrop.Verify.openStep_ok
 #print axioms LeanDrop.Verify.openStep_fits_core
@@ -205,6 +219,18 @@ import LeanDrop.VerifyReady
 -- (LeanDrop.VerifyNames.Lengths), which is what the theorems about a claim's minting go by
 #print axioms LeanDrop.VerifyNames.Lengths.of_frame
 #print axioms LeanDrop.VerifyWrites.openDrop_lengths
+-- claims of up to five NFTs (LeanDrop.VerifyWrites)
+#print axioms LeanDrop.VerifyWrites.Mints.last
+#print axioms LeanDrop.VerifyWrites.claimTail_mints
+#print axioms LeanDrop.VerifyWrites.extraAssets_ok
+#print axioms LeanDrop.VerifyWrites.extraList_length
+#print axioms LeanDrop.VerifyWrites.ge_lower
+#print axioms LeanDrop.VerifyWrites.mintOneMore_run
+#print axioms LeanDrop.VerifyWrites.nextAsset_ok
+#print axioms LeanDrop.VerifyWrites.skipEntries_ok
+-- claims of up to five NFTs, every result (LeanDrop.VerifyWrites)
+#print axioms LeanDrop.VerifyWrites.ExtrasChecked.unique
+#print axioms LeanDrop.VerifyWrites.claim_counts_the_wallet_of_one
 -- The collection an opening makes (LeanDrop.VerifyCollection): an address of the program's by SHA-256
 -- (lean-svm's `Sha256.hash`), for any tag, and so the authority's ("auth") and the collection's
 -- ("coll"); what an opening checks of the collection once Metaplex Core has made it; that the
@@ -321,6 +347,9 @@ import LeanDrop.VerifyReady
 #print axioms LeanDrop.VerifyPayment.systemTransferSigned_moves
 #print axioms LeanDrop.VerifyPayment.openDrop_sweeps_the_collection
 #print axioms LeanDrop.VerifyPayment.OpenSetting.collection_setting
+-- claims of up to five NFTs (LeanDrop.VerifyPayment)
+#print axioms LeanDrop.VerifyPayment.Kept.pays
+#print axioms LeanDrop.VerifyPayment.amounts_of_shares
 -- Handing the collection back (LeanDrop.VerifyHandBack): what a handing back checked and found, that
 -- its call to Metaplex Core and the rest of it leave the drop's account alone, the lengths of its
 -- prefixes among the rest, and whose the collection is after
@@ -551,6 +580,8 @@ import LeanDrop.VerifyReady
 #print axioms LeanDrop.VerifyAddress.openDrop_leaves_its_own_collection
 #print axioms LeanDrop.VerifyHistory.History.collection
 #print axioms LeanDrop.VerifyHistory.History.own_collection
+-- claims of up to five NFTs (LeanDrop.VerifyHistory)
+#print axioms LeanDrop.VerifyHistory.Steps.fits
 -- What a claim asks of Metaplex Core (LeanDrop.VerifyClaimSends), with nothing assumed of Core: the
 -- call its wrapper makes, as lean-svm's `sysInvokeSignedC` is given it; that a transfer writes only
 -- what the runtime lets a called program write, for any System program; a claim around its calls,
@@ -574,6 +605,11 @@ import LeanDrop.VerifyReady
 #print axioms LeanDrop.VerifyClaimSends.onlySystem_modelled
 #print axioms LeanDrop.VerifyClaimSends.onlySystem_refuses_core
 #print axioms LeanDrop.VerifyClaimSends.claim_fails_with_only_system
+-- claims of up to five NFTs, every result (LeanDrop.VerifyClaimSends)
+#print axioms LeanDrop.VerifyClaimSends.Kept.last_call
+#print axioms LeanDrop.VerifyClaimSends.Mints.last_call
+#print axioms LeanDrop.VerifyClaimSends.afterMint_of_writes
+#print axioms LeanDrop.VerifyClaimSends.writes_keep
 -- The NFT a claim leaves, whatever Metaplex Core does (LeanDrop.VerifyNft): a claim reads the asset's
 -- account back after its call and does not go through unless it is the NFT it asked for. So of a
 -- claim that goes through, of either kind, with nothing assumed of Core: the asset's account ends
@@ -584,6 +620,15 @@ import LeanDrop.VerifyReady
 #print axioms LeanDrop.VerifyNft.mint_leaves_the_nft
 #print axioms LeanDrop.VerifyNft.claim_leaves_the_nft
 #print axioms LeanDrop.VerifyNft.claim_leaves_an_nft_of_the_drop
+-- claims of up to five NFTs (LeanDrop.VerifyNft)
+#print axioms LeanDrop.VerifyNft.HasNft.of_frame
+#print axioms LeanDrop.VerifyNft.Kept.nfts
+#print axioms LeanDrop.VerifyNft.Kept.step_nft
+#print axioms LeanDrop.VerifyNft.claim_leaves_nfts_of_the_drop
+#print axioms LeanDrop.VerifyNft.claim_leaves_the_nfts
+#print axioms LeanDrop.VerifyNft.nftName_eq
+#print axioms LeanDrop.VerifyNft.nftUri_eq
+#print axioms LeanDrop.VerifyNft.payAndMint_leaves_the_nft
 -- A drop and its collection over a whole life, with Core as modelled at every step
 -- (LeanDrop.VerifyLife): what is read from a collection's data, and that it is what the model reads
 -- in memory; what an opening leaves, and what a claim and a handing back each do to the two
@@ -649,6 +694,18 @@ import LeanDrop.VerifyReady
 #print axioms LeanDrop.VerifyLife.opening_can_hold
 #print axioms LeanDrop.VerifyLife.claim_step_can_hold
 #print axioms LeanDrop.VerifyLife.handBack_step_can_hold
+-- claims of up to five NFTs, every result (LeanDrop.VerifyLife)
+#print axioms LeanDrop.VerifyLife.ClaimRun.counts
+#print axioms LeanDrop.VerifyLife.ClaimRun.counts_one
+#print axioms LeanDrop.VerifyLife.Life.treasuries
+#print axioms LeanDrop.VerifyLife.OpenRun.treasuries
+#print axioms LeanDrop.VerifyLife.Opening.treasuries
+#print axioms LeanDrop.VerifyLife.extras_eq
+#print axioms LeanDrop.VerifyLife.nameOf_readBytes
+#print axioms LeanDrop.VerifyLife.treasuries_of_history
+#print axioms LeanDrop.VerifyLife.treasuries_readBytes
+#print axioms LeanDrop.VerifyLife.uriOf_readBytes
+-- claims of up to five NFTs (LeanDrop.VerifyLife)
 -- That a good claim goes through (LeanDrop.VerifyReady), with the System program as lean-svm models
 -- it and Metaplex Core as modelled: the other direction of everything above. A transfer the System
 -- program's model lets through; the call to Core that its model accepts, under the world's
@@ -663,6 +720,52 @@ import LeanDrop.VerifyReady
 #print axioms LeanDrop.VerifyReady.checkMinted_goes
 #print axioms LeanDrop.VerifyReady.mint_goes
 #print axioms LeanDrop.VerifyFrame.Layout.order
+-- claims of up to five NFTs (LeanDrop.VerifyFrame)
+#print axioms LeanDrop.VerifyFrame.AssetsFrom.full
+#print axioms LeanDrop.VerifyFrame.AssetsFrom.placed
+#print axioms LeanDrop.VerifyFrame.Kept.first
+#print axioms LeanDrop.VerifyFrame.Kept.mints
+#print axioms LeanDrop.VerifyFrame.Kept.step
+#print axioms LeanDrop.VerifyFrame.Layout.asset_fits
+#print axioms LeanDrop.VerifyFrame.Layout.of_lens
+#print axioms LeanDrop.VerifyFrame.Layout.off_coll
+#print axioms LeanDrop.VerifyFrame.Layout.off_drop
+#print axioms LeanDrop.VerifyFrame.Layout.off_entry
+#print axioms LeanDrop.VerifyFrame.Layout.off_payee
+#print axioms LeanDrop.VerifyFrame.Layout.six_only
+#print axioms LeanDrop.VerifyFrame.ManySetting.one
+#print axioms LeanDrop.VerifyFrame.Sized.mono
+#print axioms LeanDrop.VerifyFrame.Skips.near
+#print axioms LeanDrop.VerifyFrame.Skips.past
+#print axioms LeanDrop.VerifyFrame.assetsFrom_of_frame
+#print axioms LeanDrop.VerifyFrame.claim_adds_k_to_the_receipt
+#print axioms LeanDrop.VerifyFrame.claim_is_k_steps
+#print axioms LeanDrop.VerifyFrame.claim_one
+#print axioms LeanDrop.VerifyFrame.claim_parts
+#print axioms LeanDrop.VerifyFrame.claim_steps
+#print axioms LeanDrop.VerifyFrame.clear_of
+#print axioms LeanDrop.VerifyFrame.collectionFits_of_eq
+#print axioms LeanDrop.VerifyFrame.endOf_full
+#print axioms LeanDrop.VerifyFrame.endOf_le
+#print axioms LeanDrop.VerifyFrame.extras_placed
+#print axioms LeanDrop.VerifyFrame.fixedOf_small
+#print axioms LeanDrop.VerifyFrame.follows_near
+#print axioms LeanDrop.VerifyFrame.isCore_of_frame
+#print axioms LeanDrop.VerifyFrame.layout_extra
+#print axioms LeanDrop.VerifyFrame.layout_first
+#print axioms LeanDrop.VerifyFrame.le_endOf
+#print axioms LeanDrop.VerifyFrame.near_bound
+#print axioms LeanDrop.VerifyFrame.near_bound2
+#print axioms LeanDrop.VerifyFrame.others_length
+#print axioms LeanDrop.VerifyFrame.others_mem
+#print axioms LeanDrop.VerifyFrame.payAndMint_call_of_layout
+#print axioms LeanDrop.VerifyFrame.payAndMint_keeps_lengths
+#print axioms LeanDrop.VerifyFrame.payAndMint_keeps_of_layout
+#print axioms LeanDrop.VerifyFrame.payAndMint_took_of_layout
+#print axioms LeanDrop.VerifyFrame.sameKey_of_frame
+#print axioms LeanDrop.VerifyFrame.sized_of_walk
+#print axioms LeanDrop.VerifyFrame.skips_of_frame
+#print axioms LeanDrop.VerifyFrame.walk_before
 #print axioms LeanDrop.VerifyReady.payStep_goes
 #print axioms LeanDrop.VerifyReady.pays_go
 #print axioms LeanDrop.VerifyReady.payAndMint_goes
@@ -693,3 +796,45 @@ import LeanDrop.VerifyReady
 #print axioms LeanDrop.VerifyReady.the_split_claim_is_ready
 #print axioms LeanDrop.VerifyReady.the_split_claim_pays_both
 #print axioms LeanDrop.VerifyReady.the_split_claim_goes_through
+-- claims of up to five NFTs (LeanDrop.VerifyReady)
+#print axioms LeanDrop.VerifyReady.Geo.off
+#print axioms LeanDrop.VerifyReady.Geo.rd
+#print axioms LeanDrop.VerifyReady.Geo.rd_clear
+#print axioms LeanDrop.VerifyReady.Geo.watched
+#print axioms LeanDrop.VerifyReady.Watched.tail
+#print axioms LeanDrop.VerifyReady.along_after
+#print axioms LeanDrop.VerifyReady.along_good
+#print axioms LeanDrop.VerifyReady.callsKeepLengths_of_model
+#print axioms LeanDrop.VerifyReady.claimStep_any
+#print axioms LeanDrop.VerifyReady.claimTail_of_mints
+#print axioms LeanDrop.VerifyReady.cost_eq
+#print axioms LeanDrop.VerifyReady.good_claim_counts
+#print axioms LeanDrop.VerifyReady.good_claim_leaves_the_nfts
+#print axioms LeanDrop.VerifyReady.inOrder_of_assets
+#print axioms LeanDrop.VerifyReady.inOrder_skips_assets
+#print axioms LeanDrop.VerifyReady.lastFixed_unique
+#print axioms LeanDrop.VerifyReady.len_eq
+#print axioms LeanDrop.VerifyReady.mintCost_eq
+#print axioms LeanDrop.VerifyReady.mintOneMore_goes
+#print axioms LeanDrop.VerifyReady.mints_go
+#print axioms LeanDrop.VerifyReady.nextAsset_of
+#print axioms LeanDrop.VerifyReady.off6_eq
+#print axioms LeanDrop.VerifyReady.payAndMint_made
+#print axioms LeanDrop.VerifyReady.ready_apart_extras
+#print axioms LeanDrop.VerifyReady.ready_distinct_every
+#print axioms LeanDrop.VerifyReady.receiptStep_goes
+#print axioms LeanDrop.VerifyReady.signedSized_spec
+#print axioms LeanDrop.VerifyReady.skipEntries_of_skips
+#print axioms LeanDrop.VerifyReady.the_triple_claim_goes_through
+#print axioms LeanDrop.VerifyReady.the_triple_claim_is_of_three
+#print axioms LeanDrop.VerifyReady.the_triple_claim_is_ready
+#print axioms LeanDrop.VerifyReady.the_triple_claim_mints_three
+-- claims of up to five NFTs, every result (LeanDrop.VerifyReady)
+#print axioms LeanDrop.VerifyReady.payAndMint_made_of
+
+-- claims of up to five NFTs, every result (LeanDrop.VerifyMany)
+#print axioms LeanDrop.VerifyMany.Kept.made
+#print axioms LeanDrop.VerifyMany.assetsFrom_unique
+#print axioms LeanDrop.VerifyMany.manySetting_of_model
+#print axioms LeanDrop.VerifyMany.nftCost_eq
+#print axioms LeanDrop.VerifyMany.skips_unique

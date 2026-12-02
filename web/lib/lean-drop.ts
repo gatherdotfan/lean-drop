@@ -32,6 +32,8 @@ export const DEVNET_PROGRAM = address('WuQm7Zeh8VFtiW8YDbhhx4Tf4nbeZuAaDcQP4Ss6q
 export const DROP_SIZE = 560n;
 /** The most wallets a drop's price can be split among. */
 export const MAX_TREASURIES = 4;
+/** The most NFTs one claim mints. */
+export const MAX_PER_CLAIM = 5;
 /** A wallet's receipt on a drop with a limit per wallet: 8 bytes, owned by the program. */
 export const RECEIPT_SIZE = 8n;
 /** The longest prefixes a drop takes, in bytes of UTF-8. */
@@ -214,6 +216,8 @@ export type ClaimInput = {
   buyer: TransactionSigner;
   /** A new keypair for the NFT's account. It signs the claim and is never needed again. */
   asset: TransactionSigner;
+  /** Up to four more new keypairs, one for each NFT more the claim mints. */
+  moreAssets?: TransactionSigner[];
   /** On a drop with a limit per wallet: whether the buyer's receipt exists already, and the
    * rent-exempt minimum for 8 bytes if it has to be made. */
   receiptExists?: boolean;
@@ -263,6 +267,10 @@ export async function claimInstructions(input: ClaimInput): Promise<Instruction[
         : { address: other.address, role: AccountRole.WRITABLE },
     );
   }
+  // then one new asset for each NFT more
+  const more = input.moreAssets ?? [];
+  if (more.length > MAX_PER_CLAIM - 1) throw new Error(`a claim mints at most ${MAX_PER_CLAIM} NFTs`);
+  for (const extra of more) accounts.push({ address: extra.address, role: AccountRole.WRITABLE_SIGNER, signer: extra });
   instructions.push({ programAddress: program, accounts, data: new Uint8Array([1]) });
   return instructions;
 }
@@ -366,9 +374,11 @@ export function splitOf(drop: Drop): { address: Address; amount: bigint }[] {
   return [{ address: drop.treasury, amount: first }, ...others];
 }
 
-/** Whether a claim can go through at `now` (seconds since 1970), by the drop's own rules. */
-export function claimable(drop: Drop, now: bigint): { ok: true } | { ok: false; why: string } {
+/** Whether a claim of `count` NFTs can go through at `now` (seconds since 1970), by the drop's own
+ * rules. */
+export function claimable(drop: Drop, now: bigint, count = 1): { ok: true } | { ok: false; why: string } {
   if (drop.minted >= drop.cap) return { ok: false, why: ERRORS[6001]! };
+  if (drop.minted + BigInt(count) > drop.cap) return { ok: false, why: `Only ${drop.cap - drop.minted} left.` };
   if (drop.start !== 0n && now < drop.start) return { ok: false, why: ERRORS[6003]! };
   if (drop.stop !== 0n && now >= drop.stop) return { ok: false, why: ERRORS[6004]! };
   return { ok: true };

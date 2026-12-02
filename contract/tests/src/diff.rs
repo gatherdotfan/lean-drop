@@ -327,13 +327,23 @@ impl World {
                 }
             }
         }
-        let ix = claim_ix_for(&self.c, &d, &buyer, &asset.pubkey());
+        let mut ix = claim_ix_for(&self.c, &d, &buyer, &asset.pubkey());
         // sometimes someone has sent lamports to the new asset's address
         if rng.below(8) == 0 {
             self.c.svm.set_account(asset.pubkey(), Account { lamports: 1 + rng.below(SOL), ..Default::default() }).unwrap();
         }
         self.pool.push(asset.pubkey());
         self.keys.insert(asset.pubkey(), asset);
+        // one claim in three mints more than one NFT: up to five, and now and then six, one too many
+        if rng.below(3) == 0 {
+            let more = if rng.below(10) == 0 { 5 } else { 1 + rng.below(4) as usize };
+            for _ in 0..more {
+                let extra = Keypair::new();
+                ix.accounts.push(AccountMeta::new(extra.pubkey(), true));
+                self.pool.push(extra.pubkey());
+                self.keys.insert(extra.pubkey(), extra);
+            }
+        }
         ix
     }
 
@@ -580,6 +590,9 @@ fn compare(w: &mut World, model: &mut Model, ix: Instruction, what: &str, t: &mu
         .collect();
     let differ = |t: &mut Tally, why: String| {
         t.differ += 1;
+        if std::env::var("DIFF_VERBOSE").is_ok() {
+            eprintln!("DIFFER {what}: {why}\n      its accounts: {}", described.join(" | "));
+        }
         if t.first.is_empty() {
             t.first = format!("{what}: {why}\n      its accounts: {}", described.join(" | "));
         }

@@ -29,7 +29,7 @@ everything the theorems about that one instruction assume, written out as a stru
   `CoreModelled r` and `DistinctAccounts` of its six accounts: what
   `openDrop_makes_the_collection`, `openDrop_leaves_text_prefixes` and
   `openDrop_leaves_its_own_collection` take.
-* `ClaimRun`: a claim, from a world to a world, making an NFT. It carries `Setting`,
+* `ClaimRun`: a claim, from a world to a world, making one to five NFTs. It carries `Setting`,
   `SystemModelled`, `CoreModelled r` and `DistinctAccounts` of its eight accounts. The state
   it begins in has the world's drop bytes in the drop's account, and exactly the world's collection
   data in the account its checks found as the collection.
@@ -692,8 +692,8 @@ the collection has room for its counts (`LeanDrop.VerifyCore.CollectionFits`). N
 the collection's account is Core's: the model does not go through otherwise
 (`ClaimRun.collection_was_cores`). -/
 structure ClaimRun (r : UInt64) (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
-    (ixLen : UInt64) (s s' : SvmState) (c : ClaimAccounts) (sp : Splits) (w : World) (nft : Nft)
-    (w' : World) : Prop where
+    (ixLen : UInt64) (s s' : SvmState) (c : ClaimAccounts) (sp : Splits) (w : World)
+    (nfts : List Nft) (w' : World) : Prop where
   /-- the claim went through -/
   ran : claim a0 n progId ixPtr ixLen s = .ok () s'
   /-- with the checks it passed (`claimAccounts_ok`) -/
@@ -721,16 +721,20 @@ structure ClaimRun (r : UInt64) (a0 : AccountView) (n : UInt64) (progId ixPtr : 
   drop_after : w'.drop = s'.readBytes (AccountView.dataPtr c.drop) 560
   /-- and the collection's account holds `w'.coll` -/
   coll_after : w'.coll = dataOf s' c.collection
-  /-- the buyer's address -/
-  buyer : nft.buyer = s.readBytes (AccountView.keyPtr c.buyer) 32
-  /-- and what the asset's account holds when the claim ends -/
-  asset : nft.data = dataOf s' c.asset
+  /-- and the NFTs it made, one to five: one at its sixth account and one at each new asset its checks
+  found past all its other accounts (`LeanDrop.VerifyWrites.ExtrasChecked`), as many as it was given
+  accounts past those of a claim of one (`LeanDrop.VerifyWrites.fixedOf`), in order; each the buyer's
+  address and what the asset's account holds when the claim ends -/
+  made : ∃ xs : List AccountView, xs.length = (n - fixedOf s c).toNat ∧
+    (xs ≠ [] → ExtrasChecked s c n xs) ∧
+    nfts = (c.asset :: xs).map (fun A =>
+      ({ buyer := s.readBytes (AccountView.keyPtr c.buyer) 32, data := dataOf s' A } : Nft))
 
-/-- **A claim went through from `w` to `w'` and made `nft`**: there is such a run, at some rent. -/
-def Claiming (w : World) (nft : Nft) (w' : World) : Prop :=
+/-- **A claim went through from `w` to `w'` and made `nfts`**: there is such a run, at some rent. -/
+def Claiming (w : World) (nfts : List Nft) (w' : World) : Prop :=
   ∃ (r : UInt64) (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : UInt64)
     (s s' : SvmState) (c : ClaimAccounts) (sp : Splits),
-    ClaimRun r a0 n progId ixPtr ixLen s s' c sp w nft w'
+    ClaimRun r a0 n progId ixPtr ixLen s s' c sp w nfts w'
 
 /-- **A handing back went through, on the machine
 `LeanDrop.VerifyCore.handBack_changes_only_the_authority` is about, from the world `w` to the world
@@ -788,9 +792,10 @@ the head of this file. -/
 inductive Life (w0 : World) : Bool → List Nft → World → Prop
   /-- an opening went through, and left `w0` -/
   | opened : Opening w0 → Life w0 false [] w0
-  /-- and then, the two accounts holding `w`, a claim went through, made `nft` and left `w'` -/
-  | claimed {k : Bool} {ns : List Nft} {w w' : World} {nft : Nft} :
-      Life w0 k ns w → Claiming w nft w' → Life w0 k (ns ++ [nft]) w'
+  /-- and then, the two accounts holding `w`, a claim went through, made `nfts` (one to five) and left
+  `w'` -/
+  | claimed {k : Bool} {ns : List Nft} {w w' : World} {nfts : List Nft} :
+      Life w0 k ns w → Claiming w nfts w' → Life w0 k (ns ++ nfts) w'
   /-- or a handing back went through and left `w'` -/
   | handedBack {k : Bool} {ns : List Nft} {w w' : World} :
       Life w0 k ns w → HandingBack w w' → Life w0 true ns w'
@@ -948,6 +953,17 @@ theorem OpenRun.authority_is_the_drop's (h : OpenRun r a0 progId ixPtr ixLen s s
   exact hk ⟨by omega, ⟨by omega, Or.inr (by omega)⟩, ⟨by omega, Or.inr (by omega)⟩,
     ⟨p1, by omega⟩⟩
 
+/-- **A drop an opening leaves has one to four treasuries**: the count at byte 452 of its data
+(`offTreasuries`), of the split it records, which is one it can pay
+(`LeanDrop.VerifyText.openDrop_records_a_split`). -/
+theorem OpenRun.treasuries (h : OpenRun r a0 progId ixPtr ixLen s s' o w) :
+    1 ≤ byteAt w.drop 452 ∧ byteAt w.drop 452 ≤ 4 := by
+  obtain ⟨o', ho', hk⟩ := VerifyText.openDrop_records_a_split a0 progId ixPtr ixLen s s' h.ran
+  obtain rfl := openChecked_unique h.checked ho'
+  have hsplit := hk h.setting h.call_setting h.system h.data_after
+  rw [h.drop, byteAt_readBytes s' _ 560 452 (by omega)]
+  exact ⟨hsplit.split.1, hsplit.split.2.1⟩
+
 end opening
 
 /-! ## What a claim does -/
@@ -997,47 +1013,124 @@ theorem nftOf_of_terms {b b' : List UInt8} (h : terms b = terms b') (owner : Lis
 section claim
 
 variable {r : UInt64} {a0 : AccountView} {n : UInt64} {progId ixPtr : Ptr} {ixLen : UInt64}
-  {s s' : SvmState} {c : ClaimAccounts} {sp : Splits} {w w' : World} {nft : Nft}
+  {s s' : SvmState} {c : ClaimAccounts} {sp : Splits} {w w' : World} {nfts : List Nft}
+
+/-- The name of the drop's NFT numbered `k` (`LeanDrop.VerifyNft.nameOf`), said of the drop's bytes:
+the name prefix they record and `k` in decimal. -/
+theorem nameOf_readBytes (s : SvmState) (d : UInt64) (hl : Lengths s d) (k : Nat) :
+    VerifyNft.nameOf s d k = namePrefix (s.readBytes d 560) ++ decimal k := by
+  have hn : (s.mem (d + UInt64.ofNat 9)).toNat ≤ 32 := hl.name
+  have e9 := byteAt_readBytes s d 560 9 (by omega)
+  have en : ((s.readBytes d 560).drop 112).take (s.mem (d + UInt64.ofNat 9)).toNat
+      = s.readBytes (d + UInt64.ofNat 112) (s.mem (d + UInt64.ofNat 9)).toNat := by
+    rw [drop_readBytes s d (by omega), take_readBytes _ _ (by omega)]
+  unfold namePrefix
+  rw [e9, en]
+  rfl
+
+/-- And its URI (`LeanDrop.VerifyNft.uriOf`): the URI prefix, `k` and `.json`. -/
+theorem uriOf_readBytes (s : SvmState) (d : UInt64) (hl : Lengths s d) (k : Nat) :
+    VerifyNft.uriOf s d k = uriPrefix (s.readBytes d 560) ++ decimal k ++ dotJson := by
+  have hu : (s.mem (d + UInt64.ofNat 10)).toNat ≤ 128 := hl.uri
+  have e10 := byteAt_readBytes s d 560 10 (by omega)
+  have eu : ((s.readBytes d 560).drop 144).take (s.mem (d + UInt64.ofNat 10)).toNat
+      = s.readBytes (d + UInt64.ofNat 144) (s.mem (d + UInt64.ofNat 10)).toNat := by
+    rw [drop_readBytes s d (by omega), take_readBytes _ _ (by omega)]
+  unfold uriPrefix
+  rw [e10, eu]
+  rfl
+
+/-- The count of a drop's treasuries, in a claim's input, as its bytes have it. -/
+theorem treasuries_readBytes (s : SvmState) (c : ClaimAccounts) :
+    byteAt (s.readBytes (AccountView.dataPtr c.drop) 560) 452
+      = (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toNat :=
+  byteAt_readBytes s _ 560 452 (by omega)
+
+/-- The new assets a claim's checks found are one list: of two with as many as the claim's accounts
+past those of a claim of one, each found so when there are any, they are the same. -/
+theorem extras_eq {s : SvmState} {c : ClaimAccounts} {n : UInt64} {xs ys : List AccountView}
+    (hx : xs.length = (n - fixedOf s c).toNat) (hy : ys.length = (n - fixedOf s c).toNat)
+    (ex : xs ≠ [] → ExtrasChecked s c n xs) (ey : ys ≠ [] → ExtrasChecked s c n ys) : xs = ys := by
+  by_cases h0 : xs = []
+  · subst h0
+    exact (List.length_eq_zero_iff.mp (by rw [hy, ← hx]; rfl)).symm
+  · have h1 : ys ≠ [] := fun e => h0 (List.length_eq_zero_iff.mp (by rw [hx, ← hy, e]; rfl))
+    exact (ex h0).unique (ey h1)
 
 /-- The collection's entry, in a claim's input, does not run off the end of the address space. -/
-theorem ClaimRun.collection_in_range (h : ClaimRun r a0 n progId ixPtr ixLen s s' c sp w nft w') :
+theorem ClaimRun.collection_in_range (h : ClaimRun r a0 n progId ixPtr ixLen s s' c sp w nfts w') :
     c.collection.toNat + 88 + lenOf s c.collection < 2 ^ 64 := by
   have L := layout h.checked h.split h.setting
   have l5 := L.asset
   have hlt := c.asset.toNat_lt
   omega
 
-/-- **What a claim leaves, with Core as modelled** (`LeanDrop.VerifyCore.Minted`), of a claim on a
-drop whose lengths fit and a collection whose data has room for its counts: what
-`LeanDrop.VerifyCore.claim_mints` proves, its two hypotheses about what the accounts hold being met
-by the world the claim begins with. Every claim of a life is such a claim (`Life.fits`,
-`Life.room`). -/
-theorem ClaimRun.mints (h : ClaimRun r a0 n progId ixPtr ixLen s s' c sp w nft w')
-    (hf : Fits w.drop) (hr : HasRoom w.coll) : Minted r s s' c sp := by
+/-- **What a claim leaves, with Core as modelled** (`LeanDrop.VerifyCore.Minted`, of the NFTs it
+made), of a claim on a drop whose lengths fit, with one to four treasuries, and a collection whose
+data has room for its counts: what `LeanDrop.VerifyCore.claim_mints` proves, its hypotheses about
+what the accounts hold being met by the world the claim begins with. Every claim of a life is such a
+claim (`Life.fits`, `Life.treasuries`, `Life.room`). -/
+theorem ClaimRun.mints (h : ClaimRun r a0 n progId ixPtr ixLen s s' c sp w nfts w')
+    (hf : Fits w.drop) (htr : 1 ≤ byteAt w.drop 452 ∧ byteAt w.drop 452 ≤ 4) (hr : HasRoom w.coll) :
+    ∃ xs : List AccountView, xs.length = (n - fixedOf s c).toNat ∧
+      (xs ≠ [] → ExtrasChecked s c n xs) ∧
+      nfts = (c.asset :: xs).map (fun A =>
+        ({ buyer := s.readBytes (AccountView.keyPtr c.buyer) 32, data := dataOf s' A } : Nft)) ∧
+      Minted r s s' c sp xs := by
+  obtain ⟨xs, hlen, hEC, hnfts⟩ := h.made
   obtain ⟨c', hc', hm⟩ := VerifyCore.claim_mints r a0 n progId ixPtr ixLen s s' h.ran
   obtain rfl := claimChecked_unique h.checked hc'
-  refine hm sp h.split h.setting ((fits_readBytes s _).mp ?_) h.system h.core h.distinct
-    ((hasRoom_iff_collectionFits h.collection_in_range).mp ?_)
-  · rw [← h.drop_before]; exact hf
-  · rw [← h.coll_before]; exact hr
+  rw [h.drop_before, treasuries_readBytes] at htr
+  obtain ⟨ys, hys, hEC', M⟩ := hm sp h.split h.setting ((fits_readBytes s _).mp (by
+      rw [← h.drop_before]; exact hf)) (Or.inr htr) h.system h.core h.distinct
+    ((hasRoom_iff_collectionFits h.collection_in_range).mp (by rw [← h.coll_before]; exact hr))
+  obtain rfl := extras_eq hys hlen hEC' hEC
+  exact ⟨ys, hys, hEC', hnfts, M⟩
+
+/-- **A claim of a life mints as many as it made NFTs**: one more than the new assets its checks
+found past its first, and the drop counts them (`LeanDrop.VerifyFrame.claim_is_k_steps`). -/
+theorem ClaimRun.counts (h : ClaimRun r a0 n progId ixPtr ixLen s s' c sp w nfts w')
+    (hf : Fits w.drop) (htr : 1 ≤ byteAt w.drop 452 ∧ byteAt w.drop 452 ≤ 4) (hr : HasRoom w.coll) :
+    minted w'.drop = minted w.drop + nfts.length := by
+  obtain ⟨xs, hlen, -, hnfts, -⟩ := h.mints hf htr hr
+  obtain ⟨c', hc', hk⟩ := claim_is_k_steps a0 n progId ixPtr ixLen s s' h.ran
+  obtain rfl := claimChecked_unique h.checked hc'
+  have hl : Lengths s (AccountView.dataPtr c.drop) :=
+    (fits_readBytes s _).mp (by rw [← h.drop_before]; exact hf)
+  rw [h.drop_before, treasuries_readBytes] at htr
+  have hMS := VerifyMany.manySetting_of_model (n := n) (Or.inr htr) h.core
+    (h.checked.authority_is_not_the_buyer h.distinct)
+    ((hasRoom_iff_collectionFits h.collection_in_range).mp (by rw [← h.coll_before]; exact hr))
+  obtain ⟨-, -, -, h2, -, -⟩ := hk sp h.split h.setting hl hMS (Or.inl h.system)
+  rw [hnfts, List.length_map, List.length_cons, hlen, h.drop_after, h.drop_before, minted_readBytes,
+    minted_readBytes]
+  exact h2
+
+/-- A claim of a life that made one NFT mints one more (`ClaimRun.counts`). -/
+theorem ClaimRun.counts_one (h : ClaimRun r a0 n progId ixPtr ixLen s s' c sp w nfts w')
+    (hf : Fits w.drop) (htr : 1 ≤ byteAt w.drop 452 ∧ byteAt w.drop 452 ≤ 4) (hr : HasRoom w.coll)
+    (h1 : nfts.length = 1) : minted w'.drop = minted w.drop + 1 := by
+  rw [h.counts hf htr hr, h1]
 
 /-- **The collection a claim was given was Core's, and a collection.** This is not assumed of a
 step: the model of Core does not go through otherwise. -/
-theorem ClaimRun.collection_was_cores (h : ClaimRun r a0 n progId ixPtr ixLen s s' c sp w nft w')
-    (hf : Fits w.drop) (hr : HasRoom w.coll) :
-    IsCore s (AccountView.ownerPtr c.collection) ∧ s.mem (AccountView.dataPtr c.collection) = 5 :=
-  (h.mints hf hr).collection_was_cores
+theorem ClaimRun.collection_was_cores (h : ClaimRun r a0 n progId ixPtr ixLen s s' c sp w nfts w')
+    (hf : Fits w.drop) (htr : 1 ≤ byteAt w.drop 452 ∧ byteAt w.drop 452 ≤ 4) (hr : HasRoom w.coll) :
+    IsCore s (AccountView.ownerPtr c.collection) ∧ s.mem (AccountView.dataPtr c.collection) = 5 := by
+  obtain ⟨_, -, -, -, M⟩ := h.mints hf htr hr
+  exact M.collection_was_cores
 
-/-- **What a claim does to the two accounts.** Of a claim on a drop whose lengths fit and a
-collection whose data has room for its counts: it is a claim of a history
+/-- **What a claim does to the two accounts.** Of a claim on a drop whose lengths fit, with one to
+four treasuries, and a collection whose data has room for its counts: it is a claim of a history
 (`LeanDrop.VerifyHistory.Claims`); it changes nothing of the collection's data but its two counts,
-nor how long that data is; and each of the two counts is one more. -/
-theorem ClaimRun.step (h : ClaimRun r a0 n progId ixPtr ixLen s s' c sp w nft w')
-    (hf : Fits w.drop) (hr : HasRoom w.coll) :
+nor how long that data is; and each of the two counts is more by the number of NFTs it made. -/
+theorem ClaimRun.step (h : ClaimRun r a0 n progId ixPtr ixLen s s' c sp w nfts w')
+    (hf : Fits w.drop) (htr : 1 ≤ byteAt w.drop 452 ∧ byteAt w.drop 452 ≤ 4) (hr : HasRoom w.coll) :
     Claims w.drop w'.drop ∧
     SameOutside (countsOffset w.coll) (countsOffset w.coll + 8) w'.coll w.coll ∧
-    everMinted w'.coll = everMinted w.coll + 1 ∧ nowHeld w'.coll = nowHeld w.coll + 1 := by
-  have M := h.mints hf hr
+    everMinted w'.coll = everMinted w.coll + nfts.length ∧
+    nowHeld w'.coll = nowHeld w.coll + nfts.length := by
+  obtain ⟨xs, hlen, -, hnfts, M⟩ := h.mints hf htr hr
   have hnw := h.collection_in_range
   have hr' : HasRoom (dataOf s c.collection) := by rw [← h.coll_before]; exact hr
   have hroom : 41 + nameLength (dataOf s c.collection) + uriLength (dataOf s c.collection) + 8
@@ -1067,9 +1160,14 @@ theorem ClaimRun.step (h : ClaimRun r a0 n progId ixPtr ixLen s s' c sp w nft w'
       = collCounts s (AccountView.dataPtr c.collection) := by
     obtain ⟨-, -, e⟩ := reads_in_memory hnw' (by rw [eco.1, hlen']; omega)
     rw [e, ec, eco.2.2]
-  rw [h.coll_after, h.coll_before, h.drop_after, h.drop_before]
+  have hk : nfts.length = xs.length + 1 := by rw [hnfts, List.length_map, List.length_cons]
+  rw [h.drop_before, treasuries_readBytes] at htr
+  have hMS := VerifyMany.manySetting_of_model (n := n) (Or.inr htr) h.core
+    (h.checked.authority_is_not_the_buyer h.distinct)
+    ((hasRoom_iff_collectionFits h.collection_in_range).mp (by rw [← h.coll_before]; exact hr))
+  rw [h.coll_after, h.coll_before, h.drop_after, h.drop_before, hk]
   refine ⟨⟨a0, n, progId, ixPtr, ixLen, s, s', c, sp, h.ran, h.checked, h.split, h.setting,
-    Or.inl h.system, rfl, rfl⟩, hsame, ?_, ?_⟩
+    hMS, Or.inl h.system, rfl, rfl⟩, hsame, ?_, ?_⟩
   · rw [m1', ec', M.minted, m1]
   · rw [m2', ec', M.held, m2]
 
@@ -1084,7 +1182,9 @@ Core, the room for the collection's counts, or `DistinctAccounts`. -/
 theorem claim_leaves_nftOf {a0 : AccountView} {n : UInt64} {progId ixPtr : Ptr} {ixLen : UInt64}
     {s s' : SvmState} {c : ClaimAccounts} {sp : Splits} (h : claim a0 n progId ixPtr ixLen s = .ok () s')
     (hc : ClaimChecked s a0 progId c) (hsp : SplitChecked s c sp) (hs : Setting s c sp)
-    (hsys : SystemModelled s ∨ VerifyNft.NoTransfer s c sp)
+    (hmany : ManySetting s c n)
+    (hsys : SystemModelled s ∨ (n = fixedOf s c ∧ VerifyNft.NoTransfer s c sp) ∨
+      (s.readU64 (AccountView.dataPtr c.drop + offPrice) = 0 ∧ NoSweep s c n))
     (hf : Fits (s.readBytes (AccountView.dataPtr c.drop) 560)) :
     IsCore s' (AccountView.ownerPtr c.asset) ∧
     dataOf s' c.asset = nftOf (s.readBytes (AccountView.dataPtr c.drop) 560)
@@ -1093,30 +1193,31 @@ theorem claim_leaves_nftOf {a0 : AccountView} {n : UInt64} {progId ixPtr : Ptr} 
   obtain ⟨c', hc', k⟩ := VerifyNft.claim_leaves_the_nft a0 n progId ixPtr ixLen s s' h
   obtain rfl := claimChecked_unique hc hc'
   have hl : Lengths s (AccountView.dataPtr c.drop) := (fits_readBytes s _).mp hf
-  obtain ⟨hown, hlen, hdata⟩ := k sp hsp hs hl hsys
+  obtain ⟨hown, hlen, hdata⟩ := k sp hsp hs hl hmany hsys
   refine ⟨hown, ?_⟩
   unfold dataOf nftOf
   rw [hlen, hdata, VerifyAddress.recordedCollection_readBytes,
     ← sameKey_bytes hc.collection_recorded, nftName_readBytes s _ hl, nftUri_readBytes s _ hl]
 
-/-- **The NFT a claim makes.** Of a claim on a drop whose lengths fit and a collection whose data
-has room for its counts, with Core as modelled: the asset's account is Core's when the claim ends,
-and its data, all of it, is the NFT of the drop the claim began with (`nftOf`: owned by the buyer, in
-the collection the drop records, named and with a URI by the drop's prefixes) with the number the
-drop has minted when the claim ends. And the account the claim was given as the drop's authority is
-at the address the collection had as its update authority.
+/-- **The NFTs a claim makes.** Of a claim on a drop whose lengths fit, with one to four treasuries,
+and a collection whose data has room for its counts, with Core as modelled: the first new asset's
+account is Core's when the claim ends; the data of each NFT the claim made, all of it, the one in
+place `i` counting from 0, is the NFT of the drop the claim began with (`nftOf`: owned by the buyer,
+in the collection the drop records, named and with a URI by the drop's prefixes) numbered `i + 1`
+past what the drop had minted; the drop counts them all; and the account the claim was given as the
+drop's authority is at the address the collection had as its update authority.
 
-(The first two of these, that the account is Core's and what its data is, hold without the model:
-`claim_leaves_nftOf`. They are derived here from `LeanDrop.VerifyCore.Minted` as before.) -/
-theorem ClaimRun.makes (h : ClaimRun r a0 n progId ixPtr ixLen s s' c sp w nft w')
-    (hf : Fits w.drop) (hr : HasRoom w.coll) :
+(That each account is Core's and what its data is hold without the model:
+`LeanDrop.VerifyNft.claim_leaves_the_nfts`. They are derived here from `LeanDrop.VerifyCore.Minted`.) -/
+theorem ClaimRun.makes (h : ClaimRun r a0 n progId ixPtr ixLen s s' c sp w nfts w')
+    (hf : Fits w.drop) (htr : 1 ≤ byteAt w.drop 452 ∧ byteAt w.drop 452 ≤ 4) (hr : HasRoom w.coll) :
     IsCore s' (AccountView.ownerPtr c.asset) ∧
-    nft.data = nftOf w.drop nft.buyer (minted w'.drop) ∧
-    minted w'.drop = minted w.drop + 1 ∧
+    (∀ (i : Nat) (hi : i < nfts.length),
+      (nfts[i]'hi).data = nftOf w.drop (nfts[i]'hi).buyer (minted w.drop + 1 + i)) ∧
+    minted w'.drop = minted w.drop + nfts.length ∧
     s.readBytes (AccountView.keyPtr c.auth) 32 = updateAuthority w.coll := by
-  have M := h.mints hf hr
-  obtain ⟨hclaims, -, -, -⟩ := h.step hf hr
-  obtain ⟨hcount, -, -⟩ := hclaims.counts
+  have hcount := h.counts hf htr hr
+  obtain ⟨xs, hlen, -, hnfts, M⟩ := h.mints hf htr hr
   have hl : Lengths s (AccountView.dataPtr c.drop) := by
     refine (fits_readBytes s _).mp ?_
     rw [← h.drop_before]; exact hf
@@ -1129,11 +1230,21 @@ theorem ClaimRun.makes (h : ClaimRun r a0 n progId ixPtr ixLen s s' c sp w nft w
     rw [h.coll_before] at this
     unfold HasRoom countsOffset at this
     rwa [dataOf_length] at this
-  refine ⟨M.owner, ?_, hcount, ?_⟩
-  · rw [h.asset, h.buyer]
-    unfold dataOf nftOf
-    rw [M.len, M.data, ecoll, hcount, nftName_readBytes s _ hl, nftUri_readBytes s _ hl,
-      ← h.drop_before]
+  have hm : minted w.drop = (s.readU64 (AccountView.dataPtr c.drop + offMinted)).toNat := by
+    rw [h.drop_before, minted_readBytes]
+  refine ⟨M.owner, fun i hi => ?_, hcount, ?_⟩
+  · subst hnfts
+    simp only [List.getElem_map]
+    cases i with
+    | zero =>
+      simp only [List.getElem_cons_zero, Nat.add_zero]
+      unfold dataOf nftOf
+      rw [M.len, M.data, ecoll, nftName_readBytes s _ hl, nftUri_readBytes s _ hl, ← h.drop_before]
+    | succ i =>
+      simp only [List.getElem_cons_succ]
+      obtain ⟨-, elen, edata⟩ := M.extras i (by simpa using hi)
+      unfold dataOf nftOf
+      rw [elen, edata, ecoll, nameOf_readBytes s _ hl, uriOf_readBytes s _ hl, ← h.drop_before, hm]
   · rw [h.coll_before, updateAuthority_dataOf (by omega)]
     exact sameKey_bytes M.authority
 
@@ -1231,6 +1342,21 @@ section life
 
 variable {w0 w : World} {k : Bool} {ns : List Nft}
 
+/-- An opening leaves a drop with one to four treasuries (`OpenRun.treasuries`). -/
+theorem Opening.treasuries {w0 : World} (h : Opening w0) :
+    1 ≤ byteAt w0.drop 452 ∧ byteAt w0.drop 452 ≤ 4 := by
+  obtain ⟨r, a0, progId, ixPtr, ixLen, s, s', o, run⟩ := h
+  exact run.treasuries
+
+/-- And it keeps that count through its history (`History.byte`: byte 452 is not one of the two
+counts). -/
+theorem treasuries_of_history {w0 w : World} (hh : History w0.drop w.drop) (ho : Opening w0) :
+    1 ≤ byteAt w.drop 452 ∧ byteAt w.drop 452 ≤ 4 := by
+  have e : byteAt w.drop 452 = byteAt w0.drop 452 := by
+    unfold byteAt; rw [hh.byte 452 (Or.inr (by omega))]
+  rw [e]
+  exact ho.treasuries
+
 /-- Everything below, by one induction: each needs some of the others to get through a step. -/
 theorem Life.invariant (h : Life w0 k ns w) :
     History w0.drop w.drop ∧ HasRoom w.coll ∧ SameBut w.coll w0.coll ∧
@@ -1247,9 +1373,10 @@ theorem Life.invariant (h : Life w0 k ns w) :
   | claimed hl hc ih =>
     obtain ⟨hist, hroom, hsame, hm, hh, ha0, ha1⟩ := ih
     obtain ⟨r, a0, n, progId, ixPtr, ixLen, s, s', c, sp, run⟩ := hc
-    obtain ⟨hclaims, hout, m1, m2⟩ := run.step hist.fits hroom
+    have htr := treasuries_of_history hist hl.opening
+    obtain ⟨hclaims, hout, m1, m2⟩ := run.step hist.fits htr hroom
     have hauth := hout.authority
-    rw [m1, m2, hm, hh, hclaims.counts.1, hauth]
+    rw [m1, m2, hm, hh, run.counts hist.fits htr hroom, hauth]
     exact ⟨hist.claimed hclaims, hout.of_counts.hasRoom hroom, hout.of_counts.trans hsame, rfl, rfl,
       ha0, ha1⟩
   | handedBack hl hb ih =>
@@ -1275,6 +1402,11 @@ theorem Life.history (h : Life w0 k ns w) : History w0.drop w.drop := h.invarian
 /-- So the lengths a drop records for its prefixes fit, at every point of a life: what
 `LeanDrop.VerifyCore.claim_mints` takes as `LeanDrop.VerifyNames.Lengths`. -/
 theorem Life.fits (h : Life w0 k ns w) : Fits w.drop := h.history.fits
+
+/-- And the drop has one to four treasuries, at every point of a life: what
+`LeanDrop.VerifyCore.claim_mints` takes of a claim of more than one NFT. -/
+theorem Life.treasuries (h : Life w0 k ns w) : 1 ≤ byteAt w.drop 452 ∧ byteAt w.drop 452 ≤ 4 :=
+  treasuries_of_history h.history h.opening
 
 /-! ### (b) The counts agree -/
 
@@ -1493,35 +1625,37 @@ theorem Life.number_made (h : Life w0 k ns w) : ns.length = minted w.drop := by
     rfl
   | claimed hl hc ih =>
     obtain ⟨r, a0, n, progId, ixPtr, ixLen, s, s', c, sp, run⟩ := hc
-    obtain ⟨-, -, h3, -⟩ := run.makes hl.fits hl.room
-    rw [List.length_append, List.length_singleton, ih, h3]
+    obtain ⟨-, -, h3, -⟩ := run.makes hl.fits hl.treasuries hl.room
+    rw [List.length_append, ih, h3]
   | handedBack hl hb ih =>
     obtain ⟨r, a0, progId, s, s', b, run⟩ := hb
     rw [(run.step hl.room.authority_within).1.same]
     exact ih
 
-/-- **The NFT a claim of a life makes.** Of a claim that went through from the world a life had
-reached, with Core as modelled: the asset's account is Core's when the claim ends; its data, all of
-it, is the NFT of the drop as it opened (`nftOf`: an asset owned by the buyer, in the collection the
-drop recorded when it opened, named the name prefix it opened with and the NFT's number, with the URI
-prefix, the number and `.json` as its URI); the number is what the drop has minted when the claim
-ends, which is one more than when it began, and is how many NFTs the life has then made; and the
+/-- **The NFTs a claim of a life makes.** Of a claim that went through from the world a life had
+reached, with Core as modelled: its first new asset's account is Core's when the claim ends; the data
+of each NFT it made, all of it, the one in place `i` counting from 0, is the NFT of the drop as it
+opened (`nftOf`: an asset owned by the buyer, in the collection the drop recorded when it opened,
+named the name prefix it opened with and the NFT's number, with the URI prefix, the number and
+`.json` as its URI) numbered `i + 1` past how many NFTs the life had made; the drop has minted, when
+the claim ends, as many more as the claim made, and as many as the life has then made; and the
 account the claim was given as the drop's authority is at the address the collection then had as its
 update authority.
 
 `LeanDrop.VerifyCore.Minted` says the rest, of the lamports and of every other byte
-(`ClaimRun.mints`, with `Life.fits` and `Life.room`). -/
+(`ClaimRun.mints`, with `Life.fits`, `Life.treasuries` and `Life.room`). -/
 theorem ClaimRun.nft {r : UInt64} {a0 : AccountView} {n : UInt64} {progId ixPtr : Ptr}
-    {ixLen : UInt64} {s s' : SvmState} {c : ClaimAccounts} {w' : World} {nft : Nft}
-    (hc : ClaimRun r a0 n progId ixPtr ixLen s s' c sp w nft w') (h : Life w0 k ns w) :
+    {ixLen : UInt64} {s s' : SvmState} {c : ClaimAccounts} {w' : World} {nfts : List Nft}
+    (hc : ClaimRun r a0 n progId ixPtr ixLen s s' c sp w nfts w') (h : Life w0 k ns w) :
     IsCore s' (AccountView.ownerPtr c.asset) ∧
-    nft.data = nftOf w0.drop nft.buyer (minted w'.drop) ∧
-    minted w'.drop = minted w.drop + 1 ∧
-    minted w'.drop = ns.length + 1 ∧
+    (∀ (i : Nat) (hi : i < nfts.length),
+      (nfts[i]'hi).data = nftOf w0.drop (nfts[i]'hi).buyer (ns.length + 1 + i)) ∧
+    minted w'.drop = minted w.drop + nfts.length ∧
+    minted w'.drop = ns.length + nfts.length ∧
     s.readBytes (AccountView.keyPtr c.auth) 32 = updateAuthority w.coll := by
-  obtain ⟨h1, h2, h3, h4⟩ := hc.makes h.fits h.room
-  refine ⟨h1, ?_, h3, ?_, h4⟩
-  · rw [h2]
+  obtain ⟨h1, h2, h3, h4⟩ := hc.makes h.fits h.treasuries h.room
+  refine ⟨h1, fun i hi => ?_, h3, ?_, h4⟩
+  · rw [h2 i hi, h.number_made]
     exact nftOf_of_terms h.history.terms _ _
   · rw [h3, h.number_made]
 
@@ -1540,24 +1674,19 @@ theorem Life.nfts (h : Life w0 k ns w) :
     | opened ho =>
       intro i nft hi
       simp at hi
-    | @claimed k ns w w' nft hl hc ih =>
+    | @claimed k ns w w' nfts hl hc ih =>
       obtain ⟨r, a0, n, progId, ixPtr, ixLen, s, s', c, sp, run⟩ := hc
-      obtain ⟨-, hdata, -, hnum, -⟩ := run.nft hl
+      obtain ⟨-, hdata, -, -, -⟩ := run.nft hl
       intro i x hi
       by_cases hlt : i < ns.length
       · rw [List.getElem?_append_left hlt] at hi
         exact ih i x hi
       · rw [List.getElem?_append_right (by omega)] at hi
-        obtain ⟨j, hj⟩ : ∃ j, i - ns.length = j := ⟨_, rfl⟩
-        rw [hj] at hi
-        cases j with
-        | zero =>
-          simp only [List.getElem?_cons_zero, Option.some.injEq] at hi
-          subst hi
-          have e : i + 1 = minted w'.drop := by omega
-          rw [e]
-          exact hdata
-        | succ j => simp at hi
+        obtain ⟨hj, hx⟩ := List.getElem?_eq_some_iff.mp hi
+        subst hx
+        rw [hdata _ hj]
+        have e : ns.length + 1 + (i - ns.length) = i + 1 := by omega
+        rw [e]
     | handedBack hl hb ih => exact ih
 
 end life
