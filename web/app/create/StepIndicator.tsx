@@ -1,7 +1,8 @@
 import { Check } from '@/components/Icons';
-import { STEPS } from './draft';
 
 type Props = {
+  /** The steps' names. */
+  steps: readonly string[];
   step: number;
   /** For each step from 1: done (reached and valid), and whether it can be gone to now. */
   done: (s: number) => boolean;
@@ -13,11 +14,11 @@ type Props = {
 
 /** The five steps, numbered like the edition on a print: where you are, what is done, what is left.
  * A done step can be gone back to. */
-export function StepIndicator({ step, done, canGo, wrong, go }: Props) {
+export function StepIndicator({ steps, step, done, canGo, wrong, go }: Props) {
   return (
     <nav className="stepper" aria-label="Steps to create a drop">
       <ol>
-        {STEPS.map((label, i) => {
+        {steps.map((label, i) => {
           const s = i + 1;
           const current = s === step;
           const isDone = !current && done(s);

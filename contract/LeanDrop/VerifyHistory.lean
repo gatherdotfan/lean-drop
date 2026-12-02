@@ -339,12 +339,14 @@ is the account it was given as its drop, the instruction's first; and `after` is
 account's data in `s'`.
 
 What is assumed of the machine is one thing: that those 560 bytes do not run off the end of the 64-bit
-address space, as no account's can. (`openDrop_ok` and `openDrop_lengths` ask it of the first 288.) -/
+address space, as no account's can, and that on a drop of pictures the first 64 bytes of its pictures
+account's data are not among them (`PicsApart`), as they are not: it is another account. -/
 def Opens (after : List UInt8) : Prop :=
-  ∃ (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (s s' : SvmState) (o : OpenArgs),
-    openDrop a0 progId ixPtr ixLen s = .ok () s' ∧
+  ∃ (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : UInt64) (s s' : SvmState)
+    (o : OpenArgs),
+    openDrop a0 n progId ixPtr ixLen s = .ok () s' ∧
     OpenChecked s a0 progId ixPtr ixLen o ∧
-    (AccountView.dataPtr o.drop).toNat + 560 ≤ 2 ^ 64 ∧
+    (AccountView.dataPtr o.drop).toNat + 560 ≤ 2 ^ 64 ∧ PicsApart o ∧
     after = s'.readBytes (AccountView.dataPtr o.drop) 560
 
 /-- **A claim went through, on a drop that held `before`, and left it holding `after`.** There is a
@@ -357,7 +359,7 @@ and `sp` the drop's other treasuries as its checks found them (`SplitChecked`);
 What is assumed of the machine is what the theorems about one claim assume, and no more:
 
 * `Setting`: no account's data is longer than Solana's 10 MiB, the input is below `2^48`, and the
-  stack is below the input with 9672 bytes to take;
+  stack is below the input with 10440 bytes to take;
 * `SystemModelled`: a call to the System program does what lean-svm's model of it says; or else the
   claim made no such call, the drop being free and the new assets' addresses holding no lamports
   (`NoSweep`). Of Metaplex Core nothing is assumed for a claim of one NFT; for a claim of more,
@@ -377,7 +379,7 @@ def Claims (before after : List UInt8) : Prop :=
     claim a0 n progId ixPtr ixLen s = .ok () s' ∧
     ClaimChecked s a0 progId c ∧
     SplitChecked s c sp ∧
-    Setting s c sp ∧ ManySetting s c n ∧
+    Setting s c sp ∧ NoPictures s c ∧ ManySetting s c n ∧
     (SystemModelled s ∨ (VerifyWindow.priceNow s (AccountView.dataPtr c.drop) = 0 ∧ NoSweep s c n)) ∧
     before = s.readBytes (AccountView.dataPtr c.drop) 560 ∧
     after = s'.readBytes (AccountView.dataPtr c.drop) 560
@@ -425,14 +427,15 @@ theorem claims_setting_can_hold : ∃ (s : SvmState) (c : ClaimAccounts) (sp : S
   have esp : (0x200001000 : UInt64).toNat = 8589938688 := rfl
   refine ⟨{ mem := fun _ => 0 },
     ⟨0x400000008, 0x400000008, 0x400000008, 0x400000008, 0x400000008, 0x400000008, 0x400000008,
-      0x400000008⟩, ⟨0x400000008, 0x400000008, 0x400000008⟩, ⟨fun A _ => ?_, ?_, ?_, ?_, ?_⟩,
+      0x400000008⟩, ⟨0x400000008, 0x400000008, 0x400000008⟩, ⟨fun A _ => ?_, ?_, ?_, ?_, ?_,
+      fun _ A _ => by rw [readU64_of_no_memory]; exact Nat.zero_le _⟩,
     fun _ _ _ _ _ _ => rfl,
     distinctAccounts_of_none fun _ (hp : (0 : UInt8) = ABI.nonDupMarker) => absurd hp (by decide)⟩
   · rw [readU64_of_no_memory]
     exact Nat.zero_le _
   · show (0x400000008 : UInt64).toNat ≤ 2 ^ 48
     omega
-  · show 9672 ≤ (0x200001000 : UInt64).toNat
+  · show 10440 ≤ (0x200001000 : UInt64).toNat
     omega
   · show (0x200001000 : UInt64).toNat ≤ (0x400000008 : UInt64).toNat
     omega
@@ -503,15 +506,13 @@ prefixes that fit (`openDrop_ok`, `openDrop_lengths`, and what `openChecks` refu
 theorem Opens.spec {b : List UInt8} (h : Opens b) :
     minted b = 0 ∧ collected b = 0 ∧ 0 < cap b ∧ cap b ≤ 4294967295 ∧
     price b * cap b < 18446744073709551616 ∧ u64At b 0 = magic.toNat ∧ Fits b := by
-  obtain ⟨a0, progId, ixPtr, ixLen, s, s', o, hrun, ho, hd, rfl⟩ := h
-  obtain ⟨o1, ho1, hw⟩ := openDrop_ok a0 progId ixPtr ixLen s s' hrun
-  obtain ⟨o2, ho2, hl⟩ := openDrop_lengths a0 progId ixPtr ixLen s s' hrun
-  have e1 : o1.drop = o.drop := ho1.drop.1.trans ho.drop.1.symm
-  have e2 : o2.drop = o.drop := ho2.drop.1.trans ho.drop.1.symm
-  rw [e1] at hw
-  rw [e2] at hl
-  obtain ⟨hmagic, hcap, hprice, hminted, hcollected, -⟩ := hw (by omega)
-  obtain ⟨-, -, hlen⟩ := hl (by omega)
+  obtain ⟨a0, n, progId, ixPtr, ixLen, s, s', o, hrun, ho, hd, hpa, rfl⟩ := h
+  obtain ⟨o1, ho1, hw⟩ := openDrop_ok a0 n progId ixPtr ixLen s s' hrun
+  obtain ⟨o2, ho2, hl⟩ := openDrop_lengths a0 n progId ixPtr ixLen s s' hrun
+  obtain rfl := openChecked_unique ho ho1
+  obtain rfl := openChecked_unique ho ho2
+  obtain ⟨hmagic, hcap, hprice, hminted, hcollected, -⟩ := hw hd hpa
+  obtain ⟨-, -, hlen⟩ := hl hd hpa
   have hm0 : u64At (s'.readBytes (AccountView.dataPtr o.drop) 560) 0
       = (s'.readU64 (AccountView.dataPtr o.drop + offMagic)).toNat :=
     u64At_readBytes s' _ 560 0 (by omega)
@@ -527,10 +528,10 @@ drop's lengths to fit, which every drop with a history has: `History.fits`.) -/
 theorem Claims.counts {b b' : List UInt8} (h : Claims b b') (hf : Fits b) :
     ∃ k p : Nat, 1 ≤ k ∧ k ≤ 5 ∧ p ∈ prices b ∧
       minted b' = minted b + k ∧ minted b' ≤ cap b ∧ collected b' = collected b + k * p := by
-  obtain ⟨a0, n, progId, ixPtr, ixLen, s, s', c, sp, hrun, hc, hsp, hs, hmany, hm, rfl, rfl⟩ := h
+  obtain ⟨a0, n, progId, ixPtr, ixLen, s, s', c, sp, hrun, hc, hsp, hs, hnp, hmany, hm, rfl, rfl⟩ := h
   obtain ⟨c', hc', hk⟩ := claim_is_k_steps a0 n progId ixPtr ixLen s s' hrun
   obtain rfl := claimChecked_unique hc hc'
-  obtain ⟨h1, h5, -, h2, h3, h4⟩ := hk sp hsp hs ((fits_readBytes s _).mp hf) hmany hm
+  obtain ⟨h1, h5, -, h2, h3, h4⟩ := hk sp hsp hs ((fits_readBytes s _).mp hf) hnp hmany hm
   rw [minted_readBytes, minted_readBytes, collected_readBytes, collected_readBytes, cap_readBytes,
     prices_readBytes]
   exact ⟨_, _, h1, h5, VerifyWindow.priceNow_mem s _, h2, h3, h4⟩
@@ -545,11 +546,11 @@ theorem Claims.not_sold_out {b b' : List UInt8} (h : Claims b b') (hf : Fits b) 
 `minted` and `collected`: the terms after are the terms before. This is
 `LeanDrop.VerifyFrame.claim_keeps_the_rest` said of the bytes. -/
 theorem Claims.terms {b b' : List UInt8} (h : Claims b b') (hf : Fits b) : terms b' = terms b := by
-  obtain ⟨a0, n, progId, ixPtr, ixLen, s, s', c, sp, hrun, hc, hsp, hs, hmany, hm, rfl, rfl⟩ := h
+  obtain ⟨a0, n, progId, ixPtr, ixLen, s, s', c, sp, hrun, hc, hsp, hs, hnp, hmany, hm, rfl, rfl⟩ := h
   obtain ⟨c', hc', hkeep⟩ := claim_keeps_the_rest a0 n progId ixPtr ixLen s s' hrun
   obtain rfl := claimChecked_unique hc hc'
   have hd := claim_drop_in_range hc hsp hs
-  exact terms_eq_of_mem (by omega) (hkeep sp hsp hs ((fits_readBytes s _).mp hf) hmany hm)
+  exact terms_eq_of_mem (by omega) (hkeep sp hsp hs ((fits_readBytes s _).mp hf) hnp hmany hm)
 
 /-- **A handing back changes nothing of the drop.** This is
 `LeanDrop.VerifyHandBack.handBack_keeps_the_drop` said of the bytes. -/
@@ -982,25 +983,28 @@ theorem parseIxOnly_ok {input : Ptr} {s s' : SvmState} {r : UInt64 × AccountVie
   obtain ⟨rfl, rfl⟩ := pure_ok h
   exact ⟨rfl, after, h1, rfl⟩
 
-/-- **The entry point runs one of the three instructions.** A run of `entrypoint` that goes through,
+/-- **The entry point runs one of the four instructions.** A run of `entrypoint` that goes through,
 from a state `s` to a state `s'`, is exactly this: lean-svm's parser of the input returned, changing
 nothing, a number of accounts `n`, the first account `a0`, the instruction's data `ix` and the
 program's address `progId` (`parseIxOnly_ok` says what they are); the data has at least one byte; and
 by that first byte
 
-* 0, with six accounts: `openDrop a0 progId ix.ptr ix.len` ran from `s` and ended in `.ok`, in `s'`;
-* 1, with eight accounts to sixteen: `claim a0 n progId ix.ptr ix.len` did (how many of those it
-  takes is the drop's to say: `LeanDrop.VerifyReceipts.walletRule_ok`);
-* 2, with six accounts: `handBack a0 progId` did.
+* 0, with six accounts, or seven on a drop of pictures: `openDrop a0 n progId ix.ptr ix.len` ran from
+  `s` and ended in `.ok`, in `s'`;
+* 1, with eight accounts to nineteen: `claim a0 n progId ix.ptr ix.len` did (how many of those it
+  takes is the drop's to say: `LeanDrop.pictureRule`, `LeanDrop.VerifyReceipts.walletRule_ok`);
+* 2, with six accounts: `handBack a0 progId` did;
+* 3, with three accounts: `addPictures a0 progId ix.ptr ix.len` did.
 
-There is no fourth: any other first byte, and any other number of accounts, is refused. -/
+There is no fifth: any other first byte, and any other number of accounts, is refused. -/
 theorem entrypoint_ok (input : Ptr) (s s' : SvmState) (h : entrypoint input s = .ok () s') :
     ∃ (n : UInt64) (a0 : AccountView) (ix : LeanSVM.ByteSlice) (progId : Ptr),
       Input.parseIxOnly input s = .ok (n, a0, ix, progId) s ∧
       1 ≤ ix.len.toNat ∧
-      ((s.readU8 ix.ptr = 0 ∧ n = 6 ∧ openDrop a0 progId ix.ptr ix.len s = .ok () s') ∨
-       (s.readU8 ix.ptr = 1 ∧ (8 ≤ n ∧ n ≤ 16) ∧ claim a0 n progId ix.ptr ix.len s = .ok () s') ∨
-       (s.readU8 ix.ptr = 2 ∧ n = 6 ∧ handBack a0 progId s = .ok () s')) := by
+      ((s.readU8 ix.ptr = 0 ∧ (n = 6 ∨ n = 7) ∧ openDrop a0 n progId ix.ptr ix.len s = .ok () s') ∨
+       (s.readU8 ix.ptr = 1 ∧ (8 ≤ n ∧ n ≤ 19) ∧ claim a0 n progId ix.ptr ix.len s = .ok () s') ∨
+       (s.readU8 ix.ptr = 2 ∧ n = 6 ∧ handBack a0 progId s = .ok () s') ∨
+       (s.readU8 ix.ptr = 3 ∧ n = 3 ∧ addPictures a0 progId ix.ptr ix.len s = .ok () s')) := by
   unfold entrypoint at h
   obtain ⟨r, s1, hparse, h⟩ := bind_ok h
   obtain ⟨hs1, -⟩ := parseIxOnly_ok hparse
@@ -1019,9 +1023,23 @@ theorem entrypoint_ok (input : Ptr) (s s' : SvmState) (h : entrypoint input s = 
   refine ⟨n, a0, ix, progId, hparse, hlen', ?_⟩
   split at h
   · next hop =>
+    have key : ∃ pic : UInt8, (SolanaM.require (n == if (pic == 0) = true then 6 else 7)
+        Err.notEnoughAccountKeys >>= fun _ => openDrop a0 n progId ix.ptr ix.len) s = .ok () s' := by
+      split at h
+      · obtain ⟨pic, s1, h1, h⟩ := bind_ok h
+        obtain ⟨rfl, rfl⟩ := loadU8_ok h1
+        exact ⟨_, h⟩
+      · obtain ⟨pic, s1, h1, h⟩ := bind_ok h
+        obtain ⟨rfl, rfl⟩ := pure_ok' h1
+        exact ⟨_, h⟩
+    obtain ⟨pic, h⟩ := key
     obtain ⟨_, s1, h1, h⟩ := bind_ok h
     obtain ⟨hn, rfl⟩ := require_ok' h1
-    exact Or.inl ⟨by simpa using hop, by simpa using hn, h⟩
+    refine Or.inl ⟨by simpa using hop, ?_, h⟩
+    simp only [beq_iff_eq] at hn
+    split at hn
+    · exact Or.inl hn
+    · exact Or.inr hn
   · split at h
     · next hop =>
       obtain ⟨_, s1, h1, h⟩ := bind_ok h
@@ -1031,8 +1049,13 @@ theorem entrypoint_ok (input : Ptr) (s s' : SvmState) (h : entrypoint input s = 
       · next hop =>
         obtain ⟨_, s1, h1, h⟩ := bind_ok h
         obtain ⟨hn, rfl⟩ := require_ok' h1
-        exact Or.inr (Or.inr ⟨by simpa using hop, by simpa using hn, h⟩)
-      · cases h
+        exact Or.inr (Or.inr (Or.inl ⟨by simpa using hop, by simpa using hn, h⟩))
+      · split at h
+        · next hop =>
+          obtain ⟨_, s1, h1, h⟩ := bind_ok h
+          obtain ⟨hn, rfl⟩ := require_ok' h1
+          exact Or.inr (Or.inr (Or.inr ⟨by simpa using hop, by simpa using hn, h⟩))
+        · cases h
 
 /-- **And so it takes one of the three steps.** A run of `entrypoint` that goes through, from `s` to
 `s'`, did one of these, by the first byte of the instruction's data:
@@ -1051,10 +1074,10 @@ theorem entrypoint_step (input : Ptr) (s s' : SvmState) (h : entrypoint input s 
     ∃ (n : UInt64) (a0 : AccountView) (ix : LeanSVM.ByteSlice) (progId : Ptr),
       Input.parseIxOnly input s = .ok (n, a0, ix, progId) s ∧
       ((s.readU8 ix.ptr = 0 ∧ ∃ o : OpenArgs, OpenChecked s a0 progId ix.ptr ix.len o ∧
-          ((AccountView.dataPtr o.drop).toNat + 560 ≤ 2 ^ 64 →
+          ((AccountView.dataPtr o.drop).toNat + 560 ≤ 2 ^ 64 → PicsApart o →
             Opens (s'.readBytes (AccountView.dataPtr o.drop) 560))) ∨
        (s.readU8 ix.ptr = 1 ∧ ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧
-          ∀ sp : Splits, SplitChecked s c sp → (Setting s c sp → ManySetting s c n →
+          ∀ sp : Splits, SplitChecked s c sp → (Setting s c sp → NoPictures s c → ManySetting s c n →
             (SystemModelled s ∨ (VerifyWindow.priceNow s (AccountView.dataPtr c.drop) = 0 ∧
               NoSweep s c n)) →
             Claims (s.readBytes (AccountView.dataPtr c.drop) 560)
@@ -1062,18 +1085,20 @@ theorem entrypoint_step (input : Ptr) (s s' : SvmState) (h : entrypoint input s 
        (s.readU8 ix.ptr = 2 ∧ ∃ b : HandBackAccounts, HandBackChecked s a0 progId b ∧
           (HandBackSetting s b →
             HandsBack (s.readBytes (AccountView.dataPtr b.drop) 560)
-              (s'.readBytes (AccountView.dataPtr b.drop) 560)))) := by
+              (s'.readBytes (AccountView.dataPtr b.drop) 560))) ∨
+       (s.readU8 ix.ptr = 3 ∧ addPictures a0 progId ix.ptr ix.len s = .ok () s')) := by
   obtain ⟨n, a0, ix, progId, hparse, -, hrun⟩ := entrypoint_ok input s s' h
   refine ⟨n, a0, ix, progId, hparse, ?_⟩
-  rcases hrun with ⟨hop, -, hrun⟩ | ⟨hop, -, hrun⟩ | ⟨hop, -, hrun⟩
-  · obtain ⟨o, ho, -⟩ := openDrop_ok a0 progId ix.ptr ix.len s s' hrun
-    exact Or.inl ⟨hop, o, ho, fun hd =>
-      ⟨a0, progId, ix.ptr, ix.len, s, s', o, hrun, ho, hd, rfl⟩⟩
+  rcases hrun with ⟨hop, -, hrun⟩ | ⟨hop, -, hrun⟩ | ⟨hop, -, hrun⟩ | ⟨hop, -, hrun⟩
+  · obtain ⟨o, ho, -⟩ := openDrop_ok a0 n progId ix.ptr ix.len s s' hrun
+    exact Or.inl ⟨hop, o, ho, fun hd hpa =>
+      ⟨a0, n, progId, ix.ptr, ix.len, s, s', o, hrun, ho, hd, hpa, rfl⟩⟩
   · obtain ⟨c, hc, -⟩ := claim_was_in_the_window a0 n progId ix.ptr ix.len s s' hrun
-    exact Or.inr (Or.inl ⟨hop, c, hc, fun sp hsp hs hmany hm =>
-      ⟨a0, n, progId, ix.ptr, ix.len, s, s', c, sp, hrun, hc, hsp, hs, hmany, hm, rfl, rfl⟩⟩)
+    exact Or.inr (Or.inl ⟨hop, c, hc, fun sp hsp hs hnp hmany hm =>
+      ⟨a0, n, progId, ix.ptr, ix.len, s, s', c, sp, hrun, hc, hsp, hs, hnp, hmany, hm, rfl, rfl⟩⟩)
   · obtain ⟨b, hb, -⟩ := handBack_ok a0 progId s s' hrun
-    exact Or.inr (Or.inr ⟨hop, b, hb, fun hs =>
-      ⟨a0, progId, s, s', b, hrun, hb, hs, rfl, rfl⟩⟩)
+    exact Or.inr (Or.inr (Or.inl ⟨hop, b, hb, fun hs =>
+      ⟨a0, progId, s, s', b, hrun, hb, hs, rfl, rfl⟩⟩))
+  · exact Or.inr (Or.inr (Or.inr ⟨hop, hrun⟩))
 
 end LeanDrop.VerifyHistory

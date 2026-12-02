@@ -1,22 +1,27 @@
 /** Reading drops from the chain, for the pages. */
 import { type Address, type Base58EncodedBytes, fetchEncodedAccount, getBase64Encoder } from '@solana/kit';
 import type { AppClient } from '@/app/providers';
-import { CORE, DROP_SIZE, type Collection, type Drop, decodeCollection, decodeDrop } from './lean-drop';
+import { CORE, DROP_SIZE, type Collection, type Drop, type Pictures, decodeCollection, decodeDrop, decodePictures, picturesAddress } from './lean-drop';
 import { PROGRAM } from './config';
 import { sol } from './format';
 
-export type LoadedDrop = { address: Address; drop: Drop; collection?: Collection };
+export type LoadedDrop = { address: Address; drop: Drop; collection?: Collection; pictures?: Pictures };
 
-/** A drop and its collection. Undefined if the address is not a drop of the program. */
+/** A drop and its collection, and on a drop of random pictures its pictures account. Undefined if the
+ * address is not a drop of the program. */
 export async function loadDrop(client: AppClient, address: Address): Promise<LoadedDrop | undefined> {
   const account = await fetchEncodedAccount(client.rpc, address);
   if (!account.exists || account.programAddress !== PROGRAM) return undefined;
   const drop = decodeDrop(account.data);
   if (!drop) return undefined;
-  const collectionAccount = await fetchEncodedAccount(client.rpc, drop.collection);
+  const [collectionAccount, picturesAccount] = await Promise.all([
+    fetchEncodedAccount(client.rpc, drop.collection),
+    drop.pictures > 0 ? fetchEncodedAccount(client.rpc, await picturesAddress(PROGRAM, address)) : undefined,
+  ]);
   const collection =
     collectionAccount.exists && collectionAccount.programAddress === CORE ? decodeCollection(collectionAccount.data) : undefined;
-  return { address, drop, collection };
+  const pictures = picturesAccount?.exists && picturesAccount.programAddress === PROGRAM ? decodePictures(picturesAccount.data) : undefined;
+  return { address, drop, collection, pictures };
 }
 
 /** Every drop that recorded `creator` as its creator. */

@@ -34,7 +34,11 @@ Metaplex Core create the next numbered NFT in the collection, owned by them.
   write to.
 - **An allowlist,** if the drop wants one: the root of a Merkle tree of wallets is recorded at the
   opening, and each claim proves its buyer is in the tree. The list itself stays off chain.
-- **Small.** 32 KB of sBPF, no heap allocation. A claim costs about 14,900 compute units, nearly all of it
+- **Random pictures,** if the drop wants them: up to 100 pictures, each with its own supply, and each
+  NFT drawn among them when it is minted, weighted by what each has left
+  (see [Random pictures](#random-pictures)). **The draw can be chosen by a bot on mainnet**: read that
+  section before using it there.
+- **Small.** 41 KB of sBPF, no heap allocation. A claim costs about 14,900 compute units, nearly all of it
   Metaplex Core's, and about 600 more on a drop with a limit per wallet.
 
 > **Experimental and unaudited.** lean-svm describes itself as for educational and research use only,
@@ -43,13 +47,14 @@ Metaplex Core create the next numbered NFT in the collection, owned by them.
 
 ## The program
 
-[`LeanDrop/Program.lean`](LeanDrop/Program.lean) has three instructions:
+[`LeanDrop/Program.lean`](LeanDrop/Program.lean) has four instructions:
 
 | | | accounts |
 |---|---|---|
-| 0 | **OpenDrop** `bump, nameLen, uriLen, cap, price, perWallet, start, stop`, the collection's `bump`, name and URI lengths, the number of royalty creators and the royalty, the treasury's address, the creator's and the allowlist's root, the other treasuries' addresses, the four shares and how many treasuries there are; then `name, uri`, the collection's name and URI, and the royalty creators | drop (signer), collection, authority, payer (signer), system program, Metaplex Core |
-| 1 | **Claim**, and on a drop with an allowlist `path` and the buyer's proof | buyer (signer), drop, authority, treasury, collection, asset (signer), system program, Metaplex Core, and on a drop with a limit per wallet the buyer's receipt, and then the drop's other treasuries, if it splits its price |
+| 0 | **OpenDrop** `bump, nameLen, uriLen, cap, price, perWallet, start, stop`, the collection's `bump`, name and URI lengths, the number of royalty creators and the royalty, the treasury's address, the creator's and the allowlist's root, the other treasuries' addresses, the four shares and how many treasuries there are, the other two phases and how many phases there are, how many pictures (0 for none); then `name, uri`, the collection's name and URI, and the royalty creators | drop (signer), collection, authority, payer (signer), system program, Metaplex Core, and on a drop of pictures its pictures account |
+| 1 | **Claim**, and on a drop with an allowlist `path` and the buyer's proof | buyer (signer), drop, authority, treasury, collection, asset (signer), system program, Metaplex Core, and on a drop of pictures its pictures account, SlotHashes and Instructions, and on a drop with a limit per wallet the buyer's receipt, and then the drop's other treasuries, if it splits its price, and the other new assets of a claim of several |
 | 2 | **HandBack** | creator (signer), drop, authority, collection, system program, Metaplex Core |
+| 3 | **AddPictures** `first, count`, and for each picture its name's length, its name and its supply | the wallet that may add them (signer), drop, pictures account |
 
 A drop is a 560-byte account of the program (its layout is in the file's header), created by whoever
 opens it as a new keypair. Its authority is the address `["auth", drop, bump]` of the program.
@@ -310,6 +315,69 @@ On a drop of more than one phase the time is checked as the phase is found, befo
 claim before the first phase's start is refused with 6003 even when the drop is sold out, where a
 drop of one phase checks the counts first and refuses with 6001.
 
+### Random pictures
+
+A drop can have up to 100 pictures (`maxPictures`) instead of one name prefix for all its NFTs. Each
+picture has a name, 1 to 32 bytes of text, and a supply; the supplies add up to the drop's cap. Each
+NFT is drawn among the pictures that have any left, weighted by what each has left, when it is minted:
+a picture with 3 left is three times as likely as one with 1 left.
+
+> **On mainnet, a bot can choose its picture.** The draw is worked out from data on the chain that the
+> buyer cannot change but can see before its claim runs: the most recent slot hash, the drop's address
+> and the count minted. Someone who sends claims through Jito bundles, or who runs a validator, can
+> simulate the claim at each slot and send it only when the draw gives the picture they want. On a
+> drop whose pictures are worth different amounts, that is a way to take the rare ones. This is known
+> and accepted for devnet, and **is to be revisited before any mainnet use**: a draw after each mint,
+> a reveal once sold out, or a VRF would each close it, at a cost to how a claim works.
+
+**Where the pictures are kept.** In a second account of the program's, the drop's **pictures account**,
+at the address the System program derives from the drop's address, the seed `pictures` and this
+program (`create_with_seed`). It is 64 + 48 × the number of pictures bytes: a header (`LEANPICS`, the
+wallet that may add the pictures, the sum of the supplies added so far, how many pictures there are and
+how many have been added) and then, for each picture, its supply, how many of it are minted, and its
+name. Only the drop's own keypair can create it, with the System program's `CreateAccountWithSeed`, in
+the opening's transaction.
+
+**Opening.** OpenDrop gives the number of pictures (byte 345 of its data) and names the pictures
+account as its seventh account. The opening checks the account is this program's, at that address, of
+the size for that number and not yet used, that there are no more pictures than the cap, and records
+the number in the drop (byte 553) and the payer as the wallet that may add them. A drop of 0 pictures
+is a drop as before, and takes no seventh account.
+
+**Adding the pictures** (AddPictures), signed by that wallet, in order, in batches: each batch begins
+at the first picture not yet added and gives each picture's name and supply. A batch that begins
+anywhere else, goes past the last picture, has a name that is empty, over 32 bytes or not text (6007),
+a supply of 0, or supplies that would come to more than the cap, is refused. The last batch must bring
+the sum to the cap exactly. Once every picture is added, no batch is taken: the pictures can then
+change only by being minted. A batch of 25 with the longest names takes 1,165 bytes of a transaction's
+1,232 and about 15,600 compute units; 100 short names fit in one.
+
+**Claiming.** A claim on a drop of pictures gives the pictures account, the SlotHashes sysvar and the
+Instructions sysvar after Core's program (and before the receipt, the treasuries and the other new
+assets). Until every picture is added it is refused with error 6009. Then, for each NFT, one after
+another:
+
+- the draw (`drawPicture`) is the SHA-256 of the most recent slot hash (SlotHashes' first entry), the
+  drop's address and the count minted before this NFT, as 8 bytes; its first 8 bytes, read as a number,
+  modulo how many the drop has left, pick a place among what is left, and the picture at that place is
+  the one drawn;
+- the picture's count minted goes up by one;
+- the NFT is named with the picture's name, ` #` and its number in the drop (`Gold #14`), and its URI is
+  the URI prefix, the picture's index (from 0) and `.json`. So one metadata file serves every NFT of a
+  picture.
+
+Everything else is as for any claim: the price, the split, the phases, the limit per wallet and up to
+five NFTs, each drawn on its own. A claim of one costs about 15,500 to 16,900 compute units, depending
+on how far along the pictures its draw lands, about 1,000 more than on a drop of one picture.
+
+**A claim must be alone.** On a drop of pictures a claim is refused with error 6010 if its transaction
+holds an instruction of any program but this one, the System program and Compute Budget, or if it is
+not itself one of the transaction's own instructions, which is to say if another program called it.
+Without that, a program could make a claim and undo the whole transaction when the draw was not the one
+wanted, at no cost but the fee. (That does not stop the choosing above, which needs no program.) Two
+claims in one transaction are taken. Some wallets add an instruction of their own to every transaction
+they sign; with those, a claim on a drop of pictures is refused.
+
 ### The call into Metaplex Core
 
 lean-svm ships helpers for the System and Token programs only. `coreCreateSigned` in
@@ -322,9 +390,18 @@ wrapper) are passed as Core's own address, which is how Core reads an absent acc
 
 ## What is proven
 
-Twenty-three layers, all checked by Lean, with no `sorry` and no axiom of our own. Every theorem rests on
-Lean's `propext`, `Quot.sound` and `Classical.choice` at most: `make proofs` prints what each rests on
-and fails if any names another axiom ([`scripts/axioms.py`](scripts/axioms.py)), and CI runs it.
+Twenty-four layers, all checked by Lean, with no `sorry` and no axiom of our own: 736 theorems. Every
+theorem rests on Lean's `propext`, `Quot.sound` and `Classical.choice` at most: `make proofs` prints
+what each rests on and fails if any names another axiom ([`scripts/axioms.py`](scripts/axioms.py)), and
+CI runs it.
+
+**Drops of random pictures are proven only in part.** Every theorem below about a whole claim (what it
+writes and leaves alone, the NFT's name, the lamports it moves, what it sends Core, that a good one goes
+through, and a drop's whole life through its claims) is of a claim on a drop **with no pictures**: each
+takes that as a hypothesis (`NoPictures`). What is proven of drops of pictures (their opening, the
+adding of their pictures, the draw, and the checks every claim on one passes) is in
+[its own layer](#random-pictures-proven), with what is not proven of them yet. The program's openings,
+handings back and every theorem about the model hold of every drop.
 
 That includes what a solver would vouch for. lean-svm proves its two lemmas for reading back an 8-byte
 write with `bv_decide`, a SAT solver whose certificates Lean checks by running compiled code and not in
@@ -373,8 +450,8 @@ with checks that only read: `claimAccounts` and `openChecks`. Of those functions
   a full entry too or the buyer named again; the buyer signed; the drop is
   writable, this program's, of a drop's size and opened; the two programs are the System program and
   Metaplex Core; and the treasury and the collection are the ones the drop recorded when it opened.
-- `openChecks_ok`: likewise for an opening. Its six accounts are the instruction's first six, each a
-  full entry; the drop's own account signed, is this program's, of a drop's size and not opened before;
+- `openChecks_ok`: likewise for an opening. Its six accounts are the instruction's first six (seven,
+  on a drop of pictures, the seventh being its pictures account), each a full entry; the drop's own account signed, is this program's, of a drop's size and not opened before;
   the payer signed; the two programs are the System program and Metaplex Core; every length fits and the
   data is exactly as long as they say; and `openStep` and `openWindow` passed.
 - `handBackAccounts_ok`: and for a handing back. Its six accounts are the instruction's first six, each a
@@ -491,8 +568,9 @@ These assume:
   with nothing at the new NFT's address makes no such call and needs no such assumption, and `systemModelled_with` shows the assumption leaves Core
   free to do anything;
 - that no account's data is over Solana's limit of 10 MiB, the new assets of a claim of several
-  included, that the stack lies below the input with 9,672 bytes free (272, and 1,880 for each NFT of a
-  claim of five: lean-svm counts the stack each call takes and never gives it back), and that the input
+  included, that the stack lies below the input with 10,440 bytes free (360, and 1,880 for each NFT of a
+  claim of five: lean-svm counts the stack each call takes and never gives it back; room for a claim
+  on a drop of pictures, believed to be 10,320 bytes, is not proven), and that the input
   is below 2^48, as on Solana (`Setting`);
 - that the prefix lengths recorded in the drop are in range (`Lengths`), which holds of every drop this
   program opened: see above;
@@ -652,9 +730,13 @@ is about one instruction. This is about all of them: a drop taken as the 560 byt
 its **history** as an opening followed by any number of claims and handings back that went through, in
 any order, each one starting from the bytes the last one left.
 
-- `entrypoint_ok`: an instruction that goes through is exactly one of the three, chosen by its first
-  byte and with that instruction's number of accounts: an opening, a claim or a handing back, run on
-  what the validator handed the program. There is no fourth thing the program does.
+- `entrypoint_ok`: an instruction that goes through is exactly one of the four, chosen by its first
+  byte and with that instruction's number of accounts: an opening (six accounts, or seven on a drop of
+  pictures), a claim (8 to 19), a handing back or an adding of pictures (three), run on what the
+  validator handed the program. There is no fifth thing the program does.
+- `addPictures_keeps_the_drop`: an adding of pictures leaves all 560 bytes of the drop's account as they
+  were, so every theorem here about a drop's account holds through them. The histories below are of
+  claims on drops with no pictures (`NoPictures`).
 - `History.terms`: nothing a drop was opened with ever changes. Every byte but the two counts is as the
   opening left it: the cap, the price, the treasury, the collection, the prefixes, the limit per wallet,
   the start and stop, the creator, the allowlist's root, and the other treasuries and the shares
@@ -737,7 +819,7 @@ then leaves in its accounts, from the program's first step to its last:
   answer different calls, so assuming both assumes nothing contradictory.
 
 These assume of memory what the layers above do, and for an opening a little more (`OpenCallSetting`:
-1,408 bytes of stack free, the System program's account no larger than 10 MiB, the instruction's data
+1,496 bytes of stack free, the System program's account no larger than 10 MiB, the instruction's data
 after the accounts). They also assume two things that are always so on Solana and that lean-svm's
 memory does not rule out:
 
@@ -916,7 +998,7 @@ Three things are taken from outside the proofs. That Core is as modelled, which 
 drop's account stays as it is between the program's instructions, which is Solana's rule. And that
 the **collection's** account does too, which is not Solana's rule alone: Core owns the collection and
 changes it whenever its own rules let someone ask. So read all of the above as: of a collection that
-nothing but this program's three instructions has changed. Two things can change one otherwise. An
+nothing but this program's instructions has changed (AddPictures does not touch it). Two things can change one otherwise. An
 owner who burns their NFT has Core take one from the count held (the count minted and the drop's
 numbering are untouched: a test does it), so "held equals minted" is of a drop none of whose NFTs has
 been burnt. And after a handing back the creator can have Core change anything. Whether any other
@@ -949,8 +1031,9 @@ each a small function of its own:
 
 - `claim_goes_through`: with the System program as lean-svm models it and Core as modelled, **a claim
   for which `claimReady` is true goes through.** Nothing else is assumed. It covers every kind of
-  claim: on a drop with one treasury or a split among up to four, a treasury of its own or the buyer, with or without a limit per wallet, with or without an
-  allowlist, of one NFT or up to five. `good_claim_mints` adds what it then leaves of each (`Minted`).
+  claim on a drop with no pictures: with one treasury or a split among up to four, a treasury of its own or the buyer, with or without a limit per wallet, with or without an
+  allowlist, of one NFT or up to five. It is not proven of claims on drops of pictures, which
+  `make diff` tests instead. `good_claim_mints` adds what it then leaves of each (`Minted`).
 - `a_claim_goes_through`, `the_good_claim_goes_through`: and there is one. On a written-out input
   (a drop with a price, a separate treasury, and lamports someone had sent to the NFT's address, so
   that all three calls are made), Lean's kernel computes `claimReady` to be true, and so a run of
@@ -974,6 +1057,50 @@ transaction's (its flags), or this program's (the collection's state, which only
 change while the drop runs). That the real Metaplex Core and the real runtime let every such claim
 through is tested and not proven: `make diff` evaluates `claimReady` on every random claim and fails if
 the real chain refuses one it calls good (below).
+
+<a name="random-pictures-proven"></a>
+**Random pictures** ([`LeanDrop/VerifyPictures.lean`](LeanDrop/VerifyPictures.lean),
+[`LeanDrop/VerifyAddPictures.lean`](LeanDrop/VerifyAddPictures.lean),
+[`LeanDrop/VerifyDraw.lean`](LeanDrop/VerifyDraw.lean),
+[`LeanDrop/VerifyRandom.lean`](LeanDrop/VerifyRandom.lean)). Of those functions and instructions as
+lean-svm runs them:
+
+- `openPictures_ok`, `openDrop_records_pictures`: an opening of a drop of pictures had seven accounts,
+  the seventh its pictures account, this program's, at the address the System program derives from the
+  drop's with the seed `pictures` (`isPicturesKey`), of the size for the number of pictures; and it
+  records that number in the drop.
+- `addPictures_ok`: an adding of pictures that goes through was signed by the wallet the pictures
+  account records, for a drop of pictures and its own pictures account; it began at the first picture
+  not yet added, had at least one and went no further than the last; each picture it wrote has a supply
+  of at least 1, none minted, and a name of 1 to 32 bytes that is text; the supplies added so far come
+  to no more than the cap, and to the cap exactly once every picture is in. It writes only those
+  pictures, the sum and the count added, and never the drop's account (`addPictures_keeps_the_drop`).
+- `addPictures_after_all`: once every picture is in, no adding goes through.
+  `addPictures_sets_what_is_left`: and what all the pictures have left between them is then the cap.
+- `pickLoop_ok`, `drawPicture_ok`: the draw goes through only on a drop not sold out; the picture it
+  picks is one of the drop's and had some left; it adds one to that picture's count minted and writes
+  nothing else but its own 88 bytes of stack. `drawPicture_one_fewer`: so what the pictures have left
+  between them goes down by exactly one, the picture drawn never mints more than its supply, and no
+  other picture changes.
+- `aloneRule_ok`: if the rule passes, every top-level instruction of the transaction is this
+  program's, the System program's or Compute Budget's, and the one running is this program's own.
+- `claim_checks_its_pictures`, `claim_waits_for_every_picture`: a claim that goes through on a drop of
+  pictures was given its own pictures account, writable, with every picture added when the claim began,
+  and the SlotHashes and Instructions sysvars, and was alone in its transaction.
+
+**Not proven yet of drops of pictures**, and tested instead (`make test`, `make diff`):
+
+- what a whole claim on one writes and leaves alone, the lamports it moves and what it sends Core;
+- the NFT's name and URI (the picture's name, ` #` and the number; the URI prefix, the picture's index
+  and `.json`): the bytes are built by `pictureData`, of which nothing is proven;
+- that the stack a claim on one takes fits in the room assumed;
+- that no picture ever mints more than its supply over a drop's whole life: it is proven of each draw
+  and of the last adding of pictures, and not yet carried through whole claims and histories;
+- that a claim on one for which `claimReady` is true goes through, and a written-out claim on one that
+  Lean's kernel computes to go through;
+- that a claim before every picture is added is refused with 6009 in particular: what is proven is that
+  no claim goes through before then;
+- anything about how random the draw is. See [Random pictures](#random-pictures): it is not secret.
 
 **Not proven, and tested instead:**
 
@@ -1000,7 +1127,7 @@ the real chain refuses one it calls good (below).
 ## Tests
 
 `make test` runs `build/lean_drop.so` in [LiteSVM](https://github.com/LiteSVM/litesvm) (Agave's runtime)
-beside the real Metaplex Core program, as it is on mainnet: 227 checks.
+beside the real Metaplex Core program, as it is on mainnet: 353 checks.
 
 The runtime is given the features active on mainnet: LiteSVM's own list of them, made on 2026-10-26, and
 the two activated since, which change how a program's memory is mapped and checked
@@ -1067,6 +1194,29 @@ version of Agave's crates knows: one newer than those is not seen until the crat
   refused: a second phase that starts with the first or before it, a third before the second, a stop
   before the last phase starts, a price that times the supply does not fit, and four phases. A free
   first phase pays nothing and a paid one after it 0.1 SOL.
+- **Random pictures**: a drop of three pictures, of 1, 2 and 3. A claim before any picture is added, and
+  with one of three added, is refused with 6009. Batches refused: one that begins past or before the
+  first picture not yet added, goes past the last, is empty, has a name empty, of 33 bytes, not text or
+  cut in the middle of a character (6007), a supply of 0, supplies over the cap, a last batch that
+  comes to less or more than the cap, data cut short or a byte too long, from another wallet, unsigned,
+  with another drop's pictures account or one not writable, and for a drop with no pictures; none of
+  them changes the pictures account. Once all are in, no further batch is taken. Openings refused:
+  without the pictures account, of 101 pictures, of more pictures than the cap, with the account of the
+  wrong size, never made, at another address or another drop's, and a seventh account on a drop with no
+  pictures. Claims of 1, 2 and 3 sell it out, each NFT read back from Core with its drawn picture's name
+  and number and its picture's URI, and each picture minting exactly its supply. Claims refused: without
+  the three accounts, with Clock or a look-alike account in place of a sysvar, the two sysvars the other
+  way round, another drop's pictures account, one not writable; with another program's instruction
+  before it, after it, or SPL Token's (6010); and called through another program
+  ([`LeanDrop/Relay.lean`](LeanDrop/Relay.lean), built for the tests and never deployed: 6010). With
+  Compute Budget's instruction and a System transfer it goes through, and so do two claims in one
+  transaction. On a drop of ten pictures of 1 to 10, every NFT is the picture the draw says, no picture
+  ever passes its supply, claims of five draw several pictures, and sold out each has minted exactly its
+  supply. A drop of 100 pictures with names of 32 bytes is loaded in four batches of 25, each fitting
+  in a transaction, and twenty claims on it draw 19 different pictures. With a split, three phases and a
+  limit, its rules hold as on a drop of one picture. The largest claim, five NFTs on a drop of pictures
+  with four treasuries and a limit, is 19 accounts and 1,085 bytes of a transaction's 1,232, and goes
+  through in 94,297 compute units.
 - **Lamports sent to a new NFT's address beforehand**: on a drop with a price and on a free one, a claim
   whose new address someone sent a lamport to, or 5 SOL, goes through, and its buyer ends with exactly
   what was sent more than after a claim nobody interfered with.
@@ -1153,6 +1303,12 @@ every one of them through; and every claim that went through had been called goo
 `claimReady`'s conditions taken out on purpose (that the buyer can pay the NFT's rent and Core's fee),
 the test failed at once: the real chain refused 12 claims it then called good.
 
+Drops of random pictures are tried as their own kinds: openings of them, additions of pictures, and
+claims on them with the draw's SlotHashes and the Instructions sysvar given to both sides. On 3,000
+instructions, the two sides agreed on every one: 10 openings of drops of pictures, 87 additions and 136
+claims on such drops went through and left every account the same, the NFT's drawn picture included;
+`claimReady` called all 136 of those claims good and the real chain refused none of them.
+
 This is a test, not a proof: it says the compiled program did what the Lean says on the instructions
 tried.
 
@@ -1232,8 +1388,9 @@ The program is deployed on Solana **devnet**, for testing, at
 
     WuQm7Zeh8VFtiW8YDbhhx4Tf4nbeZuAaDcQP4Ss6qVk
 
-It was deployed on 2026-12-01 from commit `22cd495`: 17,672 bytes, sha256
-`bc05395786631038cf53d5c3c04c25c23b3bde449bdc9c7189b977d4f1e85a8a`. With that commit checked out,
+It was first deployed on 2026-12-01 from commit `22cd495`, and upgraded on 2026-12-02 to the program
+with random pictures, as this commit builds it: 41,176 bytes, sha256
+`12f041a99ddf66dbd871db1b4bece332e83ad2a97368d6ff65c19911f3ff2d68`. With this commit checked out,
 `make onchain PROGRAM=WuQm7Zeh8VFtiW8YDbhhx4Tf4nbeZuAaDcQP4Ss6qVk URL=devnet` answers "the same program".
 
 It is a test deployment and **can be replaced**: its upgrade authority is the wallet that deployed it,
@@ -1326,6 +1483,17 @@ listed above as not proven and which `make diff` tests.
   minimum rent.
 - What a drop counts as collected includes the parts its treasuries paid themselves when they claimed,
   for which no lamports moved.
+- **The draw of a drop of random pictures is not secret and can be chosen on mainnet** by whoever can
+  pick the slot its claim lands in, a Jito bundle's sender for one (see
+  [Random pictures](#random-pictures)). To be revisited before any mainnet use.
+- A drop of pictures has at most 100, each name at most 32 bytes. Its pictures cannot be changed once
+  added, and a drop whose pictures are never all added never takes a claim; only the wallet that paid for
+  the opening can add them.
+- A claim on a drop of pictures must be alone in its transaction but for the System program and Compute
+  Budget. A wallet that adds an instruction of its own to what it signs cannot claim from one.
+- A claim of five on a drop of pictures with four treasuries and a limit per wallet fits in a
+  transaction with an allowlist proof of at most four hashes (an allowlist of at most 16 wallets);
+  with fewer NFTs, treasuries or no limit there is room for more.
 - A claim accepts exactly the asset Core makes today, byte for byte. If an upgrade of Core ever kept
   a new asset differently, even by one more byte, every claim would be refused with error 6008 until
   this program was changed: it fails closed.

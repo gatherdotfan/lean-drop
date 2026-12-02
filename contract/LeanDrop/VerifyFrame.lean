@@ -90,7 +90,7 @@ past the drop's. And after the checks of the receipt it finds the drop's other t
 
 `ClaimChecked`, which every claim that goes through has passed (`claimAccounts_ok`), and `Setting`:
 no account's data is longer than Solana's 10 MiB; the input is below `2^48` and the stack below the
-input, with 9672 bytes to take. That is all `Setting` says: it is about the machine, and nothing in it
+input, with 10440 bytes to take. That is all `Setting` says: it is about the machine, and nothing in it
 is about what the drop's account holds.
 
 Of the drop, the theorems about a claim's calls take `LeanDrop.VerifyNames.Lengths` of the state the
@@ -727,11 +727,12 @@ theorem createData_handler {data d number len : UInt64} {s s' : SvmState}
 data (`createData`), the six accounts, the call to Metaplex Core, and the check that the asset's
 account is now the NFT that was asked for (`checkMinted`). `payAndMint_eq` is that `payAndMint` ends
 so. -/
-def mint (c : ClaimAccounts) (number : UInt64) : SolanaM Unit := do
+def mint (c : ClaimAccounts) (pp : Pictures) (number : UInt64) : SolanaM Unit := do
   let d := AccountView.dataPtr c.drop
   let bump ← loadU8 d offBump
   let data ← stackAlloc 224
-  let dataLen ← createData data d number
+  let dataLen ← if pp.count == 0 then createData data d number
+    else pictureCreateData data d (AccountView.keyPtr c.drop) pp number
   let accs ← stackAlloc 48
   storeU64 accs 0  c.coreProg
   storeU64 accs 8  c.asset
@@ -745,8 +746,8 @@ def mint (c : ClaimAccounts) (number : UInt64) : SolanaM Unit := do
 /-- `payAndMint` is, one after another: the four payments of the price, split, each made only if it is
 of something and to someone other than the buyer; the sweep, if there is anything at the asset's
 address once they are made; and `mint`. -/
-theorem payAndMint_eq (c : ClaimAccounts) (sp : Splits) (number price : UInt64) :
-    payAndMint c sp number price = (do
+theorem payAndMint_eq (c : ClaimAccounts) (sp : Splits) (pp : Pictures) (number price : UInt64) :
+    payAndMint c sp pp number price = (do
       let a2 := shareOf price (← loadU8 (AccountView.dataPtr c.drop) (offShares + 1)).toUInt64
       let a3 := shareOf price (← loadU8 (AccountView.dataPtr c.drop) (offShares + 2)).toUInt64
       let a4 := shareOf price (← loadU8 (AccountView.dataPtr c.drop) (offShares + 3)).toUInt64
@@ -762,7 +763,7 @@ theorem payAndMint_eq (c : ClaimAccounts) (sp : Splits) (number price : UInt64) 
       let stray ← AccountView.lamports c.asset
       if stray != 0 then
         systemTransfer c.sysProg c.asset c.buyer stray
-      mint c number) := rfl
+      mint c pp number) := rfl
 
 theorem lamports_ok {acc : AccountView} {v : UInt64} {s s' : SvmState}
     (h : AccountView.lamports acc s = .ok v s') :
@@ -796,8 +797,8 @@ treasuries their amounts, as the shares the drop records in `s` make them (`PayS
 what was at the asset's address, or there was nothing there and it did nothing; and from `s5` it
 minted, and checked what was minted (`mint`). So it calls the System program at most five times, and
 then Metaplex Core once. -/
-theorem payAndMint_steps {c : ClaimAccounts} {sp : Splits} {number price : UInt64} {s s' : SvmState}
-    (h : payAndMint c sp number price s = .ok () s') :
+theorem payAndMint_steps {c : ClaimAccounts} {sp : Splits} {pp : Pictures} {number price : UInt64}
+    {s s' : SvmState} (h : payAndMint c sp pp number price s = .ok () s') :
     ∃ s1 s2 s3 s4 s5 : SvmState,
       PayStep c c.treasury (restIn s (AccountView.dataPtr c.drop) price) s s1 ∧
       PayStep c sp.t2 (cutIn s (AccountView.dataPtr c.drop) price 1) s1 s2 ∧
@@ -807,7 +808,7 @@ theorem payAndMint_steps {c : ClaimAccounts} {sp : Splits} {number price : UInt6
         (s4.readU64 (c.asset + ABI.accLamportsOffset) ≠ 0 ∧
           systemTransfer c.sysProg c.asset c.buyer (s4.readU64 (c.asset + ABI.accLamportsOffset)) s4
             = .ok () s5)) ∧
-      mint c number s5 = .ok () s' := by
+      mint c pp number s5 = .ok () s' := by
   rw [payAndMint_eq] at h
   obtain ⟨b2, s0, h0, h⟩ := bind_ok h
   obtain ⟨rfl, rfl⟩ := loadU8_ok h0
@@ -840,10 +841,11 @@ theorem PayStep.none {c : ClaimAccounts} {A : AccountView} {a : UInt64} {t t' : 
 /-- With nothing at the asset's address, a `payAndMint` that has no one to pay, because each of the
 drop's treasuries is the buyer or is owed nothing (`paidAll` is 0), is the minting alone: it makes no
 call to the System program, whether it goes through or not. -/
-theorem payAndMint_unpaid_eq_mint {c : ClaimAccounts} {sp : Splits} {number price : UInt64}
+theorem payAndMint_unpaid_eq_mint {c : ClaimAccounts} {sp : Splits} {pp : Pictures}
+    {number price : UInt64}
     {s : SvmState} (hpaid : paidAll s c sp price = 0)
     (hnone : s.readU64 (c.asset + ABI.accLamportsOffset) = 0) :
-    payAndMint c sp number price s = mint c number s := by
+    payAndMint c sp pp number price s = mint c pp number s := by
   have z : ∀ (A : AccountView) (a : UInt64), paidTo c A a = 0 → (a != 0 && A != c.buyer) = false := by
     intro A a h0
     unfold paidTo at h0
@@ -875,9 +877,9 @@ theorem paidAll_free (s : SvmState) (c : ClaimAccounts) (sp : Splits) : paidAll 
 
 /-- **With nothing at the asset's address, a free `payAndMint` is the minting alone**: it makes no
 call to the System program, whether it goes through or not. -/
-theorem payAndMint_free_eq_mint {c : ClaimAccounts} {sp : Splits} {number : UInt64} {s : SvmState}
-    (hnone : s.readU64 (c.asset + ABI.accLamportsOffset) = 0) :
-    payAndMint c sp number 0 s = mint c number s :=
+theorem payAndMint_free_eq_mint {c : ClaimAccounts} {sp : Splits} {pp : Pictures} {number : UInt64}
+    {s : SvmState} (hnone : s.readU64 (c.asset + ABI.accLamportsOffset) = 0) :
+    payAndMint c sp pp number 0 s = mint c pp number s :=
   payAndMint_unpaid_eq_mint (paidAll_free s c sp) hnone
 
 /-- **With nothing at the asset's address, the `payAndMint` of a buyer who is each of the drop's
@@ -885,10 +887,11 @@ treasuries is the minting alone**, whatever the price: it makes no call to the S
 whether it goes through or not. There is no one to pay, and nothing to sweep. (A drop with one
 treasury has the buyer in the other three places, `LeanDrop.VerifyChecks.SplitChecked`; on a drop
 with more, a buyer who is one of them still pays the others.) -/
-theorem payAndMint_own_eq_mint {c : ClaimAccounts} {sp : Splits} {number price : UInt64}
-    {s : SvmState} (hown : c.treasury = c.buyer ∧ sp.t2 = c.buyer ∧ sp.t3 = c.buyer ∧ sp.t4 = c.buyer)
+theorem payAndMint_own_eq_mint {c : ClaimAccounts} {sp : Splits} {pp : Pictures}
+    {number price : UInt64} {s : SvmState}
+    (hown : c.treasury = c.buyer ∧ sp.t2 = c.buyer ∧ sp.t3 = c.buyer ∧ sp.t4 = c.buyer)
     (hnone : s.readU64 (c.asset + ABI.accLamportsOffset) = 0) :
-    payAndMint c sp number price s = mint c number s := by
+    payAndMint c sp pp number price s = mint c pp number s := by
   refine payAndMint_unpaid_eq_mint ?_ hnone
   obtain ⟨h1, h2, h3, h4⟩ := hown
   unfold paidAll paidTo
@@ -904,8 +907,8 @@ leaves `v`, and from `v` the check of what Core made (`checkMinted`, of the asse
 collection, against that same data) goes through and leaves `s'`. The stack is the 872 bytes below the
 stack pointer; the drop's data is above it and its two prefixes are no longer than a drop opens with
 (`Lengths`). -/
-theorem mint_run {c : ClaimAccounts} {number : UInt64} {t s' : SvmState}
-    (h : mint c number t = .ok () s')
+theorem mint_run {c : ClaimAccounts} {pp : Pictures} {number : UInt64} {t s' : SvmState}
+    (h : mint c pp number t = .ok () s') (hpp : pp.count = 0)
     (hl : Lengths t (AccountView.dataPtr c.drop))
     (hsp : 872 ≤ t.stackSp.toNat)
     (hd : t.stackSp.toNat ≤ (AccountView.dataPtr c.drop).toNat ∧
@@ -936,6 +939,8 @@ theorem mint_run {c : ClaimAccounts} {number : UInt64} {t s' : SvmState}
   obtain ⟨data, t1, ha, h⟩ := bind_ok h
   obtain ⟨hdata, hsp1, hmem1, hh1⟩ := stackAlloc_ok (k := 224) ha (by decide) rfl (by omega)
   clear ha
+  dsimp only at h
+  rw [if_pos (by simp [hpp])] at h
   obtain ⟨dataLen, t2, hcd, h⟩ := bind_ok h
   obtain ⟨hbytes, -, hlen, hsp2, hmem2⟩ := VerifyNames.createData_run data (AccountView.dataPtr c.drop)
     number dataLen t1 t2 (hl.of_frame (by rw [hmem1]) (by rw [hmem1]))
@@ -1011,8 +1016,8 @@ This is all of `payAndMint` but the payment and the sweep: the instruction's dat
 six accounts, the call to Metaplex Core, for any model of Core, and the check of what Core made, which
 writes only to the stack. The stack is the 880 bytes below the stack pointer; the drop's data is above
 it and its two prefixes are no longer than a drop opens with. -/
-theorem mint_keeps {c : ClaimAccounts} {number : UInt64} {t s' : SvmState}
-    (h : mint c number t = .ok () s')
+theorem mint_keeps {c : ClaimAccounts} {pp : Pictures} {number : UInt64} {t s' : SvmState}
+    (h : mint c pp number t = .ok () s') (hpp : pp.count = 0)
     (hl : Lengths t (AccountView.dataPtr c.drop))
     (hsp : 880 ≤ t.stackSp.toNat)
     (hd : t.stackSp.toNat ≤ (AccountView.dataPtr c.drop).toNat ∧
@@ -1029,7 +1034,7 @@ theorem mint_keeps {c : ClaimAccounts} {number : UInt64} {t s' : SvmState}
   have k5 := hclear c.sysProg (by simp)
   clear hclear
   obtain ⟨u6, v, accs, data, dataLen, h, hchk, hsp6', hsp6, hup, r0, r1, r2, r3, r4, r5, -⟩ :=
-    mint_run h hl (by omega) hd
+    mint_run h hpp hl (by omega) hd
   replace hsp6 := hsp6.symm
   -- the check after the call writes only below where the call's stack ends
   obtain ⟨hspv, -⟩ := coreCreateSigned_took h (by rw [hsp6]; omega)
@@ -1117,20 +1122,28 @@ structure Setting (s : SvmState) (c : ClaimAccounts) (sp : Splits) : Prop where
     (s.readU64 (A + ABI.accDataLenOffset)).toNat ≤ 10485760
   /-- the instruction's input is low in the address space (Solana puts it at `0x400000000`) -/
   low : c.buyer.toNat ≤ 2 ^ 48
-  /-- the stack is below the input (Solana puts it at `0x200000000`), with room for the 9672 bytes
-  a claim takes of it at the most: 40 for the clock, 120 for the check of a proof against the
+  /-- the stack is below the input (Solana puts it at `0x200000000`), with room for the 10440 bytes
+  a claim takes of it at the most (9672 on a drop with no pictures, and on a drop of pictures 88 for
+  the check of its pictures account's address and for each NFT 136 for its draw and its name, beside
+  the 24 for its number): 40 for the clock, 120 for the check of a proof against the
   allowlist, 112 for the check of a receipt's address, and for each of up to five NFTs 1880: 200 for
   each of the four payments of the price, split among the drop's treasuries, 200 for the sweep of the
   asset's address (lean-svm's `systemTransfer` does not give back the stack it takes, so the five
   transfers take 1000 between them), 224 and 24 for the instruction's data, 48 and 576 for the call to
   Metaplex Core, and 8 for the check of what Core made -/
-  room : 9672 ≤ s.stackSp.toNat
+  room : 10440 ≤ s.stackSp.toNat
   stack : s.stackSp.toNat ≤ c.buyer.toNat
   /-- and the new assets of a claim of more than one NFT, which are named after all its other
   accounts, are no longer than 10 MiB either: the full, signed entries, up to four, after the last of
   the drop's treasuries' (`LeanDrop.VerifyWrites.ExtrasFrom`) -/
   extras : ∀ xs : List AccountView, xs.length ≤ 4 → ExtrasFrom s c xs →
     ∀ A ∈ xs, (s.readU64 (A + ABI.accDataLenOffset)).toNat ≤ 10485760
+  /-- and on a drop of pictures, nor are the three accounts after Core's program: the pictures
+  account, SlotHashes and Instructions -/
+  pic_sizes : (s.readU8 (AccountView.dataPtr c.drop + offPictures)).toUInt64 ≠ 0 →
+    ∀ A ∈ [nextOf s c.coreProg, nextOf s (nextOf s c.coreProg),
+      nextOf s (nextOf s (nextOf s c.coreProg))],
+    (s.readU64 (A + ABI.accDataLenOffset)).toNat ≤ 10485760
 
 /-- The accounts of a claim one after another, each entry (its 88 bytes of header, its data and the
 10240 bytes the data may grow by) ending before the next begins, and none wrapping around `2^64`.
@@ -1206,6 +1219,34 @@ theorem names_next {s : SvmState} {c : ClaimAccounts} {e t n : AccountView} (hn 
       aw
     exact ⟨Or.inr ⟨rfl, e8⟩, by omega, by omega⟩
 
+/-- **Where the entry the receipt or the other treasuries follow is** (`fixedEntry`): Core's, or on a
+drop of pictures the third full entry after it, each of no more than 10 MiB; so it is a full entry,
+past Core's, and ends low in the address space. -/
+theorem fixedEntry_bounds {s : SvmState} {c : ClaimAccounts} {sp : Splits}
+    (hcore : Full s c.coreProg) (hpe : PicEntries s c) (hs : Setting s c sp)
+    (hlo : c.coreProg.toNat + lenOf s c.coreProg + 10343 < 2 ^ 49) :
+    Full s (fixedEntry s c) ∧ c.coreProg.toNat ≤ (fixedEntry s c).toNat ∧
+    c.coreProg.toNat + lenOf s c.coreProg + 10336 ≤
+      (fixedEntry s c).toNat + lenOf s (fixedEntry s c) + 10336 ∧
+    (fixedEntry s c).toNat + lenOf s (fixedEntry s c) + 10343 < 2 ^ 50 ∧
+    ((fixedEntry s c) = c.coreProg ∨
+      c.coreProg.toNat + lenOf s c.coreProg + 10336 ≤ (fixedEntry s c).toNat) ∧
+    lenOf s (fixedEntry s c) ≤ 10485760 := by
+  unfold fixedEntry
+  by_cases h0 : (s.readU8 (AccountView.dataPtr c.drop + offPictures)).toUInt64 = 0
+  · rw [if_pos h0]
+    exact ⟨hcore, Nat.le_refl _, Nat.le_refl _, by omega, Or.inl rfl, hs.sizes c.coreProg (by simp)⟩
+  · rw [if_neg h0]
+    rcases hpe with hz | ⟨f1, f2, f3⟩
+    · exact absurd hz h0
+    have z1 := hs.pic_sizes h0 (nextOf s c.coreProg) (by simp)
+    have z2 := hs.pic_sizes h0 (nextOf s (nextOf s c.coreProg)) (by simp)
+    have z3 := hs.pic_sizes h0 (nextOf s (nextOf s (nextOf s c.coreProg))) (by simp)
+    have b1 := follows_bounds (follows_nextOf s c.coreProg) hcore (by omega)
+    have b2 := follows_bounds (follows_nextOf s (nextOf s c.coreProg)) f1 (by omega)
+    have b3 := follows_bounds (follows_nextOf s (nextOf s (nextOf s c.coreProg))) f2 (by omega)
+    exact ⟨f3, by omega, by omega, by omega, Or.inr (by omega), z3⟩
+
 /-- A claim's checks walk the accounts in order, so they are laid out so; and the last of the eight
 ends low in the address space. -/
 theorem layout_low {s : SvmState} {a0 : AccountView} {progId : Ptr} {c : ClaimAccounts}
@@ -1254,13 +1295,15 @@ theorem layout_low {s : SvmState} {a0 : AccountView} {progId : Ptr} {c : ClaimAc
   refine ⟨⟨l1, l2, l3, l4, l5, Or.inl l6, l7, l8, ?_, ?_, ?_, ?_, ?_, ?_, l9⟩, hlo, l6⟩
   all_goals
     obtain ⟨last, hlast, ⟨hwalk, u2, u3, u4⟩⟩ := hsp.after
-    -- the entry the others follow: Core's, or the receipt's, of 8 bytes, which follows Core's
+    -- the entry the others follow: `fixedEntry` (Core's, or on a drop of pictures the third after it),
+    -- or the receipt's, of 8 bytes, which follows that one
+    obtain ⟨fF, fC, fL, fH, -, -⟩ := fixedEntry_bounds hc.coreProg.2 hsp.pictures hs hlo
     have hL : c.coreProg.toNat ≤ last.toNat ∧ Full s last ∧
         c.coreProg.toNat + lenOf s c.coreProg + 10336 ≤ last.toNat + lenOf s last + 10336 ∧
-        last.toNat + lenOf s last + 10343 < 2 ^ 49 + 10485760 + 10343 := by
+        last.toNat + lenOf s last + 10343 < 2 ^ 50 + 10485760 + 10343 := by
       rcases hlast with ⟨-, rfl⟩ | ⟨-, hf, hfull, hsize⟩
-      · exact ⟨Nat.le_refl _, hc.coreProg.2, by omega, by omega⟩
-      · have b := follows_bounds hf hc.coreProg.2 (by omega)
+      · exact ⟨fC, fF, fL, by omega⟩
+      · have b := follows_bounds hf fF (by omega)
         have : lenOf s last = 8 := by rw [hsize]; rfl
         exact ⟨by omega, hfull, by omega, by omega⟩
     obtain ⟨hL1, hLfull, hL2, hL3⟩ := hL
@@ -1332,9 +1375,9 @@ theorem others_above {s : SvmState} {a0 : AccountView} {progId : Ptr} {c : Claim
     {sp : Splits} (hc : ClaimChecked s a0 progId c) (hsp : SplitChecked s c sp)
     (hs : Setting s c sp) :
     ∃ last : AccountView,
-      (((s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 = 0 ∧ last = c.coreProg) ∨
+      (((s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 = 0 ∧ last = fixedEntry s c) ∨
         ((s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 ≠ 0 ∧
-          Follows s c.coreProg last ∧ Full s last ∧
+          Follows s (fixedEntry s c) last ∧ Full s last ∧
           s.readU64 (last + ABI.accDataLenOffset) = receiptSize)) ∧
       (sp.t2.toNat ≠ c.buyer.toNat → last.toNat + lenOf s last + 10336 ≤ sp.t2.toNat) ∧
       (sp.t3.toNat ≠ c.buyer.toNat → last.toNat + lenOf s last + 10336 ≤ sp.t3.toNat) ∧
@@ -1346,10 +1389,11 @@ theorem others_above {s : SvmState} {a0 : AccountView} {progId : Ptr} {c : Claim
   have y4 := hs.sizes sp.t4 (by simp)
   obtain ⟨last, hlast, ⟨hwalk, u2, u3, u4⟩⟩ := hsp.after
   refine ⟨last, hlast, ?_⟩
-  have hL : Full s last ∧ last.toNat + lenOf s last + 10343 < 2 ^ 49 + 10485760 + 10343 := by
+  obtain ⟨fF, -, -, fH, -, -⟩ := fixedEntry_bounds hc.coreProg.2 hsp.pictures hs hlo
+  have hL : Full s last ∧ last.toNat + lenOf s last + 10343 < 2 ^ 50 + 10485760 + 10343 := by
     rcases hlast with ⟨-, rfl⟩ | ⟨-, hf, hfull, hsize⟩
-    · exact ⟨hc.coreProg.2, by omega⟩
-    · have b := follows_bounds hf hc.coreProg.2 (by omega)
+    · exact ⟨fF, by omega⟩
+    · have b := follows_bounds hf fF (by omega)
       have : lenOf s last = 8 := by rw [hsize]; rfl
       exact ⟨hfull, by omega⟩
   obtain ⟨hLfull, hL3⟩ := hL
@@ -1585,10 +1629,11 @@ one, begins past all eight accounts, and low in the address space. -/
 theorem receipt_above {s : SvmState} {a0 : AccountView} {progId : Ptr} {c : ClaimAccounts}
     {sp : Splits} (hc : ClaimChecked s a0 progId c) (hsp : SplitChecked s c sp)
     (hs : Setting s c sp) {receipt : AccountView}
-    (hf : Follows s c.coreProg receipt) :
-    c.coreProg.toNat + lenOf s c.coreProg + 10336 ≤ receipt.toNat ∧ receipt.toNat < 2 ^ 49 := by
+    (hf : Follows s (fixedEntry s c) receipt) :
+    c.coreProg.toNat + lenOf s c.coreProg + 10336 ≤ receipt.toNat ∧ receipt.toNat < 2 ^ 50 + 10485760 := by
   have hl := (layout_low hc hsp hs).2.1
-  have b := follows_bounds hf hc.coreProg.2 (by omega)
+  obtain ⟨fF, fC, fL, fH, -, -⟩ := fixedEntry_bounds hc.coreProg.2 hsp.pictures hs hl
+  have b := follows_bounds hf fF (by omega)
   omega
 
 /-- The layout is the same in a state that differs only below the accounts. -/
@@ -1710,9 +1755,9 @@ theorem dataPtr_toNat {A : AccountView} (h : A.toNat + 88 < 2 ^ 64) :
 
 /-- Minting keeps the drop, in any state where the accounts are laid out as a claim's are and the
 stack is below them with room. -/
-theorem mint_keeps_drop_of_layout {c : ClaimAccounts} {sp : Splits} {number : UInt64}
+theorem mint_keeps_drop_of_layout {c : ClaimAccounts} {sp : Splits} {pp : Pictures} {number : UInt64}
     {s s' : SvmState}
-    (h : mint c number s = .ok () s') (L : Layout s c sp)
+    (h : mint c pp number s = .ok () s') (hpp : pp.count = 0) (L : Layout s c sp)
     (hroom : 880 ≤ s.stackSp.toNat) (hstack : s.stackSp.toNat ≤ c.buyer.toNat)
     (hl : Lengths s (AccountView.dataPtr c.drop)) :
     ∀ x : UInt64, (AccountView.dataPtr c.drop).toNat ≤ x.toNat →
@@ -1723,21 +1768,21 @@ theorem mint_keeps_drop_of_layout {c : ClaimAccounts} {sp : Splits} {number : UI
   have h3 := c.auth.toNat_lt
   have hd := dataPtr_toNat (A := c.drop) (by omega)
   rw [hd] at hx1 hx2
-  exact mint_keeps h hl (by omega) (by omega) x (by omega)
+  exact mint_keeps h hpp hl (by omega) (by omega) x (by omega)
     (L.clear hstack (by omega) (by omega))
 
 /-- A free `payAndMint` with nothing at the asset's address keeps the drop, in any state where the
 accounts are laid out as a claim's are and the stack is below them with room. -/
-theorem payAndMint_free_keeps_drop_of_layout {c : ClaimAccounts} {sp : Splits} {number : UInt64}
+theorem payAndMint_free_keeps_drop_of_layout {c : ClaimAccounts} {sp : Splits} {pp : Pictures} {number : UInt64}
     {s s' : SvmState}
-    (h : payAndMint c sp number 0 s = .ok () s') (L : Layout s c sp)
+    (h : payAndMint c sp pp number 0 s = .ok () s') (hpp : pp.count = 0) (L : Layout s c sp)
     (hroom : 880 ≤ s.stackSp.toNat) (hstack : s.stackSp.toNat ≤ c.buyer.toNat)
     (hl : Lengths s (AccountView.dataPtr c.drop))
     (hnone : s.readU64 (c.asset + ABI.accLamportsOffset) = 0) :
     ∀ x : UInt64, (AccountView.dataPtr c.drop).toNat ≤ x.toNat →
       x.toNat < (AccountView.dataPtr c.drop).toNat + 560 → s'.mem x = s.mem x := by
   rw [payAndMint_free_eq_mint hnone] at h
-  exact mint_keeps_drop_of_layout h L hroom hstack hl
+  exact mint_keeps_drop_of_layout h hpp L hroom hstack hl
 
 /-- **A free claim with nothing at the asset's address keeps the drop.** At a price of 0, and with no
 lamports at the new asset's address, a claim pays nothing, sweeps nothing and makes one call, to
@@ -1745,14 +1790,14 @@ Metaplex Core. Whatever Core does, every byte of the drop's data is after it as 
 lamports at the asset's address a free claim calls the System program too, to send them to the buyer:
 that is `payAndMint_keeps_drop`, which goes by lean-svm's model of the System program.) -/
 theorem payAndMint_free_keeps_drop {a0 : AccountView} {progId : Ptr} {c : ClaimAccounts}
-    {sp : Splits} {number : UInt64} {s s' : SvmState} (h : payAndMint c sp number 0 s = .ok () s')
+    {sp : Splits} {pp : Pictures} {number : UInt64} {s s' : SvmState} (h : payAndMint c sp pp number 0 s = .ok () s') (hpp : pp.count = 0)
     (hc : ClaimChecked s a0 progId c) (hsp : SplitChecked s c sp) (hs : Setting s c sp)
     (hl : Lengths s (AccountView.dataPtr c.drop))
     (hnone : s.readU64 (c.asset + ABI.accLamportsOffset) = 0) :
     ∀ x : UInt64, (AccountView.dataPtr c.drop).toNat ≤ x.toNat →
       x.toNat < (AccountView.dataPtr c.drop).toNat + 560 → s'.mem x = s.mem x := by
   have h1 := hs.room
-  exact payAndMint_free_keeps_drop_of_layout h (layout hc hsp hs) (by omega) hs.stack hl hnone
+  exact payAndMint_free_keeps_drop_of_layout h hpp (layout hc hsp hs) (by omega) hs.stack hl hnone
 
 /-! ## The payment -/
 
@@ -2237,12 +2282,12 @@ has no lamports: there were none, or the sweep took them all. The payments and t
 most 1000 bytes of stack, and above the stack they have changed only the lamports of the buyer, of the
 drop's four treasuries and of the asset. (A treasury that is the buyer is not paid, and is the buyer's
 lamports.) -/
-theorem payAndMint_to_mint {c : ClaimAccounts} {sp : Splits} {number price : UInt64}
+theorem payAndMint_to_mint {c : ClaimAccounts} {sp : Splits} {pp : Pictures} {number price : UInt64}
     {s s' : SvmState}
-    (h : payAndMint c sp number price s = .ok () s') (L : Layout s c sp)
+    (h : payAndMint c sp pp number price s = .ok () s') (L : Layout s c sp)
     (hroom : 1000 ≤ s.stackSp.toNat) (hstack : s.stackSp.toNat ≤ c.buyer.toNat)
     (hsys : IsSystem s (AccountView.keyPtr c.sysProg)) (hmodel : SystemModelled s) :
-    ∃ t : SvmState, mint c number t = .ok () s' ∧
+    ∃ t : SvmState, mint c pp number t = .ok () s' ∧
       t.stackSp.toNat ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ t.stackSp.toNat + 1000 ∧
       t.readU64 (c.asset + ABI.accLamportsOffset) = 0 ∧
       t.cpiHandler = s.cpiHandler ∧
@@ -2271,9 +2316,9 @@ theorem payAndMint_to_mint {c : ClaimAccounts} {sp : Splits} {number price : UIn
 
 /-- The calls keep the drop, in any state where the accounts are laid out as a claim's are, the
 stack is below them with room, and the System program's account is the System program's. -/
-theorem payAndMint_keeps_drop_of_layout {c : ClaimAccounts} {sp : Splits} {number price : UInt64}
+theorem payAndMint_keeps_drop_of_layout {c : ClaimAccounts} {sp : Splits} {pp : Pictures} {number price : UInt64}
     {s s' : SvmState}
-    (h : payAndMint c sp number price s = .ok () s') (L : Layout s c sp)
+    (h : payAndMint c sp pp number price s = .ok () s') (hpp : pp.count = 0) (L : Layout s c sp)
     (hroom : 1880 ≤ s.stackSp.toNat) (hstack : s.stackSp.toNat ≤ c.buyer.toNat)
     (hl : Lengths s (AccountView.dataPtr c.drop))
     (hsys : IsSystem s (AccountView.keyPtr c.sysProg)) (hmodel : SystemModelled s) :
@@ -2305,7 +2350,7 @@ theorem payAndMint_keeps_drop_of_layout {c : ClaimAccounts} {sp : Splits} {numbe
         (by revert hy1 hy2; aw)
   have hx' : t.mem x = s.mem x := hfr x (by omega) (by omega) (by omega) (by omega) (by omega)
     (by omega) (by omega)
-  refine (mint_keeps hmint ?lengths (by omega) (by omega) x (by omega) ?clear).trans hx'
+  refine (mint_keeps hmint hpp ?lengths (by omega) (by omega) x (by omega) ?clear).trans hx'
   case lengths =>
     exact hl.of_frame (hfr (c.drop + 88 + 9) (by aw) (by aw) (by aw) (by aw) (by aw) (by aw) (by aw))
       (hfr (c.drop + 88 + 10) (by aw) (by aw) (by aw) (by aw) (by aw) (by aw) (by aw))
@@ -2319,23 +2364,23 @@ theorem payAndMint_keeps_drop_of_layout {c : ClaimAccounts} {sp : Splits} {numbe
 and the call to Metaplex Core, with the stack writes around them, leave all 560 bytes of the drop's
 data as they were: for any model of Metaplex Core, and with the System program as lean-svm models
 it. -/
-theorem payAndMint_keeps_drop {a0 : AccountView} {progId : Ptr} {c : ClaimAccounts} {sp : Splits}
-    {number price : UInt64} {s s' : SvmState} (h : payAndMint c sp number price s = .ok () s')
+theorem payAndMint_keeps_drop {a0 : AccountView} {progId : Ptr} {c : ClaimAccounts} {sp : Splits} {pp : Pictures}
+    {number price : UInt64} {s s' : SvmState} (h : payAndMint c sp pp number price s = .ok () s') (hpp : pp.count = 0)
     (hc : ClaimChecked s a0 progId c) (hsp : SplitChecked s c sp) (hs : Setting s c sp)
     (hl : Lengths s (AccountView.dataPtr c.drop)) (hmodel : SystemModelled s) :
     ∀ x : UInt64, (AccountView.dataPtr c.drop).toNat ≤ x.toNat →
       x.toNat < (AccountView.dataPtr c.drop).toNat + 560 → s'.mem x = s.mem x := by
   have h1 := hs.room
-  exact payAndMint_keeps_drop_of_layout h (layout hc hsp hs) (by omega) hs.stack hl hc.system hmodel
+  exact payAndMint_keeps_drop_of_layout h hpp (layout hc hsp hs) (by omega) hs.stack hl hc.system hmodel
 
 /-! ## What the sweep is for -/
 
 /-- Metaplex Core is called with no lamports at the asset's address, in any state where the accounts
 are laid out as a claim's are, the stack is below them with room, and the System program's account is
 the System program's. -/
-theorem payAndMint_sweeps_the_asset_of_layout {c : ClaimAccounts} {sp : Splits}
+theorem payAndMint_sweeps_the_asset_of_layout {c : ClaimAccounts} {sp : Splits} {pp : Pictures}
     {number price : UInt64}
-    {s s' : SvmState} (h : payAndMint c sp number price s = .ok () s') (L : Layout s c sp)
+    {s s' : SvmState} (h : payAndMint c sp pp number price s = .ok () s') (hpp : pp.count = 0) (L : Layout s c sp)
     (hroom : 1880 ≤ s.stackSp.toNat) (hstack : s.stackSp.toNat ≤ c.buyer.toNat)
     (hl : Lengths s (AccountView.dataPtr c.drop))
     (hsys : IsSystem s (AccountView.keyPtr c.sysProg)) (hmodel : SystemModelled s) :
@@ -2355,7 +2400,7 @@ theorem payAndMint_sweeps_the_asset_of_layout {c : ClaimAccounts} {sp : Splits}
   have hdrop : ∀ k : UInt64, k.toNat < 560 →
       t0.mem (c.drop + 88 + k) = s.mem (c.drop + 88 + k) :=
     fun k hk => hfr _ (by aw) (by aw) (by aw) (by aw) (by aw) (by aw) (by aw)
-  obtain ⟨u, v, accs, data, dataLen, hcall, hchk, -, -, hup, -, r1, -, -, -, -, -⟩ := mint_run hmint
+  obtain ⟨u, v, accs, data, dataLen, hcall, hchk, -, -, hup, -, r1, -, -, -, -, -⟩ := mint_run hmint hpp
     (hl.of_frame (hdrop 9 (by decide)) (hdrop 10 (by decide))) (by omega) (by omega)
   have hbump : t0.readU8 (AccountView.dataPtr c.drop + offBump)
       = s.readU8 (AccountView.dataPtr c.drop + offBump) := hdrop 8 (by decide)
@@ -2378,8 +2423,8 @@ program's memory in lean-svm's machine, where the System program's transfer writ
 lamports back; what Core then does with the account is Core's. (`v` is the state the call left, and
 `payAndMint` ends, in `s'`, with its check of what Core made, from `v`: `checkMinted`.) -/
 theorem payAndMint_sweeps_the_asset {a0 : AccountView} {progId : Ptr} {c : ClaimAccounts}
-    {sp : Splits}
-    {number price : UInt64} {s s' : SvmState} (h : payAndMint c sp number price s = .ok () s')
+    {sp : Splits} {pp : Pictures}
+    {number price : UInt64} {s s' : SvmState} (h : payAndMint c sp pp number price s = .ok () s') (hpp : pp.count = 0)
     (hc : ClaimChecked s a0 progId c) (hsp : SplitChecked s c sp) (hs : Setting s c sp)
     (hl : Lengths s (AccountView.dataPtr c.drop)) (hmodel : SystemModelled s) :
     ∃ (t v : SvmState) (accs data dataLen : UInt64),
@@ -2389,7 +2434,7 @@ theorem payAndMint_sweeps_the_asset {a0 : AccountView} {progId : Ptr} {c : Claim
       t.readU64 (accs + 8) = c.asset ∧
       t.readU64 (c.asset + ABI.accLamportsOffset) = 0 := by
   have h1 := hs.room
-  exact payAndMint_sweeps_the_asset_of_layout h (layout hc hsp hs) (by omega) hs.stack hl
+  exact payAndMint_sweeps_the_asset_of_layout h hpp (layout hc hsp hs) (by omega) hs.stack hl
     hc.system hmodel
 
 /-- A conditional step and what follows it run the same as one with something else following it,
@@ -2437,8 +2482,8 @@ theorem paysThen_congr {c : ClaimAccounts} {sp : Splits} {a1 a2 a3 a4 : UInt64}
   exact W fun s1 p1 => W fun s2 p2 => W fun s3 p3 => W fun s4 p4 => hk _ _ _ _ p1 p2 p3 p4
 
 /-- `payAndMint` is its four payments, and then the sweep and the minting. -/
-theorem payAndMint_eq_pays (c : ClaimAccounts) (sp : Splits) (number price : UInt64) :
-    payAndMint c sp number price = (do
+theorem payAndMint_eq_pays (c : ClaimAccounts) (sp : Splits) (pp : Pictures) (number price : UInt64) :
+    payAndMint c sp pp number price = (do
       let a2 := shareOf price (← loadU8 (AccountView.dataPtr c.drop) (offShares + 1)).toUInt64
       let a3 := shareOf price (← loadU8 (AccountView.dataPtr c.drop) (offShares + 2)).toUInt64
       let a4 := shareOf price (← loadU8 (AccountView.dataPtr c.drop) (offShares + 3)).toUInt64
@@ -2446,7 +2491,7 @@ theorem payAndMint_eq_pays (c : ClaimAccounts) (sp : Splits) (number price : UIn
         let stray ← AccountView.lamports c.asset
         if stray != 0 then
           systemTransfer c.sysProg c.asset c.buyer stray
-        mint c number)) := rfl
+        mint c pp number)) := rfl
 
 /-- **With nothing at the asset's address, `payAndMint` is the payments and the minting**, which is all
 it was before it swept: on such a state it makes the same calls, with the same result, whether it goes
@@ -2455,11 +2500,11 @@ in `payAndMint` itself. With the System program as lean-svm models it, which is 
 leave the asset's lamports alone; a `payAndMint` that pays no one needs no model
 (`payAndMint_free_eq_mint`, `payAndMint_own_eq_mint`, `payAndMint_unpaid_eq_mint`). -/
 theorem payAndMint_nothing_to_sweep {a0 : AccountView} {progId : Ptr} {c : ClaimAccounts}
-    {sp : Splits} {number price : UInt64} {s : SvmState}
+    {sp : Splits} {pp : Pictures} {number price : UInt64} {s : SvmState}
     (hc : ClaimChecked s a0 progId c) (hsp : SplitChecked s c sp) (hs : Setting s c sp)
     (hmodel : SystemModelled s)
     (hnone : s.readU64 (c.asset + ABI.accLamportsOffset) = 0) :
-    payAndMint c sp number price s = (do
+    payAndMint c sp pp number price s = (do
       let a2 := shareOf price (← loadU8 (AccountView.dataPtr c.drop) (offShares + 1)).toUInt64
       let a3 := shareOf price (← loadU8 (AccountView.dataPtr c.drop) (offShares + 2)).toUInt64
       let a4 := shareOf price (← loadU8 (AccountView.dataPtr c.drop) (offShares + 3)).toUInt64
@@ -2472,7 +2517,7 @@ theorem payAndMint_nothing_to_sweep {a0 : AccountView} {progId : Ptr} {c : Claim
         systemTransfer c.sysProg c.buyer sp.t3 a3
       if a4 != 0 && sp.t4 != c.buyer then
         systemTransfer c.sysProg c.buyer sp.t4 a4
-      mint c number) s := by
+      mint c pp number) s := by
   have L := layout hc hsp hs
   have hroom := hs.room
   have hstack := hs.stack
@@ -2485,7 +2530,7 @@ theorem payAndMint_nothing_to_sweep {a0 : AccountView} {progId : Ptr} {c : Claim
         let stray ← AccountView.lamports c.asset
         if stray != 0 then
           systemTransfer c.sysProg c.asset c.buyer stray
-        mint c number) s = paysThen c sp a1 a2 a3 a4 (mint c number) s := by
+        mint c pp number) s = paysThen c sp a1 a2 a3 a4 (mint c pp number) s := by
     intro a1 a2 a3 a4
     refine paysThen_congr fun s1 s2 s3 s4 p1 p2 p3 p4 => ?_
     obtain ⟨-, -, -, -, -, hfr⟩ := pays_run p1 p2 p3 p4 L (by omega) hstack hc.system hmodel
@@ -2513,8 +2558,8 @@ System program's account is the System program's and it is as lean-svm models it
 and there is nothing at the asset's address, which is when `payAndMint` does not call it. The call
 leaves `v`, and `payAndMint` ends with its check of what Core made, from `v` to `s'`, against that
 same data. -/
-theorem payAndMint_names_the_nft_of_layout {c : ClaimAccounts} {sp : Splits} {number price : UInt64}
-    {s s' : SvmState} (h : payAndMint c sp number price s = .ok () s') (L : Layout s c sp)
+theorem payAndMint_names_the_nft_of_layout {c : ClaimAccounts} {sp : Splits} {pp : Pictures} {number price : UInt64}
+    {s s' : SvmState} (h : payAndMint c sp pp number price s = .ok () s') (hpp : pp.count = 0) (L : Layout s c sp)
     (hroom : 1880 ≤ s.stackSp.toNat) (hstack : s.stackSp.toNat ≤ c.buyer.toNat)
     (hl : Lengths s (AccountView.dataPtr c.drop))
     (hm : (IsSystem s (AccountView.keyPtr c.sysProg) ∧ SystemModelled s) ∨
@@ -2535,7 +2580,7 @@ theorem payAndMint_names_the_nft_of_layout {c : ClaimAccounts} {sp : Splits} {nu
   obtain ⟨l1, l2, l3, l4, l5, -, l7, l8, m2, m3, m4, -⟩ := L'
   have hlt := c.auth.toNat_lt
   -- the payments and the sweep, if there are any, leave the drop's data as it was
-  obtain ⟨t0, hmint, hsp1, hsp2, hdrop⟩ : ∃ t0 : SvmState, mint c number t0 = .ok () s' ∧
+  obtain ⟨t0, hmint, hsp1, hsp2, hdrop⟩ : ∃ t0 : SvmState, mint c pp number t0 = .ok () s' ∧
       t0.stackSp.toNat ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ t0.stackSp.toNat + 1000 ∧
       ∀ x : UInt64, c.drop.toNat + 88 ≤ x.toNat → x.toNat < c.drop.toNat + 648 →
         t0.mem x = s.mem x := by
@@ -2567,7 +2612,7 @@ theorem payAndMint_names_the_nft_of_layout {c : ClaimAccounts} {sp : Splits} {nu
   have r8 : t0.readU8 (AccountView.dataPtr c.drop + offBump)
       = s.readU8 (AccountView.dataPtr c.drop + offBump) := hdrop _ (by omega) (by omega)
   obtain ⟨u, v, accs, data, dataLen, hcall, hchk, -, -, -, -, -, -, -, -, -, hbytes, -⟩ :=
-    mint_run hmint (hl.of_frame r9 r10) (by omega) (by omega)
+    mint_run hmint hpp (hl.of_frame r9 r10) (by omega) (by omega)
   rw [r8] at hcall
   rw [r9, r10] at hbytes
   refine ⟨u, v, accs, data, dataLen, hcall, hchk, ?_⟩
@@ -2587,16 +2632,16 @@ theorem lamports_congr' {s t : SvmState} {A : UInt64} (hA : A.toNat + 80 ≤ 2 ^
 
 /-! ## A claim's new assets past its first, where they are -/
 
-/-- The accounts a claim of one NFT has are few: at most 263, whatever the drop's count of
+/-- The accounts a claim of one NFT has are few: at most 266, whatever the drop's count of
 treasuries. -/
-theorem fixedOf_small (s : SvmState) (c : ClaimAccounts) : (fixedOf s c).toNat ≤ 263 := by
+theorem fixedOf_small (s : SvmState) (c : ClaimAccounts) : (fixedOf s c).toNat ≤ 266 := by
   unfold fixedOf
   have hT := (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toNat_lt
   have ecv : (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64.toNat
       = (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toNat := UInt8.toNat_toUInt64 _
   generalize (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 = T at ecv
   have e1 : (1 : UInt64).toNat = 1 := rfl
-  have hX : ∀ X : UInt64, X.toNat ≤ 9 → 1 ≤ X.toNat → (X + (T - 1)).toNat ≤ 263 := by
+  have hX : ∀ X : UInt64, X.toNat ≤ 12 → 1 ≤ X.toNat → (X + (T - 1)).toNat ≤ 266 := by
     intro X hX1 hX2
     by_cases h0 : 1 ≤ T.toNat
     · rw [UInt64.toNat_add, UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by rw [e1]; omega)),
@@ -2608,9 +2653,7 @@ theorem fixedOf_small (s : SvmState) (c : ClaimAccounts) : (fixedOf s c).toNat �
       have em : ((0 : UInt64) - 1).toNat = 18446744073709551615 := rfl
       rw [UInt64.toNat_add, em]
       omega
-  split
-  · exact hX 8 (by decide) (by decide)
-  · exact hX 9 (by decide) (by decide)
+  split <;> split <;> exact hX _ (by decide) (by decide)
 
 /-- Walking `k` entries on from `e`, each full entry met before the last has no more than 10 MiB of
 data. -/
@@ -2818,8 +2861,9 @@ theorem claim_around_its_calls (a0 : AccountView) (n : UInt64) (progId ixPtr : P
     (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧ ∀ sp : Splits, SplitChecked s c sp →
       Setting s c sp → Lengths s (AccountView.dataPtr c.drop) →
-      ∃ (t s3 s7 : SvmState) (number : UInt64),
-        payAndMint c sp number (priceNow s (AccountView.dataPtr c.drop)) t = .ok () s3 ∧
+      ∃ (pp : Pictures) (t s3 s7 : SvmState) (number : UInt64),
+        ((s.readU8 (AccountView.dataPtr c.drop + offPictures)).toUInt64 = 0 → pp.count = 0) ∧
+        payAndMint c sp pp number (priceNow s (AccountView.dataPtr c.drop)) t = .ok () s3 ∧
         number.toNat = (s.readU64 (AccountView.dataPtr c.drop + offMinted)).toNat + 1 ∧
         Layout t c sp ∧ 1880 ≤ t.stackSp.toNat ∧ t.stackSp.toNat ≤ c.buyer.toNat ∧
         Lengths t (AccountView.dataPtr c.drop) ∧
@@ -2836,13 +2880,13 @@ theorem claim_around_its_calls (a0 : AccountView) (n : UInt64) (progId ixPtr : P
           s7.mem x = s3.mem x) ∧
         (∀ A ∈ [sp.t2, sp.t3, sp.t4], A.toNat ≠ c.buyer.toNat →
           s7.readU64 (A + ABI.accLamportsOffset) = s3.readU64 (A + ABI.accLamportsOffset)) ∧
-        (t.stackSp.toNat ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ t.stackSp.toNat + 272 ∧
+        (t.stackSp.toNat ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ t.stackSp.toNat + 360 ∧
           ∀ y : UInt64, s.stackSp.toNat ≤ y.toNat → t.mem y = s.mem y) ∧
         (∀ x : UInt64,
           (x.toNat < (AccountView.dataPtr c.drop).toNat + 32 ∨
             (AccountView.dataPtr c.drop).toNat + 48 ≤ x.toNat) →
           ((s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 = 0 ∨
-            ∀ receipt : AccountView, Follows s c.coreProg receipt →
+            ∀ receipt : AccountView, Follows s (fixedEntry s c) receipt →
               (x.toNat < (AccountView.dataPtr receipt).toNat ∨
                 (AccountView.dataPtr receipt).toNat + 8 ≤ x.toNat)) →
           s7.mem x = s3.mem x) ∧
@@ -2861,21 +2905,26 @@ theorem claim_around_its_calls (a0 : AccountView) (n : UInt64) (progId ixPtr : P
           (1 ≤ (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toNat →
             (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toNat ≤ 4 →
             ExtrasChecked s c n xs) ∧
-          Mints c sp receiptData (priceNow s (AccountView.dataPtr c.drop))
+          Mints c sp pp receiptData (priceNow s (AccountView.dataPtr c.drop))
             (s.readU64 (AccountView.dataPtr c.drop + offCap))
             (s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 xs s7 s' ∧
           (((s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 = 0 ∧ receiptData = 0) ∨
             ((s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 ≠ 0 ∧
-              ∃ receipt : AccountView, Follows s c.coreProg receipt ∧ Full s receipt ∧
+              ∃ receipt : AccountView, Follows s (fixedEntry s c) receipt ∧ Full s receipt ∧
                 s.readU64 (receipt + ABI.accDataLenOffset) = receiptSize ∧
                 receiptData = AccountView.dataPtr receipt ∧
                 (s.readU64 receiptData).toNat <
                   (s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64.toNat ∧
                 (s7.readU64 receiptData).toNat = (s.readU64 receiptData).toNat + 1)) := by
-  obtain ⟨c, s0, h0, price, rootOff, sF, number, newCollected, sw, hF, h1, hwin, h⟩ :=
+  obtain ⟨c, s0, h0, pp, s1, hpr, price, rootOff, sF, number, newCollected, sw, hF, h1, hwin, h⟩ :=
     claim_front h
   obtain ⟨rfl, hc⟩ := claimAccounts_ok _ _ _ _ _ h0
-  replace h1 := claimStep_at s h1
+  obtain ⟨hprev, hext⟩ := pictureRule_prev hpr
+  have hpp0 : (s.readU8 (AccountView.dataPtr c.drop + offPictures)).toUInt64 = 0 → pp.count = 0 :=
+    fun h0 => by
+      rcases VerifyPictures.pictureRule_run hpr with ⟨-, rfl, -⟩ | P
+      · rfl
+      · exact absurd h0 P.some
   unfold claimRest at h
   obtain ⟨_, sa, hallow, h⟩ := bind_ok h
   obtain ⟨limit, s1, h2, h⟩ := bind_ok h
@@ -2899,6 +2948,8 @@ theorem claim_around_its_calls (a0 : AccountView) (n : UInt64) (progId ixPtr : P
   obtain ⟨_, s5, h5, kF⟩ := bind_ok kE
   obtain ⟨_, s6, h6, htail⟩ := bind_ok kF
   have hmints := claimTail_mints htail
+  rw [hprev, hext] at hrule
+  rw [hext] at hmints hex
   refine ⟨c, hc, fun sp hsp hs hl => ?_⟩
   obtain ⟨L, hlo, hfirst⟩ := layout_low hc hsp hs
   have hroom := hs.room
@@ -2913,12 +2964,20 @@ theorem claim_around_its_calls (a0 : AccountView) (n : UInt64) (progId ixPtr : P
   have l8 := L.top
   have hlt := c.auth.toNat_lt
   have hd := dataPtr_toNat (A := c.drop) (by omega)
-  -- the check of the time, the check of the proof and the wallet's rule write only to the stack,
-  -- which is below the accounts
-  obtain ⟨W0, -, hpr⟩ := priceRule_timeRule_ok hF hwin (by omega)
-  obtain ⟨rfl, -⟩ := hpr ⟨by omega, Or.inr (by omega)⟩
+  -- the rule on pictures, the check of the time, the check of the proof and the wallet's rule write
+  -- only to the stack, which is below the accounts
+  obtain ⟨P, r64, -, -, ep, -, -⟩ := pictureRule_reads hpr (by omega) ⟨by omega, Or.inr (by omega)⟩
+  have hsp1 := P.took.sp_ge
+  have hsp1' := P.took.sp_le
+  rw [r64 offMinted (by decide), r64 offCap (by decide), r64 offCollected (by decide)] at h1
+  replace h1 := claimStep_at s h1
+  rw [r64 offCap (by decide)] at hmints
+  obtain ⟨W0, -, hpr2⟩ := priceRule_timeRule_ok hF hwin (by omega)
+  obtain ⟨rfl, -⟩ := hpr2 ⟨by omega, Or.inr (by omega)⟩
+  rw [ep] at hpm hmints h1
   have W0sp := W0.sp_ge
-  have W : Took s sa 160 := (took_of_clock W0).trans (allowRule_frame hallow (by omega))
+  have W : Took s sa 248 :=
+    (P.took.trans (took_of_clock W0)).trans (allowRule_frame hallow (by omega))
   clear W0 W0sp
   have csp1 := W.sp_le
   have csp2 := W.sp_ge
@@ -2942,7 +3001,8 @@ theorem claim_around_its_calls (a0 : AccountView) (n : UInt64) (progId ixPtr : P
   rw [elim, ecnt] at hrule hmints hex
   rw [ecnt] at hsk
   rw [ecnt] at hsf
-  have hfolS : ∀ N : AccountView, Follows sa c.coreProg N ↔ Follows s c.coreProg N :=
+  obtain ⟨fF, fC, fL, fH, -, fZ⟩ := fixedEntry_bounds hc.coreProg.2 hsp.pictures hs hlo
+  have hfolS : ∀ N : AccountView, Follows sa (fixedEntry s c) N ↔ Follows s (fixedEntry s c) N :=
     fun N => follows_of_frame hupa (by omega) (by omega)
   -- the entry the others follow is the one its checks describe
   obtain ⟨last', hlast', hfrom⟩ := hsp.after
@@ -2962,10 +3022,9 @@ theorem claim_around_its_calls (a0 : AccountView) (n : UInt64) (progId ixPtr : P
   subst hlast
   have hb : Full s last ∧ lenOf s last ≤ 10485760 ∧ c.buyer.toNat ≤ last.toNat ∧
       last.toNat + 94464927 < 2 ^ 64 := by
-    have z8 := hs.sizes c.coreProg (by simp)
     rcases hlast' with ⟨-, rfl⟩ | ⟨-, hf, hfull, hsize⟩
-    · exact ⟨hc.coreProg.2, z8, by omega, by omega⟩
-    · have b := follows_bounds hf hc.coreProg.2 (by omega)
+    · exact ⟨fF, fZ, by omega, by omega⟩
+    · have b := follows_bounds hf fF (by omega)
       have : lenOf s last = 8 := by rw [hsize]; rfl
       exact ⟨hfull, by omega, by omega, by omega⟩
   -- the other treasuries the claim found are the ones its checks describe
@@ -2985,26 +3044,27 @@ theorem claim_around_its_calls (a0 : AccountView) (n : UInt64) (progId ixPtr : P
       rcases walletRule_run hrule with ⟨hl0, hn, -, -⟩ | ⟨-, -, hl0, hn, -⟩
       · have hl0' : ((s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 == 0) = true := by
           simpa using hl0
-        rw [hl0']; exact hn
+        rw [hl0', UInt64.add_assoc]; exact hn
       · have hl0' : ((s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 == 0) = false := by
           simpa using hl0
-        rw [hl0']; exact hn
+        rw [hl0', UInt64.add_assoc]; exact hn
     have b1 := UInt64.le_iff_toNat_le.mp hb.1
     have b2 := UInt64.le_iff_toNat_le.mp hb.2
     rw [UInt64.toNat_sub_of_le _ _ hb.1]
     omega
   have hfixed : (if ((s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 == 0) = true then
-      (8 : UInt64) else 9) + ((s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 - 1) =
-      fixedOf s c := rfl
+      (8 : UInt64) else 9) +
+      (if ((s.readU8 (AccountView.dataPtr c.drop + offPictures)).toUInt64 == 0) = true then 0 else 3) +
+      ((s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 - 1) = fixedOf s c := rfl
   rw [hfixed] at hmints hex
   have hlen := extraList_length ex (n - fixedOf s c)
-  refine ⟨t, s3, s6, number, hpm, (claimStep_ok _ _ _ _ _ _ _ _ h1).2.1, L.of_frame hup, by omega,
+  refine ⟨pp, t, s3, s6, number, hpp0, hpm, (claimStep_ok _ _ _ _ _ _ _ _ h1).2.1, L.of_frame hup, by omega,
     by omega, hlt', wh, hup, ?_⟩
   -- after its calls a claim writes the buyer's count and the drop's two, and nothing else: the
   -- receipt is past all eight accounts and before the other treasuries
   have hrcp : ∀ x : UInt64,
       (∀ receipt : AccountView, (s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 ≠ 0 →
-        Follows s c.coreProg receipt →
+        Follows s (fixedEntry s c) receipt →
         (x.toNat < receipt.toNat + 88 ∨ receipt.toNat + 96 ≤ x.toNat)) →
       s4.mem x = s3.mem x := by
     intro x hx
@@ -3015,7 +3075,7 @@ theorem claim_around_its_calls (a0 : AccountView) (n : UInt64) (progId ixPtr : P
         rw [hr.1] at hcnd
         exact absurd hcnd (by decide)
       · simp only [Prod.mk.injEq] at hr
-        replace hfol : Follows s c.coreProg receipt := (hfolS receipt).mp hfol
+        replace hfol : Follows s (fixedEntry s c) receipt := (hfolS receipt).mp hfol
         obtain ⟨ra, rb⟩ := receipt_above hc hsp hs hfol
         rw [hr.1] at hst
         have T : Touch s3 s4 (receipt.toNat + 88) (receipt.toNat + 96) :=
@@ -3032,7 +3092,7 @@ theorem claim_around_its_calls (a0 : AccountView) (n : UInt64) (progId ixPtr : P
       (by show (AccountView.dataPtr c.drop + 40).toNat + 8 ≤ _; aw) (by omega)
   have hall : ∀ x : UInt64,
       (∀ receipt : AccountView, (s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 ≠ 0 →
-        Follows s c.coreProg receipt →
+        Follows s (fixedEntry s c) receipt →
         (x.toNat < receipt.toNat + 88 ∨ receipt.toNat + 96 ≤ x.toNat)) →
       (x.toNat < (AccountView.dataPtr c.drop).toNat + 32 ∨
         (AccountView.dataPtr c.drop).toNat + 48 ≤ x.toNat) →
@@ -3049,7 +3109,7 @@ theorem claim_around_its_calls (a0 : AccountView) (n : UInt64) (progId ixPtr : P
       (x.toNat < (AccountView.dataPtr c.drop).toNat + 32 ∨
         (AccountView.dataPtr c.drop).toNat + 48 ≤ x.toNat) →
       ((s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 = 0 ∨
-        ∀ receipt : AccountView, Follows s c.coreProg receipt →
+        ∀ receipt : AccountView, Follows s (fixedEntry s c) receipt →
           (x.toNat < (AccountView.dataPtr receipt).toNat ∨
             (AccountView.dataPtr receipt).toNat + 8 ≤ x.toNat)) →
       s6.mem x = s3.mem x := by
@@ -3077,8 +3137,9 @@ theorem claim_around_its_calls (a0 : AccountView) (n : UInt64) (progId ixPtr : P
       · exact ⟨a3 hne, by omega⟩
       · exact ⟨a4 hne, by omega⟩
     have hcore : c.coreProg.toNat ≤ last2.toNat := by
+      obtain ⟨-, fC', -, -, -, -⟩ := fixedEntry_bounds hc.coreProg.2 hsp.pictures hs hlo
       rcases hlast2 with ⟨-, rfl⟩ | ⟨-, hf, -, -⟩
-      · exact Nat.le_refl _
+      · exact fC'
       · have := (receipt_above hc hsp hs hf).1; omega
     refine lamports_congr' hA'.2 fun x h1 h2 => hall x (fun receipt hl0 hf => Or.inr ?_)
       (Or.inr (by omega))
@@ -3157,7 +3218,7 @@ theorem claim_around_its_calls (a0 : AccountView) (n : UInt64) (progId ixPtr : P
       exact Or.inl ⟨hl0, hr.1⟩
     · simp only [Prod.mk.injEq] at hr
       obtain ⟨rfl, rfl, -⟩ := hr
-      replace hfol : Follows s c.coreProg receipt := (hfolS receipt).mp hfol
+      replace hfol : Follows s (fixedEntry s c) receipt := (hfolS receipt).mp hfol
       obtain ⟨ra, rb⟩ := receipt_above hc hsp hs hfol
       have hsize : s.readU64 (receipt + ABI.accDataLenOffset) = receiptSize := by
         rcases hlast' with ⟨he, -⟩ | ⟨-, hf', -, hsz⟩
@@ -3350,11 +3411,11 @@ structure ExtrasPlaced (s : SvmState) (c : ClaimAccounts) (sp : Splits) (xs : Li
     sp.t2.toNat + lenOf s sp.t2 + 10336 ≤ A.toNat ∧
     sp.t3.toNat + lenOf s sp.t3 + 10336 ≤ A.toNat ∧
     sp.t4.toNat + lenOf s sp.t4 + 10336 ≤ A.toNat ∧
-    A.toNat + lenOf s A + 10336 ≤ 562950047886239 ∧
+    A.toNat + lenOf s A + 10336 ≤ 2251799813685248 ∧
     lenOf s A ≤ 10485760 ∧ Full s A
   receipt : ∀ A ∈ xs, ∀ receipt : AccountView,
-    (s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 ≠ 0 → Follows s c.coreProg receipt →
-    receipt.toNat + 96 + 10240 ≤ A.toNat
+    (s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 ≠ 0 →
+    Follows s (fixedEntry s c) receipt → receipt.toNat + 96 + 10240 ≤ A.toNat
   apart : xs.Pairwise (fun A B => A.toNat + lenOf s A + 10336 ≤ B.toNat)
 
 /-- **A claim's other new assets are placed so**, on the machine a claim runs on and a drop with one to
@@ -3388,12 +3449,15 @@ theorem extras_placed {s : SvmState} {a0 : AccountView} {progId : Ptr} {c : Clai
   subst hll
   have hb : Full s last' ∧ lenOf s last' ≤ 10485760 ∧ c.coreProg.toNat ≤ last'.toNat ∧
       endOf s c.coreProg ≤ endOf s last' ∧ last'.toNat + 94464927 < 2 ^ 64 ∧
-      last'.toNat < 2 ^ 49 + 10496103 := by
+      last'.toNat < 2 ^ 50 + 10496103 := by
     have ec : endOf s c.coreProg = c.coreProg.toNat + lenOf s c.coreProg + 10336 := by
       exact endOf_full hc.coreProg.2
+    obtain ⟨fF, fC, fL, fH, -, fZ⟩ := fixedEntry_bounds hc.coreProg.2 hsp.pictures hs hlo
     rcases hlast' with ⟨-, rfl⟩ | ⟨-, hf, hfull, hsize⟩
-    · exact ⟨hc.coreProg.2, z8, Nat.le_refl _, Nat.le_refl _, by omega, by omega⟩
-    · have b := follows_bounds hf hc.coreProg.2 (by omega)
+    · have ef : endOf s (fixedEntry s c) = (fixedEntry s c).toNat + lenOf s (fixedEntry s c) + 10336 :=
+        endOf_full fF
+      exact ⟨fF, fZ, fC, by omega, by omega, by omega⟩
+    · have b := follows_bounds hf fF (by omega)
       have : lenOf s last' = 8 := by rw [hsize]; rfl
       have el : endOf s last' = last'.toNat + lenOf s last' + 10336 := by
         exact endOf_full hfull
@@ -3707,9 +3771,9 @@ are laid out as a claim's are, the stack is below them with room, and either the
 lean-svm models it or the claim is free with nothing at the asset's address: every byte above the
 stack that is neither the lamports of the buyer, of a treasury or of the asset, nor in what Metaplex
 Core may write of the six accounts it is given (`Clear`). For any model of Core. -/
-theorem payAndMint_keeps_of_layout {c : ClaimAccounts} {sp : Splits} {number price : UInt64}
+theorem payAndMint_keeps_of_layout {c : ClaimAccounts} {sp : Splits} {pp : Pictures} {number price : UInt64}
     {s s' : SvmState}
-    (h : payAndMint c sp number price s = .ok () s') (L : Layout s c sp)
+    (h : payAndMint c sp pp number price s = .ok () s') (hpp : pp.count = 0) (L : Layout s c sp)
     (hroom : 1880 ≤ s.stackSp.toNat) (hstack : s.stackSp.toNat ≤ c.buyer.toNat)
     (hl : Lengths s (AccountView.dataPtr c.drop))
     (hm : (IsSystem s (AccountView.keyPtr c.sysProg) ∧ SystemModelled s) ∨
@@ -3747,7 +3811,7 @@ theorem payAndMint_keeps_of_layout {c : ClaimAccounts} {sp : Splits} {number pri
           (by revert hy1 hy2; aw) (by revert hy1 hy2; aw) (by revert hy1 hy2; aw)
           (by revert hy1 hy2; aw)
     have hx' : t.mem x = s.mem x := hfr x hx k1 k2 k3 k4 k5 k6
-    refine (mint_keeps hmint ?lengths (by omega) (by omega) x (by omega) ?clear).trans hx'
+    refine (mint_keeps hmint hpp ?lengths (by omega) (by omega) x (by omega) ?clear).trans hx'
     case lengths =>
       exact hl.of_frame (hfr (c.drop + 88 + 9) (by aw) (by aw) (by aw) (by aw) (by aw) (by aw) (by aw))
         (hfr (c.drop + 88 + 10) (by aw) (by aw) (by aw) (by aw) (by aw) (by aw) (by aw))
@@ -3756,7 +3820,7 @@ theorem payAndMint_keeps_of_layout {c : ClaimAccounts} {sp : Splits} {number pri
       obtain ⟨g1, g2, g3, g4, g5, g6, g7, g8, g9⟩ := L'.six A hA
       exact (hcl A hA).of_len (hlen A (by omega) g2 g3 g4 g5 g6 g7 g8) (Or.inl (by omega))
   · rw [payAndMint_free_eq_mint hnone] at h
-    exact mint_keeps h hl (by omega) (by omega) x hx hcl
+    exact mint_keeps h hpp hl (by omega) (by omega) x hx hcl
 
 /-- **`payAndMint`, around its call to Core**, in any state where the accounts are laid out as a
 claim's are, the stack is below them with room, and either the System program is as lean-svm models it
@@ -3765,9 +3829,9 @@ accounts at `accs` and Core's `CreateV1` of the NFT's name and URI at `data`; `w
 above the stack only in the lamports of the buyer, of the treasuries and of the asset, and has the same
 other programs; and `payAndMint` ends with the check of what Core made, from the state `v` the call
 left. -/
-theorem payAndMint_call_of_layout {c : ClaimAccounts} {sp : Splits} {number price : UInt64}
+theorem payAndMint_call_of_layout {c : ClaimAccounts} {sp : Splits} {pp : Pictures} {number price : UInt64}
     {s s' : SvmState}
-    (h : payAndMint c sp number price s = .ok () s') (L : Layout s c sp)
+    (h : payAndMint c sp pp number price s = .ok () s') (hpp : pp.count = 0) (L : Layout s c sp)
     (hroom : 1880 ≤ s.stackSp.toNat) (hstack : s.stackSp.toNat ≤ c.buyer.toNat)
     (hl : Lengths s (AccountView.dataPtr c.drop))
     (hm : (IsSystem s (AccountView.keyPtr c.sysProg) ∧ SystemModelled s) ∨
@@ -3801,7 +3865,7 @@ theorem payAndMint_call_of_layout {c : ClaimAccounts} {sp : Splits} {number pric
   obtain ⟨l1, l2, l3, l4, l5, -, l7, l8, m2, m3, m4, -⟩ := L'
   have hlt := c.auth.toNat_lt
   -- the payments and the sweep, if there are any
-  obtain ⟨t0, hmint, hsp1, hsp2, hh0, hfr0⟩ : ∃ t0 : SvmState, mint c number t0 = .ok () s' ∧
+  obtain ⟨t0, hmint, hsp1, hsp2, hh0, hfr0⟩ : ∃ t0 : SvmState, mint c pp number t0 = .ok () s' ∧
       t0.stackSp.toNat ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ t0.stackSp.toNat + 1000 ∧
       t0.cpiHandler = s.cpiHandler ∧
       ∀ x : UInt64, s.stackSp.toNat ≤ x.toNat →
@@ -3839,7 +3903,7 @@ theorem payAndMint_call_of_layout {c : ClaimAccounts} {sp : Splits} {number pric
   have r8 : t0.readU8 (AccountView.dataPtr c.drop + offBump)
       = s.readU8 (AccountView.dataPtr c.drop + offBump) := hdrop _ (by omega) (by omega)
   obtain ⟨w, v, accs, data, dataLen, hcall, hchk, hsw, hacc, hup, r0, r1, r2, r3, r4, r5, hbytes,
-    hhw, hdata, hdl⟩ := mint_run hmint (hl.of_frame r9 r10) (by omega) (by omega)
+    hhw, hdata, hdl⟩ := mint_run hmint hpp (hl.of_frame r9 r10) (by omega) (by omega)
   rw [r8] at hcall
   rw [r9, r10,
     VerifyNames.readBytes_eq_of_mem_eq (s := t0) (t := s)
@@ -3857,8 +3921,8 @@ set_option maxHeartbeats 1000000 in
 of its new assets, leaves the lengths of the buyer's, the authority's, the collection's, the System
 program's and Core's data as it found them, and the collection with room for its counts. -/
 theorem payAndMint_keeps_lengths {s0 : SvmState} {c0 : ClaimAccounts} {a : AccountView}
-    {sp : Splits} {number price : UInt64} {s s' : SvmState}
-    (h : payAndMint { c0 with asset := a } sp number price s = .ok () s')
+    {sp : Splits} {pp : Pictures} {number price : UInt64} {s s' : SvmState}
+    (h : payAndMint { c0 with asset := a } sp pp number price s = .ok () s') (hpp : pp.count = 0)
     (L : Layout s { c0 with asset := a } sp)
     (hroom : 1880 ≤ s.stackSp.toNat) (hstack : s.stackSp.toNat ≤ c0.buyer.toNat)
     (hl : Lengths s (AccountView.dataPtr c0.drop))
@@ -3873,7 +3937,7 @@ theorem payAndMint_keeps_lengths {s0 : SvmState} {c0 : ClaimAccounts} {a : Accou
       ∀ A ∈ [c0.buyer, c0.auth, c0.collection, c0.sysProg, c0.coreProg], ∀ x : UInt64,
         A.toNat + 80 ≤ x.toNat → x.toNat < A.toNat + 88 → s'.mem x = s.mem x := by
   obtain ⟨w, v, accs, data, dataLen, hcall, hchk, hhw, hw1, hw2, hw3, hd1, hd2, hdl, r0, r1, r2, r3,
-    r4, r5, hbytes, hfr⟩ := payAndMint_call_of_layout h L hroom hstack hl hm
+    r4, r5, hbytes, hfr⟩ := payAndMint_call_of_layout h hpp L hroom hstack hl hm
   dsimp only at hfr hchk
   have L' := L
   have l6 := L.sysAfter
@@ -3985,12 +4049,12 @@ structure Placed (s : SvmState) (c : ClaimAccounts) (sp : Splits) (rd : Ptr) (li
     rd = AccountView.dataPtr receipt ∧ receipt.toNat + 96 ≤ 2 ^ 64 ∧
     (∀ A ∈ xs, receipt.toNat + 96 + 10240 ≤ A.toNat) ∧
     (∀ T ∈ [sp.t2, sp.t3, sp.t4], T.toNat ≠ c.buyer.toNat → receipt.toNat + 96 ≤ T.toNat) ∧
-    Follows s c.coreProg receipt
+    Follows s (fixedEntry s c) receipt
 
 /-- What `payAndMint` takes of the stack, and that it leaves the other programs as they were. -/
-theorem payAndMint_took_of_layout {c : ClaimAccounts} {sp : Splits} {number price : UInt64}
+theorem payAndMint_took_of_layout {c : ClaimAccounts} {sp : Splits} {pp : Pictures} {number price : UInt64}
     {s s' : SvmState}
-    (h : payAndMint c sp number price s = .ok () s') (L : Layout s c sp)
+    (h : payAndMint c sp pp number price s = .ok () s') (hpp : pp.count = 0) (L : Layout s c sp)
     (hroom : 1880 ≤ s.stackSp.toNat) (hstack : s.stackSp.toNat ≤ c.buyer.toNat)
     (hl : Lengths s (AccountView.dataPtr c.drop))
     (hm : (IsSystem s (AccountView.keyPtr c.sysProg) ∧ SystemModelled s) ∨
@@ -3998,7 +4062,7 @@ theorem payAndMint_took_of_layout {c : ClaimAccounts} {sp : Splits} {number pric
     s'.cpiHandler = s.cpiHandler ∧ s'.stackSp.toNat ≤ s.stackSp.toNat ∧
       s.stackSp.toNat ≤ s'.stackSp.toNat + 1880 := by
   obtain ⟨w, v, accs, data, dataLen, hcall, hchk, hhw, hw1, hw2, hw3, -⟩ :=
-    payAndMint_call_of_layout h L hroom hstack hl hm
+    payAndMint_call_of_layout h hpp L hroom hstack hl hm
   obtain ⟨hsv, hhv⟩ := coreCreateSigned_took hcall (by omega)
   obtain ⟨hsc, hhc, -⟩ := checkMinted_frame hchk (by omega)
   exact ⟨hhc.trans (hhv.trans hhw), by omega, by omega⟩
@@ -4018,7 +4082,7 @@ buyer's receipt. The claim's accounts are where its checks found them (`Placed`)
 its other new assets (`rest` the ones after it), the System program is as lean-svm models it or the
 claim is free with nothing at its new assets' addresses, Core keeps lengths (`CallsKeepLengths`), and
 the drop's prefixes are a drop's. -/
-theorem Kept.step {s u u' : SvmState} {c : ClaimAccounts} {sp : Splits} {rd : Ptr}
+theorem Kept.step {s u u' : SvmState} {c : ClaimAccounts} {sp : Splits} {pp : Pictures} {rd : Ptr}
     {price cap limit : UInt64} {xs : List AccountView} {a : AccountView} {rest : List AccountView}
     (hP : Placed s c sp rd limit xs) (hsuf : (a :: rest) <:+ xs)
     (hK : Kept s u c sp (a :: rest))
@@ -4026,7 +4090,7 @@ theorem Kept.step {s u u' : SvmState} {c : ClaimAccounts} {sp : Splits} {rd : Pt
     (hsys : IsSystem s (AccountView.keyPtr c.sysProg))
     (hcore : IsCore s (AccountView.keyPtr c.coreProg))
     (hkl : CallsKeepLengths s c) (hl : Lengths s (AccountView.dataPtr c.drop))
-    (h : mintOneMore c sp a rd price cap limit u = .ok () u') :
+    (h : mintOneMore c sp pp a rd price cap limit u = .ok () u') (hpp : pp.count = 0) :
     Kept s u' c sp rest ∧
       Math.claim (asDrop cap price (u.readU64 (AccountView.dataPtr c.drop + offMinted))
         (u.readU64 (AccountView.dataPtr c.drop + offCollected))) =
@@ -4042,7 +4106,7 @@ theorem Kept.step {s u u' : SvmState} {c : ClaimAccounts} {sp : Splits} {rd : Pt
         (u'.readU64 rd).toNat = (u.readU64 rd).toNat + 1) ∧
       -- and the run, for what the layers after this one say of it
       ∃ (t u1 : SvmState) (number newCollected : UInt64),
-        payAndMint { c with asset := a } sp number price t = .ok () u1 ∧
+        payAndMint { c with asset := a } sp pp number price t = .ok () u1 ∧
         Layout t { c with asset := a } sp ∧ 1880 ≤ t.stackSp.toNat ∧
         t.stackSp.toNat ≤ c.buyer.toNat ∧ Lengths t (AccountView.dataPtr c.drop) ∧
         ((IsSystem t (AccountView.keyPtr c.sysProg) ∧ SystemModelled t) ∨
@@ -4085,7 +4149,7 @@ theorem Kept.step {s u u' : SvmState} {c : ClaimAccounts} {sp : Splits} {rd : Pt
   have y3 := hP.sizes sp.t3 (by simp)
   have y4 := hP.sizes sp.t4 (by simp)
   have hrestP : ∀ A ∈ rest, a.toNat + lenOf s a + 10336 ≤ A.toNat ∧
-      A.toNat + lenOf s A + 10336 ≤ 562950047886239 := fun A hA =>
+      A.toNat + lenOf s A + 10336 ≤ 2251799813685248 := fun A hA =>
     ⟨hpair A hA, (hP.extras.after A (hrx A hA)).2.2.2.2.1⟩
   -- the receipt, where there is one
   have hR : limit = 0 ∨ ∃ R : AccountView, c.coreProg.toNat + lenOf s c.coreProg + 10336 ≤ R.toNat ∧
@@ -4220,8 +4284,8 @@ theorem Kept.step {s u u' : SvmState} {c : ClaimAccounts} {sp : Splits} {rd : Pt
         · right; right; revert h1; show (a + 72).toNat ≤ _ → _; aw)
   have hroomT : 1880 ≤ t.stackSp.toNat := by rw [htsp]; omega
   have hstkT : t.stackSp.toNat ≤ c.buyer.toNat := by rw [htsp]; exact hstk
-  have hk := payAndMint_keeps_of_layout hpm Lt hroomT hstkT hlt hmt
-  obtain ⟨hh1, hs1, hs2⟩ := payAndMint_took_of_layout hpm Lt hroomT hstkT hlt hmt
+  have hk := payAndMint_keeps_of_layout hpm hpp Lt hroomT hstkT hlt hmt
+  obtain ⟨hh1, hs1, hs2⟩ := payAndMint_took_of_layout hpm hpp Lt hroomT hstkT hlt hmt
   have hcoreT : IsCore t (AccountView.keyPtr c.coreProg) :=
     isCore_of_frame hcore (by omega) (hkeysT c.coreProg (by simp))
   have hsameT : SameKey t (AccountView.keyPtr c.auth) (AccountView.keyPtr c.buyer) →
@@ -4233,8 +4297,8 @@ theorem Kept.step {s u u' : SvmState} {c : ClaimAccounts} {sp : Splits} {rd : Pt
     rcases hrdpos with h0 | ⟨r1, -⟩
     · exact Or.inl h0
     · right; left; omega
-  obtain ⟨hfits1, hkl1⟩ := payAndMint_keeps_lengths hpm Lt hroomT hstkT hlt hmt hkl hth' hcoreT hsameT
-    hfitsT
+  obtain ⟨hfits1, hkl1⟩ := payAndMint_keeps_lengths hpm hpp Lt hroomT hstkT hlt hmt hkl hth' hcoreT
+    hsameT hfitsT
   dsimp only at hk hkl1
   have elen : ∀ A ∈ [c.buyer, c.auth, c.treasury, c.collection, c.sysProg, c.coreProg, sp.t2, sp.t3,
       sp.t4] ++ (a :: rest), lenOf t A = lenOf s A := fun A hA => by rw [eT A hA]
@@ -4497,15 +4561,15 @@ theorem Kept.step {s u u' : SvmState} {c : ClaimAccounts} {sp : Splits} {rd : Pt
 `rest` still to mint, the `mintOneMore`s at them keep it, count `rest.length` more NFTs, which are the
 model's next `rest.length` claims, all going through (`LeanDrop.Math.claims`), and on a drop with a
 limit add as many to the buyer's receipt, never passing the limit. -/
-theorem Kept.mints {s : SvmState} {c : ClaimAccounts} {sp : Splits} {rd : Ptr}
+theorem Kept.mints {s : SvmState} {c : ClaimAccounts} {sp : Splits} {pp : Pictures} {rd : Ptr}
     {price cap limit : UInt64} {xs : List AccountView}
     (hP : Placed s c sp rd limit xs)
     (hm : SystemModelled s ∨ (price = 0 ∧ ∀ A ∈ xs, s.readU64 (A + ABI.accLamportsOffset) = 0))
     (hsys : IsSystem s (AccountView.keyPtr c.sysProg))
     (hcore : IsCore s (AccountView.keyPtr c.coreProg))
-    (hkl : CallsKeepLengths s c) (hl : Lengths s (AccountView.dataPtr c.drop)) :
+    (hkl : CallsKeepLengths s c) (hl : Lengths s (AccountView.dataPtr c.drop)) (hpp : pp.count = 0) :
     ∀ (rest : List AccountView) (u u' : SvmState), rest <:+ xs → Kept s u c sp rest →
-      Mints c sp rd price cap limit rest u u' →
+      Mints c sp pp rd price cap limit rest u u' →
       Kept s u' c sp [] ∧
       Math.claims (asDrop cap price (u.readU64 (AccountView.dataPtr c.drop + offMinted))
         (u.readU64 (AccountView.dataPtr c.drop + offCollected))) rest.length =
@@ -4530,7 +4594,8 @@ theorem Kept.mints {s : SvmState} {c : ClaimAccounts} {sp : Splits} {rd : Ptr}
     cases hm' with
     | cons hstep hrest =>
       rename_i t
-      obtain ⟨hK', hmodel, hnum, hcap, hcol, hrc, -⟩ := Kept.step hP hsuf hK hm hsys hcore hkl hl hstep
+      obtain ⟨hK', hmodel, hnum, hcap, hcol, hrc, -⟩ :=
+        Kept.step hP hsuf hK hm hsys hcore hkl hl hstep hpp
       obtain ⟨k1, k2, k3, k4, k5, k6⟩ := ih t u' (List.IsSuffix.trans (List.suffix_cons a rest) hsuf)
         hK' hrest
       refine ⟨k1, ?_, ?_, ?_, fun _ => ?_, fun hl0 => ?_⟩
@@ -4556,12 +4621,12 @@ set_option maxHeartbeats 8000000 in
 first NFT left, given what `claim_around_its_calls` says of the way there: the first `payAndMint`
 from `t` to `s3`, `t` the state `s` but for the stack, and from `s3` to `s7` only the drop's two counts
 and the buyer's receipt written. -/
-theorem Kept.first {s t s3 s7 : SvmState} {c : ClaimAccounts} {sp : Splits} {rd : Ptr}
+theorem Kept.first {s t s3 s7 : SvmState} {c : ClaimAccounts} {sp : Splits} {pp : Pictures} {rd : Ptr}
     {number price limit : UInt64} {xs : List AccountView}
     (hP : Placed s c sp rd limit xs) (hxs : xs.length ≤ 4)
-    (hpm : payAndMint c sp number price t = .ok () s3)
-    (hroom0 : 9672 ≤ s.stackSp.toNat)
-    (htsp : t.stackSp.toNat ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ t.stackSp.toNat + 272)
+    (hpm : payAndMint c sp pp number price t = .ok () s3) (hpp : pp.count = 0)
+    (hroom0 : 10440 ≤ s.stackSp.toNat)
+    (htsp : t.stackSp.toNat ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ t.stackSp.toNat + 360)
     (htstk : t.stackSp.toNat ≤ c.buyer.toNat)
     (hup : ∀ y : UInt64, c.buyer.toNat ≤ y.toNat → t.mem y = s.mem y)
     (hth : t.cpiHandler = s.cpiHandler)
@@ -4606,7 +4671,7 @@ theorem Kept.first {s t s3 s7 : SvmState} {c : ClaimAccounts} {sp : Splits} {rd 
   have y4 := hP.sizes sp.t4 (by simp)
   have hx : ∀ A ∈ xs, c.coreProg.toNat + lenOf s c.coreProg + 10336 ≤ A.toNat ∧
       sp.t2.toNat + lenOf s sp.t2 + 10336 ≤ A.toNat ∧ sp.t3.toNat + lenOf s sp.t3 + 10336 ≤ A.toNat ∧
-      sp.t4.toNat + lenOf s sp.t4 + 10336 ≤ A.toNat ∧ A.toNat + lenOf s A + 10336 ≤ 562950047886239 :=
+      sp.t4.toNat + lenOf s sp.t4 + 10336 ≤ A.toNat ∧ A.toNat + lenOf s A + 10336 ≤ 2251799813685248 :=
     fun A hA => by
       obtain ⟨g1, g2, g3, g4, g5, -⟩ := hP.extras.after A hA
       exact ⟨g1, g2, g3, g4, g5⟩
@@ -4637,8 +4702,8 @@ theorem Kept.first {s t s3 s7 : SvmState} {c : ClaimAccounts} {sp : Splits} {rd 
       exact readU64_congr (by show (c.asset + 72).toNat + 8 ≤ _; aw) fun y h1 _ =>
         hup y (by revert h1; show (c.asset + 72).toNat ≤ _ → _; aw)
   have hroomT : 1880 ≤ t.stackSp.toNat := by omega
-  have hk := payAndMint_keeps_of_layout hpm Lt hroomT htstk hlt hmt
-  obtain ⟨hh1, hs1, hs2⟩ := payAndMint_took_of_layout hpm Lt hroomT htstk hlt hmt
+  have hk := payAndMint_keeps_of_layout hpm hpp Lt hroomT htstk hlt hmt
+  obtain ⟨hh1, hs1, hs2⟩ := payAndMint_took_of_layout hpm hpp Lt hroomT htstk hlt hmt
   have hkeysT : ∀ A ∈ [c.auth, c.buyer, c.coreProg], ∀ x : UInt64, A.toNat + 8 ≤ x.toNat →
       x.toNat < A.toNat + 40 → t.mem x = s.mem x := by
     intro A hA x h1 h2
@@ -4653,7 +4718,7 @@ theorem Kept.first {s t s3 s7 : SvmState} {c : ClaimAccounts} {sp : Splits} {rd 
     collectionFits_of_eq hfits (by omega) fun x h1 h2 => hup x (by omega)
   have hc' : ({ c with asset := c.asset } : ClaimAccounts) = c := rfl
   rw [← hc'] at hpm
-  obtain ⟨hfits1, hkl1⟩ := payAndMint_keeps_lengths hpm (by rw [hc']; exact Lt) hroomT htstk hlt
+  obtain ⟨hfits1, hkl1⟩ := payAndMint_keeps_lengths hpm hpp (by rw [hc']; exact Lt) hroomT htstk hlt
     (by rw [hc'] at hmt; exact hmt) hkl hth hcoreT hsameT hfitsT
   rw [hc'] at hpm
   -- every byte that is not one the calls or the program may write, from `s` to `s7`
@@ -4818,8 +4883,9 @@ theorem claim_one (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : 
     (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧ ∀ sp : Splits, SplitChecked s c sp →
       Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → n = fixedOf s c →
-      ∃ (t s3 : SvmState) (number : UInt64),
-        payAndMint c sp number (priceNow s (AccountView.dataPtr c.drop)) t = .ok () s3 ∧
+      ∃ (pp : Pictures) (t s3 : SvmState) (number : UInt64),
+        (NoPictures s c → pp.count = 0) ∧
+        payAndMint c sp pp number (priceNow s (AccountView.dataPtr c.drop)) t = .ok () s3 ∧
         number.toNat = (s.readU64 (AccountView.dataPtr c.drop + offMinted)).toNat + 1 ∧
         Layout t c sp ∧ 1880 ≤ t.stackSp.toNat ∧ t.stackSp.toNat ≤ c.buyer.toNat ∧
         Lengths t (AccountView.dataPtr c.drop) ∧
@@ -4836,27 +4902,27 @@ theorem claim_one (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : 
           s'.mem x = s3.mem x) ∧
         (∀ A ∈ [sp.t2, sp.t3, sp.t4], A.toNat ≠ c.buyer.toNat →
           s'.readU64 (A + ABI.accLamportsOffset) = s3.readU64 (A + ABI.accLamportsOffset)) ∧
-        (t.stackSp.toNat ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ t.stackSp.toNat + 272 ∧
+        (t.stackSp.toNat ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ t.stackSp.toNat + 360 ∧
           ∀ y : UInt64, s.stackSp.toNat ≤ y.toNat → t.mem y = s.mem y) ∧
         (∀ x : UInt64,
           (x.toNat < (AccountView.dataPtr c.drop).toNat + 32 ∨
             (AccountView.dataPtr c.drop).toNat + 48 ≤ x.toNat) →
           ((s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 = 0 ∨
-            ∀ receipt : AccountView, Follows s c.coreProg receipt →
+            ∀ receipt : AccountView, Follows s (fixedEntry s c) receipt →
               (x.toNat < (AccountView.dataPtr receipt).toNat ∨
                 (AccountView.dataPtr receipt).toNat + 8 ≤ x.toNat)) →
           s'.mem x = s3.mem x) := by
 
   obtain ⟨c, hc, hrun⟩ := claim_around_its_calls a0 n progId ixPtr ixLen s s' h
   refine ⟨c, hc, fun sp hsp hs hl hone => ?_⟩
-  obtain ⟨t, s3, s7, number, hpm, hnum, Lt, hroom, hstack, hlt, wh, hup, f1, f2, f3, f4, f5, -, -, -,
-    xs, rd, hlen, -, -, hmints, -⟩ := hrun sp hsp hs hl
+  obtain ⟨pp, t, s3, s7, number, hpp0, hpm, hnum, Lt, hroom, hstack, hlt, wh, hup, f1, f2, f3, f4, f5,
+    -, -, -, xs, rd, hlen, -, -, hmints, -⟩ := hrun sp hsp hs hl
   have hx : xs = [] := by
     rw [hone, UInt64.sub_self] at hlen
     exact List.length_eq_zero_iff.mp (by simpa using hlen)
   subst hx
   cases hmints
-  exact ⟨t, s3, number, hpm, hnum, Lt, hroom, hstack, hlt, wh, hup, f1, f2, f3, f4, f5⟩
+  exact ⟨pp, t, s3, number, hpp0, hpm, hnum, Lt, hroom, hstack, hlt, wh, hup, f1, f2, f3, f4, f5⟩
 
 /-- **A claim, in parts**: `claim_around_its_calls`, and for a claim of more than one NFT where things
 are (`Placed`) and what stays when its first NFT is made (`Kept`), from which its other NFTs go on
@@ -4864,14 +4930,15 @@ are (`Placed`) and what stays when its first NFT is made (`Kept`), from which it
 theorem claim_parts (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : UInt64)
     (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧ ∀ sp : Splits, SplitChecked s c sp →
-      Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → ManySetting s c n →
+      Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → NoPictures s c → ManySetting s c n →
       (SystemModelled s ∨ (priceNow s (AccountView.dataPtr c.drop) = 0 ∧ NoSweep s c n)) →
-      ∃ (t s3 s7 : SvmState) (number newCollected : UInt64) (xs : List AccountView) (rd : Ptr),
-        payAndMint c sp number (priceNow s (AccountView.dataPtr c.drop)) t = .ok () s3 ∧
+      ∃ (pp : Pictures) (t s3 s7 : SvmState) (number newCollected : UInt64) (xs : List AccountView) (rd : Ptr),
+        (NoPictures s c → pp.count = 0) ∧
+        payAndMint c sp pp number (priceNow s (AccountView.dataPtr c.drop)) t = .ok () s3 ∧
         Layout t c sp ∧ 1880 ≤ t.stackSp.toNat ∧ t.stackSp.toNat ≤ c.buyer.toNat ∧
         Lengths t (AccountView.dataPtr c.drop) ∧ t.cpiHandler = s.cpiHandler ∧
         (∀ y : UInt64, c.buyer.toNat ≤ y.toNat → t.mem y = s.mem y) ∧
-        t.stackSp.toNat ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ t.stackSp.toNat + 272 ∧
+        t.stackSp.toNat ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ t.stackSp.toNat + 360 ∧
         claimStep (s.readU64 (AccountView.dataPtr c.drop + offMinted))
           (s.readU64 (AccountView.dataPtr c.drop + offCap))
           (priceNow s (AccountView.dataPtr c.drop))
@@ -4885,12 +4952,12 @@ theorem claim_parts (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen 
             rd.toNat + 8 ≤ x.toNat) → s7.mem x = s3.mem x) ∧
         s7.stackSp = s3.stackSp ∧ s7.cpiHandler = s3.cpiHandler ∧
         xs.length = (n - fixedOf s c).toNat ∧ xs.length ≤ 4 ∧
-        Mints c sp rd (priceNow s (AccountView.dataPtr c.drop))
+        Mints c sp pp rd (priceNow s (AccountView.dataPtr c.drop))
           (s.readU64 (AccountView.dataPtr c.drop + offCap))
           (s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 xs s7 s' ∧
         (((s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 = 0 ∧ rd = 0) ∨
           ((s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 ≠ 0 ∧
-            ∃ receipt : AccountView, Follows s c.coreProg receipt ∧ Full s receipt ∧
+            ∃ receipt : AccountView, Follows s (fixedEntry s c) receipt ∧ Full s receipt ∧
               s.readU64 (receipt + ABI.accDataLenOffset) = receiptSize ∧
               rd = AccountView.dataPtr receipt ∧
               (s.readU64 rd).toNat <
@@ -4903,10 +4970,11 @@ theorem claim_parts (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen 
           (SystemModelled s ∨ (priceNow s (AccountView.dataPtr c.drop) = 0 ∧
             ∀ A ∈ xs, s.readU64 (A + ABI.accLamportsOffset) = 0))) := by
   obtain ⟨c, hc, hrun⟩ := claim_around_its_calls a0 n progId ixPtr ixLen s s' h
-  refine ⟨c, hc, fun sp hsp hs hl hmany hmod => ?_⟩
-  obtain ⟨t, s3, s7, number, hpm, hnum, Lt, hroomT, hstkT, hlt, wh, hup, -, -, -, ⟨hsp1, hsp2, -⟩,
+  refine ⟨c, hc, fun sp hsp hs hl hnp hmany hmod => ?_⟩
+  obtain ⟨pp, t, s3, s7, number, hpp0, hpm, hnum, Lt, hroomT, hstkT, hlt, wh, hup, -, -, -, ⟨hsp1, hsp2, -⟩,
     hafterM, ⟨newCollected, hstep, hm7, hc7⟩, hsp7, hh7, xs, rd, hlen, hfew, hEC, hmints, hrcp⟩ :=
     hrun sp hsp hs hl
+  have hpp := hpp0 hnp
   obtain ⟨L, hlo, hfirst⟩ := layout_low hc hsp hs
   have hroom := hs.room
   have hstack := hs.stack
@@ -4936,7 +5004,7 @@ theorem claim_parts (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen 
       (x.toNat < (AccountView.dataPtr c.drop).toNat + 32 ∨
         (AccountView.dataPtr c.drop).toNat + 48 ≤ x.toNat) → s7.mem x = s.mem x := by
     intro x h1 h2 h3
-    have hk := payAndMint_keeps_of_layout hpm Lt hroomT hstkT hlt hmt
+    have hk := payAndMint_keeps_of_layout hpm hpp Lt hroomT hstkT hlt hmt
     have l3 := L.treasury
     have l4 := L.collection
     have l5 := L.asset
@@ -4969,7 +5037,7 @@ theorem claim_parts (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen 
       · exact Or.inl h0
       · right; intro receipt hfr
         rw [hfr.unique hf]; exact hr
-  refine ⟨t, s3, s7, number, newCollected, xs, rd, hpm, Lt, hroomT, hstkT, hlt, wh, hup, hsp1, hsp2,
+  refine ⟨pp, t, s3, s7, number, newCollected, xs, rd, hpp0, hpm, Lt, hroomT, hstkT, hlt, wh, hup, hsp1, hsp2,
     hstep, hm7, hc7, h7, hsp7, hh7, hlen, hfew, hmints, hrcp, fun hx0 => ?_⟩
   have hn : n ≠ fixedOf s c := by
     intro hn
@@ -5012,7 +5080,7 @@ theorem claim_parts (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen 
     rcases hm' with hm | ⟨hp0, -, hall⟩
     · exact Or.inl hm
     · exact Or.inr ⟨hp0, hall⟩
-  have hK := Kept.first hP hfew hpm hroom ⟨hsp1, hsp2⟩ hstkT hup wh hm' hc.system hc.core hkl hl
+  have hK := Kept.first hP hfew hpm hpp hroom ⟨hsp1, hsp2⟩ hstkT hup wh hm' hc.system hc.core hkl hl
     hfits h7 hsp7 hh7
   exact ⟨hEC', hP, hK, hkl, hfits, hm''⟩
 
@@ -5030,7 +5098,7 @@ whose count was below the limit, and left in it `k` more, at most the limit. -/
 theorem claim_steps (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : UInt64)
     (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧ ∀ sp : Splits, SplitChecked s c sp →
-      Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → ManySetting s c n →
+      Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → NoPictures s c → ManySetting s c n →
       (SystemModelled s ∨ (priceNow s (AccountView.dataPtr c.drop) = 0 ∧ NoSweep s c n)) →
       let d := AccountView.dataPtr c.drop
       let cap := s.readU64 (d + offCap)
@@ -5049,17 +5117,18 @@ theorem claim_steps (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen 
           (s.readU64 (d + offCollected)).toNat + (xs.length + 1) * price.toNat ∧
         (∀ x : UInt64, d.toNat ≤ x.toNat → x.toNat < d.toNat + 560 →
           (x.toNat < d.toNat + 32 ∨ d.toNat + 48 ≤ x.toNat) → s'.mem x = s.mem x) ∧
-        (limit ≠ 0 → ∃ receipt : AccountView, Follows s c.coreProg receipt ∧ Full s receipt ∧
+        (limit ≠ 0 → ∃ receipt : AccountView, Follows s (fixedEntry s c) receipt ∧ Full s receipt ∧
           s.readU64 (receipt + ABI.accDataLenOffset) = receiptSize ∧
           (s.readU64 (AccountView.dataPtr receipt)).toNat < limit.toNat ∧
           (s'.readU64 (AccountView.dataPtr receipt)).toNat =
             (s.readU64 (AccountView.dataPtr receipt)).toNat + (xs.length + 1) ∧
           (s'.readU64 (AccountView.dataPtr receipt)).toNat ≤ limit.toNat) := by
   obtain ⟨c, hc, hrun⟩ := claim_around_its_calls a0 n progId ixPtr ixLen s s' h
-  refine ⟨c, hc, fun sp hsp hs hl hmany hmod => ?_⟩
-  obtain ⟨t, s3, s7, number, hpm, hnum, Lt, hroomT, hstkT, hlt, wh, hup, -, -, -, ⟨hsp1, hsp2, -⟩,
+  refine ⟨c, hc, fun sp hsp hs hl hnp hmany hmod => ?_⟩
+  obtain ⟨pp, t, s3, s7, number, hpp0, hpm, hnum, Lt, hroomT, hstkT, hlt, wh, hup, -, -, -, ⟨hsp1, hsp2, -⟩,
     hafterM, ⟨newCollected, hstep, hm7, hc7⟩, hsp7, hh7, xs, rd, hlen, hfew, hEC, hmints, hrcp⟩ :=
     hrun sp hsp hs hl
+  have hpp := hpp0 hnp
   obtain ⟨L, hlo, hfirst⟩ := layout_low hc hsp hs
   have hroom := hs.room
   have hstack := hs.stack
@@ -5089,7 +5158,7 @@ theorem claim_steps (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen 
       (x.toNat < (AccountView.dataPtr c.drop).toNat + 32 ∨
         (AccountView.dataPtr c.drop).toNat + 48 ≤ x.toNat) → s7.mem x = s.mem x := by
     intro x h1 h2 h3
-    have hk := payAndMint_keeps_of_layout hpm Lt hroomT hstkT hlt hmt
+    have hk := payAndMint_keeps_of_layout hpm hpp Lt hroomT hstkT hlt hmt
     have l3 := L.treasury
     have l4 := L.collection
     have l5 := L.asset
@@ -5183,9 +5252,9 @@ theorem claim_steps (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen 
         · exact Or.inl h0
         · right; intro receipt hfr
           rw [hfr.unique hf]; exact hr
-    have hK := Kept.first hP hfew hpm hroom ⟨hsp1, hsp2⟩ hstkT hup wh hm' hc.system hc.core hkl hl
+    have hK := Kept.first hP hfew hpm hpp hroom ⟨hsp1, hsp2⟩ hstkT hup wh hm' hc.system hc.core hkl hl
       hfits h7 hsp7 hh7
-    obtain ⟨k1, k2, k3, k4, k5, k6⟩ := Kept.mints hP hm'' hc.system hc.core hkl hl xs s7 s'
+    obtain ⟨k1, k2, k3, k4, k5, k6⟩ := Kept.mints hP hm'' hc.system hc.core hkl hl hpp xs s7 s'
       (List.suffix_refl xs) hK hmints
     refine ⟨xs, hlen, hfew, fun _ => hEC', ?_, ?_, k5 hx0, ?_, fun x h1 h2 h3 =>
       k1.drop x (by omega) (by omega) (by omega), fun hl0 => ?_⟩
@@ -5214,7 +5283,7 @@ the input. (`claim_steps`.) -/
 theorem claim_keeps_the_rest (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : UInt64)
     (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧ ∀ sp : Splits, SplitChecked s c sp →
-      (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → ManySetting s c n →
+      (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → NoPictures s c → ManySetting s c n →
         (SystemModelled s ∨ (priceNow s (AccountView.dataPtr c.drop) = 0 ∧
           NoSweep s c n)) →
         ∀ x : UInt64, (AccountView.dataPtr c.drop).toNat ≤ x.toNat →
@@ -5223,8 +5292,8 @@ theorem claim_keeps_the_rest (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr
             (AccountView.dataPtr c.drop).toNat + 48 ≤ x.toNat) →
           s'.mem x = s.mem x) := by
   obtain ⟨c, hc, hrun⟩ := claim_steps a0 n progId ixPtr ixLen s s' h
-  refine ⟨c, hc, fun sp hsp hs hl hmany hm => ?_⟩
-  obtain ⟨xs, -, -, -, -, -, -, -, hkeep, -⟩ := hrun sp hsp hs hl hmany hm
+  refine ⟨c, hc, fun sp hsp hs hl hnp hmany hm => ?_⟩
+  obtain ⟨xs, -, -, -, -, -, -, -, hkeep, -⟩ := hrun sp hsp hs hl hnp hmany hm
   exact hkeep
 
 /-- **A claim calls Metaplex Core with no lamports at the asset's address.** On the machine a claim
@@ -5237,15 +5306,16 @@ are 0. Whatever was at the asset's address when the claim began, the buyer was s
 theorem claim_sweeps_the_asset (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : UInt64)
     (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧ ∀ sp : Splits, SplitChecked s c sp →
-      (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → SystemModelled s →
+      (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → NoPictures s c → SystemModelled s →
         ∃ (t t' : SvmState) (accs data dataLen : UInt64),
           coreCreateSigned accs data dataLen (AccountView.keyPtr c.drop)
             (s.readU8 (AccountView.dataPtr c.drop + offBump)) t = .ok () t' ∧
           t.readU64 (accs + 8) = c.asset ∧
           t.readU64 (c.asset + ABI.accLamportsOffset) = 0) := by
   obtain ⟨c, hc, hrun⟩ := claim_around_its_calls a0 n progId ixPtr ixLen s s' h
-  refine ⟨c, hc, fun sp hsp hs hl hm => ?_⟩
-  obtain ⟨t0, s3, -, number, hpm, -, Lt, hroom, hstack, hlt', wh, hup, -⟩ := hrun sp hsp hs hl
+  refine ⟨c, hc, fun sp hsp hs hl hnp hm => ?_⟩
+  obtain ⟨pp, t0, s3, -, number, hpp0, hpm, -, Lt, hroom, hstack, hlt', wh, hup, -⟩ := hrun sp hsp hs hl
+  have hpp := hpp0 hnp
   have L := layout hc hsp hs
   have l1 := L.drop
   have l2 := L.auth
@@ -5257,7 +5327,7 @@ theorem claim_sweeps_the_asset (a0 : AccountView) (n : UInt64) (progId ixPtr : P
   have l8 := L.top
   have hlt := c.auth.toNat_lt
   obtain ⟨t, v, accs, data, dataLen, hcall, -, hacc, hz⟩ :=
-    payAndMint_sweeps_the_asset_of_layout hpm Lt hroom hstack hlt'
+    payAndMint_sweeps_the_asset_of_layout hpm hpp Lt hroom hstack hlt'
       (isSystem_of_frame hc.system (by omega) fun y hy _ => hup y (by omega)) (hm.of_handler wh)
   have hbump : t0.readU8 (AccountView.dataPtr c.drop + offBump)
       = s.readU8 (AccountView.dataPtr c.drop + offBump) := hup _ (by show _ ≤ (c.drop + 88 + 8).toNat; aw)
@@ -5269,7 +5339,7 @@ wallet, its start and its stop as they were. -/
 theorem claim_keeps_cap_and_price (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
     (ixLen : UInt64) (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧ ∀ sp : Splits, SplitChecked s c sp →
-      (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → ManySetting s c n →
+      (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → NoPictures s c → ManySetting s c n →
         (SystemModelled s ∨ (priceNow s (AccountView.dataPtr c.drop) = 0 ∧
           NoSweep s c n)) →
         s'.readU64 (AccountView.dataPtr c.drop + offCap)
@@ -5283,12 +5353,12 @@ theorem claim_keeps_cap_and_price (a0 : AccountView) (n : UInt64) (progId ixPtr 
         s'.readU64 (AccountView.dataPtr c.drop + offStop)
           = s.readU64 (AccountView.dataPtr c.drop + offStop)) := by
   obtain ⟨c, hc, hkeep⟩ := claim_keeps_the_rest a0 n progId ixPtr ixLen s s' h
-  refine ⟨c, hc, fun sp hsp hs hl hmany hm => ?_⟩
+  refine ⟨c, hc, fun sp hsp hs hl hnp hmany hm => ?_⟩
   have L := layout hc hsp hs
   have l2 := L.auth
   have hlt := c.auth.toNat_lt
   have hd := dataPtr_toNat (A := c.drop) (by omega)
-  replace hkeep := hkeep sp hsp hs hl hmany hm
+  replace hkeep := hkeep sp hsp hs hl hnp hmany hm
   refine ⟨?_, ?_, ?_, ?_, ?_⟩
   · show s'.readU64 (AccountView.dataPtr c.drop + 16) = s.readU64 (AccountView.dataPtr c.drop + 16)
     exact readU64_congr (by aw) fun x h1 h2 =>
@@ -5328,12 +5398,12 @@ runtime's. -/
 theorem claim_keeps_lengths (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : UInt64)
     (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧ ∀ sp : Splits, SplitChecked s c sp →
-      (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → ManySetting s c n →
+      (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → NoPictures s c → ManySetting s c n →
         (SystemModelled s ∨ (priceNow s (AccountView.dataPtr c.drop) = 0 ∧
           NoSweep s c n)) →
         Lengths s' (AccountView.dataPtr c.drop)) := by
   obtain ⟨c, hc, hkeep⟩ := claim_keeps_the_rest a0 n progId ixPtr ixLen s s' h
-  refine ⟨c, hc, fun sp hsp hs hl hmany hm => ?_⟩
+  refine ⟨c, hc, fun sp hsp hs hl hnp hmany hm => ?_⟩
   have L := layout hc hsp hs
   have l2 := L.auth
   have hlt := c.auth.toNat_lt
@@ -5344,8 +5414,8 @@ theorem claim_keeps_lengths (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
   have e10 : (AccountView.dataPtr c.drop + offUriLen).toNat
       = (AccountView.dataPtr c.drop).toNat + 10 := by
     show (AccountView.dataPtr c.drop + 10).toNat = _; aw
-  exact hl.of_frame (hkeep sp hsp hs hl hmany hm _ (by omega) (by omega) (by omega))
-    (hkeep sp hsp hs hl hmany hm _ (by omega) (by omega) (by omega))
+  exact hl.of_frame (hkeep sp hsp hs hl hnp hmany hm _ (by omega) (by omega) (by omega))
+    (hkeep sp hsp hs hl hnp hmany hm _ (by omega) (by omega) (by omega))
 
 /-- **The name and the URI a claim asks Metaplex Core for.** On the machine a claim runs on
 (`Setting`), on a drop whose lengths are a drop's (`Lengths`): a claim that goes through passed its
@@ -5367,7 +5437,7 @@ the data. -/
 theorem claim_names_the_nft (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : UInt64)
     (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧ ∀ sp : Splits, SplitChecked s c sp →
-      (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) →
+      (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → NoPictures s c →
         (SystemModelled s ∨ (priceNow s (AccountView.dataPtr c.drop) = 0 ∧
           s.readU64 (c.asset + ABI.accLamportsOffset) = 0)) →
         let d := AccountView.dataPtr c.drop
@@ -5380,8 +5450,9 @@ theorem claim_names_the_nft (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
             (s.readBytes (d + offUri) (s.readU8 (d + offUriLen)).toNat ++ decimal number
               ++ dotJson)) := by
   obtain ⟨c, hc, hrun⟩ := claim_around_its_calls a0 n progId ixPtr ixLen s s' h
-  refine ⟨c, hc, fun sp hsp hs hl hm => ?_⟩
-  obtain ⟨t0, s3, -, number, hpm, hnum, Lt, hroom, hstack, hlt', wh, hup, -⟩ := hrun sp hsp hs hl
+  refine ⟨c, hc, fun sp hsp hs hl hnp hm => ?_⟩
+  obtain ⟨pp, t0, s3, -, number, hpp0, hpm, hnum, Lt, hroom, hstack, hlt', wh, hup, -⟩ := hrun sp hsp hs hl
+  have hpp := hpp0 hnp
   have L := layout hc hsp hs
   have l1 := L.drop
   have l2 := L.auth
@@ -5403,7 +5474,7 @@ theorem claim_names_the_nft (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
       exact readU64_congr (by show (c.asset + 72).toNat + 8 ≤ _; aw) fun y hy _ =>
         hup y (by revert hy; show (c.asset + 72).toNat ≤ _ → _; aw)
   obtain ⟨t, v, accs, data, dataLen, hcall, -, hbytes⟩ :=
-    payAndMint_names_the_nft_of_layout hpm Lt hroom hstack hlt' hm'
+    payAndMint_names_the_nft_of_layout hpm hpp Lt hroom hstack hlt' hm'
   have e9 : (AccountView.dataPtr c.drop + offNameLen).toNat = c.drop.toNat + 97 := by
     show (c.drop + 88 + 9).toNat = _; aw
   have e10 : (AccountView.dataPtr c.drop + offUriLen).toNat = c.drop.toNat + 98 := by
@@ -5438,7 +5509,7 @@ are (`WalletSetting`) is so on the machine a claim runs on (`Setting`), given th
 address, which is in the input too, is not in the stack. -/
 theorem Setting.wallet {s : SvmState} {a0 : AccountView} {progId : Ptr} {c : ClaimAccounts}
     {sp : Splits} (hc : ClaimChecked s a0 progId c) (hsp : SplitChecked s c sp)
-    (hs : Setting s c sp) (hprog : OffStackOf s 272 progId 32) :
+    (hs : Setting s c sp) (hprog : OffStackOf s 360 progId 32) :
     WalletSetting s c progId := by
   have L := layout hc hsp hs
   have l1 := L.drop
@@ -5453,12 +5524,12 @@ theorem Setting.wallet {s : SvmState} {a0 : AccountView} {progId : Ptr} {c : Cla
   have hstack := hs.stack
   have hlow := hs.low
   have hlt := c.auth.toNat_lt
-  refine ⟨by omega, ⟨?_, Or.inr ?_⟩, ⟨?_, Or.inr ?_⟩, ⟨?_, Or.inr ?_⟩, ⟨?_, Or.inr ?_⟩, hprog,
-    ⟨by omega, by omega⟩, fun receipt hf => ?_⟩
-  · show (c.drop + 88 + 12).toNat + 4 ≤ 2 ^ 64; aw
-  · show s.stackSp.toNat ≤ (c.drop + 88 + 12).toNat; aw
-  · show (c.drop + 88 + 452).toNat + 1 ≤ 2 ^ 64; aw
-  · show s.stackSp.toNat ≤ (c.drop + 88 + 452).toNat; aw
+  have hlo := (layout_low hc hsp hs).2.1
+  obtain ⟨-, fC, -, fH, -, -⟩ := fixedEntry_bounds hc.coreProg.2 hsp.pictures hs hlo
+  refine ⟨by omega, ⟨?_, Or.inr ?_⟩, ⟨?_, Or.inr ?_⟩, ⟨?_, Or.inr ?_⟩, hprog,
+    ⟨by omega, Or.inr (by omega)⟩, fun receipt hf => ?_⟩
+  · show (c.drop + 88).toNat + 560 ≤ 2 ^ 64; aw
+  · show s.stackSp.toNat ≤ (c.drop + 88).toNat; aw
   · show (c.buyer + 8).toNat + 32 ≤ 2 ^ 64; aw
   · show s.stackSp.toNat ≤ (c.buyer + 8).toNat; aw
   · show (c.drop + 8).toNat + 16 ≤ 2 ^ 64; aw
@@ -5526,20 +5597,20 @@ the limit, however many NFTs it asks for in a claim. -/
 theorem claim_adds_k_to_the_receipt (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
     (ixLen : UInt64) (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧ ∀ sp : Splits, SplitChecked s c sp →
-      (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → ManySetting s c n →
+      (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → NoPictures s c → ManySetting s c n →
         (SystemModelled s ∨ (priceNow s (AccountView.dataPtr c.drop) = 0 ∧
           NoSweep s c n)) →
         let limit := (s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64
         let k := (n - fixedOf s c).toNat + 1
-        limit ≠ 0 → ∃ receipt : AccountView, Follows s c.coreProg receipt ∧ Full s receipt ∧
+        limit ≠ 0 → ∃ receipt : AccountView, Follows s (fixedEntry s c) receipt ∧ Full s receipt ∧
           s.readU64 (receipt + ABI.accDataLenOffset) = receiptSize ∧
           (s.readU64 (AccountView.dataPtr receipt)).toNat < limit.toNat ∧
           (s'.readU64 (AccountView.dataPtr receipt)).toNat =
             (s.readU64 (AccountView.dataPtr receipt)).toNat + k ∧
           (s'.readU64 (AccountView.dataPtr receipt)).toNat ≤ limit.toNat) := by
   obtain ⟨c, hc, hrun⟩ := claim_steps a0 n progId ixPtr ixLen s s' h
-  refine ⟨c, hc, fun sp hsp hs hl hmany hm => ?_⟩
-  obtain ⟨xs, hlen, -, -, -, -, -, -, -, hrc⟩ := hrun sp hsp hs hl hmany hm
+  refine ⟨c, hc, fun sp hsp hs hl hnp hmany hm => ?_⟩
+  obtain ⟨xs, hlen, -, -, -, -, -, -, -, hrc⟩ := hrun sp hsp hs hl hnp hmany hm
   simp only
   rw [← hlen]
   exact hrc
@@ -5558,15 +5629,17 @@ derived from where the accounts are, and nothing more is assumed; of a claim of 
 theorem claim_adds_one_to_the_receipt (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
     (ixLen : UInt64) (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧ ∀ sp : Splits, SplitChecked s c sp →
-      (Setting s c sp → OffStackOf s 272 progId 32 →
+      (Setting s c sp → OffStackOf s 360 progId 32 →
         let limit := (s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64
-        let others := (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 - 1
+        let extra : UInt64 :=
+          if ((s.readU8 (AccountView.dataPtr c.drop + offPictures)).toUInt64 == 0) = true then 0 else 3
+        let others := extra + ((s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 - 1)
         (limit = 0 ∧ (8 + others ≤ n ∧ n ≤ 8 + others + 4)) ∨
         (∃ receipt count : UInt64, limit ≠ 0 ∧ (9 + others ≤ n ∧ n ≤ 9 + others + 4) ∧
-          Follows s c.coreProg receipt ∧ Full s receipt ∧
+          Follows s (fixedEntry s c) receipt ∧ Full s receipt ∧
           ReceiptChecked s receipt c.buyer c.drop progId count ∧
           count.toNat < limit.toNat ∧
-          ((n = 9 + others) ∨ (Lengths s (AccountView.dataPtr c.drop) ∧ ManySetting s c n ∧
+          ((n = 9 + others) ∨ (Lengths s (AccountView.dataPtr c.drop) ∧ NoPictures s c ∧ ManySetting s c n ∧
               (SystemModelled s ∨ (priceNow s (AccountView.dataPtr c.drop) = 0 ∧
                 NoSweep s c n))) →
             (s'.readU64 (AccountView.dataPtr receipt)).toNat
@@ -5591,21 +5664,22 @@ theorem claim_adds_one_to_the_receipt (a0 : AccountView) (n : UInt64) (progId ix
     have hd := dataPtr_toNat (A := c.drop) (by omega)
     have hr := dataPtr_toNat (A := receipt) (by omega)
     refine Or.inr ⟨receipt, count, hl, hn, hfol, hfull, hchk, hlt, fun hcase => ?_⟩
-    rcases hcase with hone | ⟨hlen, hMS, hmod⟩
+    rcases hcase with hone | ⟨hlen, hnp, hMS, hmod⟩
     · obtain ⟨e1, e2⟩ := hwr hone (by omega) (by omega)
-      have e0 : (n - (9 + ((s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 - 1))).toNat
-          = 0 := by rw [hone, UInt64.sub_self]; rfl
-      rw [e0]
+      have e0 : ∀ x : UInt64, x = n → (n - x).toNat = 0 := fun x hx => by
+        rw [hx, UInt64.sub_self]; rfl
+      rw [e0 _ hone.symm]
       refine ⟨e1, by omega, ?_⟩
       simp only [Nat.zero_add, Math.attempts, e2]
-    · have hk' := hk sp hsp hs hlen hMS hmod
+    · have hk' := hk sp hsp hs hlen hnp hMS hmod
       dsimp only at hk'
       obtain ⟨R, hR, -, -, -, heq, hle⟩ := hk' hl
       obtain rfl := hfol.unique hR
       have hf : fixedOf s c
-          = 9 + ((s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 - 1) := by
+          = 9 + ((if ((s.readU8 (AccountView.dataPtr c.drop + offPictures)).toUInt64 == 0) = true then
+              0 else 3) + ((s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 - 1)) := by
         unfold fixedOf
-        rw [if_neg (by simpa using hl)]
+        rw [if_neg (by simpa using hl), UInt64.add_assoc]
       rw [hf, hchk.count] at heq
       have hle' := hle
       rw [heq] at hle'
@@ -5634,17 +5708,19 @@ theorem _root_.LeanDrop.VerifyWrites.claim_counts_the_wallet (a0 : AccountView) 
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧
       (WalletSetting s c progId →
         let limit := (s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64
-        let others := (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 - 1
+        let extra : UInt64 :=
+          if ((s.readU8 (AccountView.dataPtr c.drop + offPictures)).toUInt64 == 0) = true then 0 else 3
+        let others := extra + ((s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 - 1)
         (limit = 0 ∧ (8 + others ≤ n ∧ n ≤ 8 + others + 4)) ∨
         (∃ receipt count : UInt64, limit ≠ 0 ∧ (9 + others ≤ n ∧ n ≤ 9 + others + 4) ∧
-          Follows s c.coreProg receipt ∧ Full s receipt ∧
+          Follows s (fixedEntry s c) receipt ∧ Full s receipt ∧
           ReceiptChecked s receipt c.buyer c.drop progId count ∧
           count.toNat < limit.toNat ∧
           ((n = 9 + others ∧
               (AccountView.dataPtr c.drop).toNat + 48 ≤ (AccountView.dataPtr receipt).toNat ∧
               (AccountView.dataPtr receipt).toNat + 8 ≤ 2 ^ 64) ∨
             (∃ sp : Splits, SplitChecked s c sp ∧ Setting s c sp ∧
-              Lengths s (AccountView.dataPtr c.drop) ∧ ManySetting s c n ∧
+              Lengths s (AccountView.dataPtr c.drop) ∧ NoPictures s c ∧ ManySetting s c n ∧
               (SystemModelled s ∨ (priceNow s (AccountView.dataPtr c.drop) = 0 ∧
                 NoSweep s c n))) →
             (s'.readU64 (AccountView.dataPtr receipt)).toNat
@@ -5659,21 +5735,22 @@ theorem _root_.LeanDrop.VerifyWrites.claim_counts_the_wallet (a0 : AccountView) 
   rcases hw hws with h0 | ⟨receipt, count, hl, hn, hfol, hfull, hchk, hlt, hwr⟩
   · exact Or.inl h0
   · refine Or.inr ⟨receipt, count, hl, hn, hfol, hfull, hchk, hlt, fun hcase => ?_⟩
-    rcases hcase with ⟨hone, h1, h2⟩ | ⟨sp, hsp, hs, hlen, hMS, hmod⟩
+    rcases hcase with ⟨hone, h1, h2⟩ | ⟨sp, hsp, hs, hlen, hnp, hMS, hmod⟩
     · obtain ⟨e1, e2⟩ := hwr hone h1 h2
-      have e0 : (n - (9 + ((s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 - 1))).toNat
-          = 0 := by rw [hone, UInt64.sub_self]; rfl
-      rw [e0]
+      have e0 : ∀ x : UInt64, x = n → (n - x).toNat = 0 := fun x hx => by
+        rw [hx, UInt64.sub_self]; rfl
+      rw [e0 _ hone.symm]
       refine ⟨e1, by omega, ?_⟩
       simp only [Nat.zero_add, Math.attempts, e2]
-    · have hk' := hk sp hsp hs hlen hMS hmod
+    · have hk' := hk sp hsp hs hlen hnp hMS hmod
       dsimp only at hk'
       obtain ⟨R, hR, -, -, -, heq, hle⟩ := hk' hl
       obtain rfl := hfol.unique hR
       have hf : fixedOf s c
-          = 9 + ((s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 - 1) := by
+          = 9 + ((if ((s.readU8 (AccountView.dataPtr c.drop + offPictures)).toUInt64 == 0) = true then
+              0 else 3) + ((s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 - 1)) := by
         unfold fixedOf
-        rw [if_neg (by simpa using hl)]
+        rw [if_neg (by simpa using hl), UInt64.add_assoc]
       rw [hf, hchk.count] at heq
       refine ⟨heq, hle, ?_⟩
       rw [Math.attempts_eq _ _ _ (by omega), heq]
@@ -5690,7 +5767,7 @@ counts `k` more minted, no more than its cap, and `k` times the price more colle
 theorem claim_is_k_steps (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : UInt64)
     (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧ ∀ sp : Splits, SplitChecked s c sp →
-      (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → ManySetting s c n →
+      (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → NoPictures s c → ManySetting s c n →
         (SystemModelled s ∨ (priceNow s (AccountView.dataPtr c.drop) = 0 ∧
           NoSweep s c n)) →
         let d := AccountView.dataPtr c.drop
@@ -5705,8 +5782,8 @@ theorem claim_is_k_steps (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (i
         (s'.readU64 (d + offMinted)).toNat ≤ cap.toNat ∧
         (s'.readU64 (d + offCollected)).toNat = (s.readU64 (d + offCollected)).toNat + k * price.toNat) := by
   obtain ⟨c, hc, hrun⟩ := claim_steps a0 n progId ixPtr ixLen s s' h
-  refine ⟨c, hc, fun sp hsp hs hl hmany hm => ?_⟩
-  obtain ⟨xs, hlen, hfew, -, hclaims, hnum, hcap, hcol, -⟩ := hrun sp hsp hs hl hmany hm
+  refine ⟨c, hc, fun sp hsp hs hl hnp hmany hm => ?_⟩
+  obtain ⟨xs, hlen, hfew, -, hclaims, hnum, hcap, hcol, -⟩ := hrun sp hsp hs hl hnp hmany hm
   simp only
   rw [← hlen]
   refine ⟨by omega, by omega, ?_, hnum, hcap, hcol⟩
@@ -5721,7 +5798,7 @@ input too, is not in the stack. -/
 theorem Setting.allow {s : SvmState} {a0 : AccountView} {progId ixPtr : Ptr} {ixLen : UInt64}
     {c : ClaimAccounts} {sp : Splits} (hc : ClaimChecked s a0 progId c) (hsp : SplitChecked s c sp)
     (hs : Setting s c sp)
-    (hdata : OffStackOf s 160 ixPtr ixLen.toNat) : AllowSetting s c ixPtr ixLen := by
+    (hdata : OffStackOf s 248 ixPtr ixLen.toNat) : AllowSetting s c ixPtr ixLen := by
   have L := layout hc hsp hs
   have l1 := L.drop
   have l2 := L.auth
@@ -5745,7 +5822,7 @@ buyer's address are derived from where the accounts are. -/
 theorem claim_carried_a_proof (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : UInt64)
     (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧ ∀ sp : Splits, SplitChecked s c sp →
-      (Setting s c sp → OffStackOf s 160 ixPtr ixLen.toNat →
+      (Setting s c sp → OffStackOf s 248 ixPtr ixLen.toNat →
         let root := s.readBytes (AccountView.dataPtr c.drop +
           rootNow s (AccountView.dataPtr c.drop)) 32
         root ≠ List.replicate 32 0 →

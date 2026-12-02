@@ -1,17 +1,20 @@
 import type { ReactNode } from 'react';
-import { lamportsFromSol, shortAddress, sol } from '@/lib/format';
+import { lamportsFromSol, oddsText, shortAddress, sol } from '@/lib/format';
 import { shareOf } from '@/lib/lean-drop';
-import type { Draft, KeptPicture, Problems } from './draft';
+import { type Draft, type KeptPicture, type Problems, type ShownPicture, supplyOf, totalOf } from './draft';
 
 type Props = {
   draft: Draft;
   picture?: KeptPicture;
+  /** A drop of several: each picture's file, by id. */
+  files: Map<string, ShownPicture>;
   problems: Problems;
   /** The connected wallet, if there is one yet. */
   me?: string;
   /** About what creating the drop takes from the wallet, in lamports. */
   cost: bigint;
-  edit: (step: number) => void;
+  /** Goes back to a step; left out once the drop is created, when nothing can be changed. */
+  edit?: (step: number) => void;
   locked: boolean;
 };
 
@@ -34,9 +37,11 @@ function nftNames(name: string, supply: bigint): string {
 }
 
 /** Everything the drop will be, in plain words, each with a way back to the step that sets it. */
-export function Review({ draft, picture, problems, me, cost, edit, locked }: Props) {
+export function Review({ draft, picture, files, problems, me, cost, edit, locked }: Props) {
   const name = draft.name.trim();
-  const supply = problems.supply ? undefined : BigInt(draft.supply);
+  const several = draft.kind === 'several';
+  const supply = several ? (problems.supply || problems.picture ? undefined : totalOf(draft.pictures)) : problems.supply ? undefined : BigInt(draft.supply);
+  const firstNames = draft.pictures.slice(0, 2).map((p, i) => p.name.trim() || `Picture ${i + 1}`);
   const first = lamportsFromSol(draft.price);
   const prices = [first, ...draft.phases.map((p) => lamportsFromSol(p.price))];
   const others = draft.split.map((r) => ({ address: r.address.trim(), share: Number(r.share) || 0 }));
@@ -47,7 +52,7 @@ export function Review({ draft, picture, problems, me, cost, edit, locked }: Pro
       <dt>{term}</dt>
       <dd>
         <div className="review-value">{value}</div>
-        {step !== undefined && (
+        {step !== undefined && edit && (
           <button type="button" className="linkish edit" disabled={locked} onClick={() => edit(step)} aria-label={`Edit ${what ?? term.toLowerCase()}`}>
             Edit
           </button>
@@ -76,7 +81,30 @@ export function Review({ draft, picture, problems, me, cost, edit, locked }: Pro
 
   return (
     <dl className="review">
-      {row(
+      {several ? row(
+        'Pictures',
+        <>
+          {problems.picture && <p className="problem" style={{ marginTop: 0, marginBottom: '0.5rem' }}>{problems.picture}</p>}
+          <ol className="review-pictures">
+            {draft.pictures.map((p, i) => {
+              const s = supplyOf(p.supply);
+              const f = files.get(p.id);
+              return (
+                <li key={p.id}>
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  {f ? <img src={f.url} alt="" /> : <span className="review-missing" />}
+                  <span className="review-pic-name">{p.name.trim() || <span className="problem">No name</span>}</span>
+                  <span className="review-pic-supply">{s !== undefined ? `${s.toLocaleString('en')}${supply ? ` of ${supply.toLocaleString('en')}` : ''}` : '?'}</span>
+                  <span className="review-pic-odds">{s !== undefined && supply ? oddsText(s, supply) : ''}</span>
+                </li>
+              );
+            })}
+          </ol>
+          <small>Each NFT is drawn at random among the pictures with any left, so each one’s chance is its share of what is left.</small>
+        </>,
+        1,
+        'the pictures',
+      ) : row(
         'Picture',
         picture ? (
           <span className="review-picture">
@@ -91,13 +119,22 @@ export function Review({ draft, picture, problems, me, cost, edit, locked }: Pro
       {row(
         'Name',
         problems.name ? <span className="problem">{problems.name}</span> : (
-          <>{name}<small>The NFTs: {supply !== undefined ? nftNames(name, supply) : `${name} #1, and so on`}.</small></>
+          several
+            ? <>{name}<small>The drop and its collection. Each NFT is named after the picture it draws, with its number in the drop: “{firstNames[0]} #1” or “{firstNames[1] ?? firstNames[0]} #1”, and so on{supply !== undefined ? ` up to #${supply.toLocaleString('en')}` : ''}.</small></>
+            : <>{name}<small>The NFTs: {supply !== undefined ? nftNames(name, supply) : `${name} #1, and so on`}.</small></>
         ),
         2,
         'the name',
       )}
       {row('Description', draft.description.trim() ? <span className="review-text">{draft.description.trim()}</span> : <span className="muted">None</span>, 2, 'the description')}
-      {row('How many', supply !== undefined ? <>{supply.toLocaleString('en')}<small>The drop never mints more than this.</small></> : <span className="problem">{problems.supply}</span>, 3, 'how many')}
+      {row(
+        'How many',
+        supply !== undefined
+          ? <>{supply.toLocaleString('en')}<small>{several ? 'The sum of the pictures’ supplies. The drop never mints more than this.' : 'The drop never mints more than this.'}</small></>
+          : <span className="problem">{problems.supply || problems.picture}</span>,
+        several ? 1 : 3,
+        several ? 'the supplies' : 'how many',
+      )}
       {row(
         'Price',
         problems.price ? <span className="problem">{problems.price}</span> : (
@@ -144,7 +181,7 @@ export function Review({ draft, picture, problems, me, cost, edit, locked }: Pro
       {row('Minting opens', draft.start ? localTime(draft.start) : 'As soon as the drop is created', 4, 'when minting opens')}
       {row('Minting ends', draft.stop ? localTime(draft.stop) : 'When the last one is minted', 4, 'when minting ends')}
       {total && row('If every one sells', total)}
-      {row('Cost to create', <>About {sol(cost)} SOL<small>Rent for the drop’s account and its collection, which stays in them, and the network fee. Paid by the wallet that creates it.</small></>)}
+      {row('Cost to create', <>About {sol(cost)} SOL<small>Rent for the drop’s account{several ? ', its pictures account' : ''} and its collection, which stays in them, and the network {several ? 'fees' : 'fee'}. Paid by the wallet that creates it.</small></>)}
     </dl>
   );
 }

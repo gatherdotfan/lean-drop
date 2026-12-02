@@ -25,9 +25,12 @@ below is how many, `nfts`.
 What a claim is *meant* to be refused for: the wrong accounts, a drop that is sold out, a claim
 outside the drop's window, a buyer who is not on its allowlist or has had as many as one wallet may,
 a new asset past the first that did not sign or is not an account of its own.
+On a drop of pictures also: its pictures account not the drop's, or not every picture added, a
+sysvar not at its address, and another program in the transaction or calling the claim.
 These are not written out again here. `claimChecks` is the program's own checks, the very functions
-`LeanDrop.claim` runs before it pays and mints (`claimAccounts`, `claimStep` on the drop's four
-numbers, `windowRule`, `allowRule`, `walletRule`, `splitAccounts`, `skipEntries`, `extraAssets`), in
+`LeanDrop.claim` runs before it pays and mints (`claimAccounts`, `pictureRule`, `claimStep` on the
+drop's four numbers, `windowRule`, `allowRule`, `walletRule`, `splitAccounts`, `skipEntries`,
+`extraAssets`), in
 the order it runs them and each from the state the one before left, and (a) is that they all end in
 `.ok` (`rulesPass`).
 
@@ -41,6 +44,10 @@ a name and a line saying what it is. They are of four kinds.
   (`sizesAreSolanas`, `extrasAreSolanas`, `inputIsLow`, `stackHasRoom`, `stackIsBelowInput`, which
   together are `LeanDrop.VerifyFrame.Setting`). They are so of every input a validator hands a
   program.
+* **The drop's pictures**, on a drop of them: the program's own draw finds a picture for each NFT
+  (`picturesDraw`, run on the state, so that each NFT's name and URI, and so its rent, are known), and
+  each picture drawn has a name no longer than 32 bytes (`drawnNamesFit`). Both hold of every drop of
+  pictures this program opened and loaded, whose pictures have left between them what it has left.
 * **The drop's**: `prefixesFit`, which every drop this program opened has
   (`LeanDrop.VerifyWrites.openDrop_lengths`, `LeanDrop.VerifyFrame.claim_keeps_lengths`); and for a
   claim of more than one NFT `treasuriesAreADrops`, which every drop this program opened has too
@@ -91,9 +98,12 @@ They only read, but for the stack the time, the allowlist and the receipt take. 
 the first of them found, the other treasuries, the entry those follow (Core's, or the buyer's receipt
 on a drop with a limit per wallet), and the new assets past the first. -/
 def claimChecks (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : UInt64) :
-    SolanaM (ClaimAccounts × Splits × AccountView × List AccountView) := do
+    SolanaM (ClaimAccounts × Splits × AccountView × List AccountView × Pictures) := do
   let c ← claimAccounts a0 progId
   let d := AccountView.dataPtr c.drop
+  let pp ← pictureRule c n (← loadU8 d offPictures).toUInt64 progId
+  let prev := if pp.count == 0 then c.coreProg else pp.ixs
+  let extra : UInt64 := if pp.count == 0 then 0 else 3
   let minted ← loadU64 d offMinted
   let cap ← loadU64 d offCap
   let collected ← loadU64 d offCollected
@@ -105,18 +115,19 @@ def claimChecks (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : UI
   allowRule d (AccountView.keyPtr c.buyer) ixPtr ixLen rootOff
   let limit := (← loadU32 d offLimit).toUInt64
   let treasuries := (← loadU8 d offTreasuries).toUInt64
-  let (_, _, last) ← walletRule c n progId limit (treasuries - 1)
+  let (_, _, last) ← walletRule c prev n progId limit (extra + (treasuries - 1))
   let sp ← splitAccounts c last treasuries
-  let fixed := (if limit == 0 then 8 else 9) + (treasuries - 1)
+  let fixed := (if limit == 0 then 8 else 9) + extra + (treasuries - 1)
   let more := n - fixed
   let lastTreasury ← skipEntries last (treasuries - 1)
   let ex ← extraAssets c lastTreasury more
-  return (c, sp, last, extrasOf ex more)
+  return (c, sp, last, extrasOf ex more, pp)
 
-/-- The accounts, the other treasuries, the entry those follow and the new assets past the first, that
-a claim's checks find in the state `s`, if every one of the checks passes. -/
+/-- The accounts, the other treasuries, the entry those follow, the new assets past the first and the
+accounts for the pictures, that a claim's checks find in the state `s`, if every one of the checks
+passes. -/
 def checked? (s : SvmState) (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : UInt64) :
-    Option (ClaimAccounts × Splits × AccountView × List AccountView) :=
+    Option (ClaimAccounts × Splits × AccountView × List AccountView × Pictures) :=
   match claimChecks a0 n progId ixPtr ixLen s with
   | .ok r _ => some r
   | .err _ _ => none
@@ -211,6 +222,28 @@ more. As a number: nothing wraps. -/
 def numberOf (s : SvmState) (c : ClaimAccounts) (j : Nat) : Nat :=
   (s.readU64 (AccountView.dataPtr c.drop + offMinted)).toNat + 1 + j
 
+/-- Where picture `i` of a drop of pictures is, in its pictures account's data. -/
+def pictureAt (c : ClaimAccounts) (pp : Pictures) (i : UInt64) : Ptr :=
+  AccountView.dataPtr pp.pics + picHeader + picEntry * i
+
+/-- The pictures of `k` NFTs of a drop of pictures, the first of them after `minted`: the program's own
+draw (`drawPicture`), each run on the state the one before it left, which has that picture counted.
+Shorter than `k` if a draw is refused. -/
+def drawsFrom (c : ClaimAccounts) (pp : Pictures) : Nat → UInt64 → SvmState → List UInt64
+  | 0, _, _ => []
+  | k + 1, minted, s =>
+    match drawPicture (AccountView.dataPtr pp.pics) (AccountView.dataPtr c.drop) (AccountView.keyPtr c.drop)
+        (AccountView.dataPtr pp.slotHashes + 16) minted s with
+    | .ok i s' => i :: drawsFrom c pp k (minted + 1) s'
+    | .err _ _ => []
+
+/-- The pictures the claim's NFTs will be, on a drop of pictures (none on a drop with none). The draws
+read only the drop's address, cap and count of pictures, the slot hash and the pictures account, none
+of which a claim's payments and Core's calls before them change. -/
+def draws (s : SvmState) (c : ClaimAccounts) (pp : Pictures) (xs : List AccountView) : List UInt64 :=
+  if pp.count == 0 then []
+  else drawsFrom c pp (nfts xs) (s.readU64 (AccountView.dataPtr c.drop + offMinted)) s
+
 /-- How many decimal digits `n` has, for `n` of no more than `fuel + 1` digits. -/
 def digitsUpTo : Nat → Nat → Nat
   | 0, _ => 1
@@ -223,27 +256,35 @@ def digits (n : UInt64) : Nat :=
 /-- The length of the account data of the claim's NFT `j`: Core's 75 bytes around a name and a URI,
 the name being the drop's name prefix and the NFT's number, and the URI its URI prefix, the number and
 `.json` (`LeanDrop.VerifyCore.assetV1`). Each NFT's number, and so its length, is its own. -/
-def assetSize (s : SvmState) (c : ClaimAccounts) (j : Nat) : Nat :=
-  75 + ((s.readU8 (AccountView.dataPtr c.drop + offNameLen)).toNat + digitsUpTo 19 (numberOf s c j))
-    + ((s.readU8 (AccountView.dataPtr c.drop + offUriLen)).toNat + digitsUpTo 19 (numberOf s c j) + 5)
+def assetSize (s : SvmState) (c : ClaimAccounts) (pp : Pictures) (ds : List UInt64) (j : Nat) : Nat :=
+  if pp.count == 0 then
+    75 + ((s.readU8 (AccountView.dataPtr c.drop + offNameLen)).toNat + digitsUpTo 19 (numberOf s c j))
+      + ((s.readU8 (AccountView.dataPtr c.drop + offUriLen)).toNat + digitsUpTo 19 (numberOf s c j) + 5)
+  else
+    -- on a drop of pictures: the picture drawn's name, " #" and the number; the URI prefix, the
+    -- picture's number and ".json"
+    75 + ((s.readU8 (pictureAt c pp (ds.getD j 0) + entNameLen)).toNat + 2 + digitsUpTo 19 (numberOf s c j))
+      + ((s.readU8 (AccountView.dataPtr c.drop + offUriLen)).toNat + digitsUpTo 19 (ds.getD j 0).toNat + 5)
 
 /-- What Metaplex Core takes from the buyer for the claim's NFT `j`: the rent of its account at `r`
 lamports a byte, which is `CoreModel.rent r` of its length, and Core's fee, `CoreModel.assetFee`. As
 a number: nothing wraps. -/
-def mintCost (r : UInt64) (s : SvmState) (c : ClaimAccounts) (j : Nat) : Nat :=
-  (128 + assetSize s c j) * r.toNat + CoreModel.assetFee.toNat
+def mintCost (r : UInt64) (s : SvmState) (c : ClaimAccounts) (pp : Pictures) (ds : List UInt64)
+    (j : Nat) : Nat :=
+  (128 + assetSize s c pp ds j) * r.toNat + CoreModel.assetFee.toNat
 
 /-- Of each of the claim's NFTs from number `j` on, made at the new assets `as`: the lamports at its
 address when the claim begins, which the claim sends the buyer, and what Core takes for it. -/
-def costsFrom (r : UInt64) (s : SvmState) (c : ClaimAccounts) : Nat → List AccountView →
-    List (Nat × Nat)
+def costsFrom (r : UInt64) (s : SvmState) (c : ClaimAccounts) (pp : Pictures) (ds : List UInt64) :
+    Nat → List AccountView → List (Nat × Nat)
   | _, [] => []
-  | j, a :: as => (lamports s a, mintCost r s c j) :: costsFrom r s c (j + 1) as
+  | j, a :: as => (lamports s a, mintCost r s c pp ds j) :: costsFrom r s c pp ds (j + 1) as
 
-/-- Those of all the claim's NFTs, at its sixth account and at the new assets past it, `xs`. -/
-def costs (r : UInt64) (s : SvmState) (c : ClaimAccounts) (xs : List AccountView) :
-    List (Nat × Nat) :=
-  costsFrom r s c 0 (c.asset :: xs)
+/-- Those of all the claim's NFTs, at its sixth account and at the new assets past it, `xs`, on a
+drop of pictures each of the picture `ds` says. -/
+def costs (r : UInt64) (s : SvmState) (c : ClaimAccounts) (pp : Pictures) (ds : List UInt64)
+    (xs : List AccountView) : List (Nat × Nat) :=
+  costsFrom r s c pp ds 0 (c.asset :: xs)
 
 /-- Before each NFT, from a buyer holding `b`, which pays `p` for each NFT: the buyer holds `p`. After
 each, the buyer holds what it held, with what was at the NFT's address, less `p` and the NFT's cost. -/
@@ -291,14 +332,16 @@ def allPairs {α : Type} (p : α → α → Bool) : List α → Bool
   | a :: l => l.all (p a) && allPairs p l
 
 /-- The claim's accounts that have an entry of their own in its input: the eight, but the treasury
-when it is the buyer, which Solana then writes once; the buyer's receipt, when there is one (the entry
-`last` the other treasuries follow, when it is not Core's); those of the drop's other treasuries
+when it is the buyer, which Solana then writes once; on a drop of pictures, its pictures account and
+the two sysvars; the buyer's receipt, when there is one (the entry `last` the other treasuries
+follow, when it is not Core's or the Instructions sysvar's); those of the drop's other treasuries
 that are not the buyer; and the new assets past the first, `xs`. -/
-def entries (c : ClaimAccounts) (sp : Splits) (last : AccountView) (xs : List AccountView) :
-    List AccountView :=
+def entries (c : ClaimAccounts) (sp : Splits) (last : AccountView) (xs : List AccountView)
+    (pp : Pictures) : List AccountView :=
   [c.buyer, c.drop, c.auth] ++ (if c.treasury == c.buyer then [] else [c.treasury])
     ++ [c.collection, c.asset, c.sysProg, c.coreProg]
-    ++ (if last == c.coreProg then [] else [last])
+    ++ (if pp.count == 0 then [] else [pp.pics, pp.slotHashes, pp.ixs])
+    ++ (if last == (if pp.count == 0 then c.coreProg else pp.ixs) then [] else [last])
     ++ [sp.t2, sp.t3, sp.t4].filter (· != c.buyer)
     ++ xs
 
@@ -307,9 +350,9 @@ def entries (c : ClaimAccounts) (sp : Splits) (last : AccountView) (xs : List Ac
 So of every input a validator hands a program. Together they are `LeanDrop.VerifyFrame.Setting`. -/
 
 /-- No account's data is longer than 10 MiB, which is Solana's limit. -/
-def sizesAreSolanas (s : SvmState) (c : ClaimAccounts) (sp : Splits) : Bool :=
+def sizesAreSolanas (s : SvmState) (c : ClaimAccounts) (sp : Splits) (pp : Pictures) : Bool :=
   [c.buyer, c.auth, c.treasury, c.collection, c.asset, c.sysProg, c.coreProg, sp.t2, sp.t3,
-      sp.t4].all
+      sp.t4, pp.pics, pp.slotHashes, pp.ixs].all
     fun A => decide (dataLen s A ≤ 10485760)
 
 /-- Of the full entries that signed, one after another from `prev`, `k` at the most: none has more
@@ -334,9 +377,11 @@ def extrasAreSolanas (s : SvmState) (c : ClaimAccounts) (last : AccountView) : B
 def inputIsLow (c : ClaimAccounts) : Bool :=
   decide (c.buyer.toNat ≤ 2 ^ 48)
 
-/-- There are the 9672 bytes of stack a claim of five NFTs takes at the most. -/
+/-- There are the 10440 bytes of stack a claim of five NFTs takes at the most: 9672 on a drop with no
+pictures, and on a drop of pictures 88 more for its pictures account's address and 136 more for each
+NFT's draw and name (to be checked by the proofs). -/
 def stackHasRoom (s : SvmState) : Bool :=
-  decide (9672 ≤ s.stackSp.toNat)
+  decide (10440 ≤ s.stackSp.toNat)
 
 /-- The stack is below the input: Solana puts it at `0x200000000`. -/
 def stackIsBelowInput (s : SvmState) (c : ClaimAccounts) : Bool :=
@@ -384,22 +429,35 @@ def walletHasRoom (s : SvmState) (c : ClaimAccounts) (last : AccountView) (xs : 
 
 /-- Before each NFT the buyer holds what the claim moves of its price, having paid for those before it
 and been sent what was at their addresses. -/
-def buyerHasThePrice (r : UInt64) (s : SvmState) (c : ClaimAccounts) (sp : Splits)
-    (xs : List AccountView) : Bool :=
-  eachHasThePrice (paid s c sp) (lamports s c.buyer) (costs r s c xs)
+def buyerHasThePrice (r : UInt64) (s : SvmState) (c : ClaimAccounts) (sp : Splits) (pp : Pictures)
+    (ds : List UInt64) (xs : List AccountView) : Bool :=
+  eachHasThePrice (paid s c sp) (lamports s c.buyer) (costs r s c pp ds xs)
 
 /-- And, with whatever was at the NFT's address, which the claim sends the buyer after paying the
 treasuries, the rent of the NFT's account and Core's fee beside it. -/
-def buyerHasTheRent (r : UInt64) (s : SvmState) (c : ClaimAccounts) (sp : Splits)
-    (xs : List AccountView) : Bool :=
-  eachHasTheRent (paid s c sp) (lamports s c.buyer) (costs r s c xs)
+def buyerHasTheRent (r : UInt64) (s : SvmState) (c : ClaimAccounts) (sp : Splits) (pp : Pictures)
+    (ds : List UInt64) (xs : List AccountView) : Bool :=
+  eachHasTheRent (paid s c sp) (lamports s c.buyer) (costs r s c pp ds xs)
 
 /-- No balance passes 64 bits where the models add to one: each treasury's with what it is paid for
 all the NFTs, and the buyer's, for each NFT, with what was at its address. -/
-def nothingOverflows (r : UInt64) (s : SvmState) (c : ClaimAccounts) (sp : Splits)
-    (xs : List AccountView) : Bool :=
+def nothingOverflows (r : UInt64) (s : SvmState) (c : ClaimAccounts) (sp : Splits) (pp : Pictures)
+    (ds : List UInt64) (xs : List AccountView) : Bool :=
   (payees s c sp).all (fun p => decide (lamports s p.1 + nfts xs * paidTo c p.1 p.2 < 2 ^ 64)) &&
-  eachFits (paid s c sp) (lamports s c.buyer) (costs r s c xs)
+  eachFits (paid s c sp) (lamports s c.buyer) (costs r s c pp ds xs)
+
+/-! ## (b) The drop's pictures -/
+
+/-- On a drop of pictures, every one of the claim's NFTs is drawn a picture: the program's own draw
+(`draws`) finds one for each. It does, for each NFT, when what the pictures have left between them is
+what the drop has left, which every drop of pictures this program opened keeps. -/
+def picturesDraw (s : SvmState) (c : ClaimAccounts) (pp : Pictures) (xs : List AccountView) : Bool :=
+  pp.count == 0 || (draws s c pp xs).length == nfts xs
+
+/-- And the name of each picture drawn is no longer than the 32 bytes a picture has for it, as every
+picture added is (`addLoop`). -/
+def drawnNamesFit (s : SvmState) (c : ClaimAccounts) (pp : Pictures) (ds : List UInt64) : Bool :=
+  ds.all fun i => decide ((s.readU8 (pictureAt c pp i + entNameLen)).toNat ≤ 32)
 
 /-! ## (b) The new NFTs' accounts -/
 
@@ -474,9 +532,9 @@ the new assets past the first among them. It is so of every input Solana gives a
 other treasuries and the new assets too (`LeanDrop.VerifyReady.ready_distinct_all`,
 `LeanDrop.VerifyReady.ready_distinct_n`). -/
 def distinctAddresses (s : SvmState) (c : ClaimAccounts) (sp : Splits) (last : AccountView)
-    (xs : List AccountView) : Bool :=
+    (xs : List AccountView) (pp : Pictures) : Bool :=
   allPairs (fun p q => !CoreModel.keyEq s.mem (AccountView.keyPtr p) (AccountView.keyPtr q))
-    (entries c sp last xs)
+    (entries c sp last xs pp)
 
 /-! ## (b) The real chain's
 
@@ -505,8 +563,8 @@ what it leaves the buyer. Solana refuses a transaction that takes an account fro
 holding less and more than nothing. (This asks a little more than Solana does: an account that held
 less to begin with may be left with less still.) -/
 def buyerStaysRentExempt (r : UInt64) (s : SvmState) (c : ClaimAccounts) (sp : Splits)
-    (xs : List AccountView) : Bool :=
-  let left := leftAfter (paid s c sp) (lamports s c.buyer) (costs r s c xs)
+    (pp : Pictures) (ds : List UInt64) (xs : List AccountView) : Bool :=
+  let left := leftAfter (paid s c sp) (lamports s c.buyer) (costs r s c pp ds xs)
   left == 0 || decide (r.toNat * 128 ≤ left)
 
 /-- Each treasury this claim pays ends its first payment with at least what an account of its size
@@ -531,16 +589,20 @@ def claimReady (r : UInt64) (s : SvmState) (a0 : AccountView) (n : UInt64) (prog
   | none => false
   -- (b) of the accounts, the other treasuries, the entry they follow, and the new assets past the
   -- first, which (a) found
-  | some (c, sp, last, xs) =>
+  | some (c, sp, last, xs, pp) =>
+    let ds := draws s c pp xs
     -- the machine's
-    sizesAreSolanas s c sp && extrasAreSolanas s c last && inputIsLow c && stackHasRoom s &&
+    sizesAreSolanas s c sp pp && extrasAreSolanas s c last && inputIsLow c && stackHasRoom s &&
     stackIsBelowInput s c &&
     -- the drop's
     prefixesFit s c && treasuriesAreADrops s c xs &&
+    -- the drop's pictures
+    picturesDraw s c pp xs && drawnNamesFit s c pp ds &&
     -- the drop's and the wallet's counts
     dropHasRoom s c xs && walletHasRoom s c last xs &&
     -- the buyer's lamports
-    buyerHasThePrice r s c sp xs && buyerHasTheRent r s c sp xs && nothingOverflows r s c sp xs &&
+    buyerHasThePrice r s c sp pp ds xs && buyerHasTheRent r s c sp pp ds xs &&
+    nothingOverflows r s c sp pp ds xs &&
     -- the new NFTs' accounts
     assetIsNew s c && extrasAreNew s xs &&
     -- the collection's account
@@ -550,9 +612,9 @@ def claimReady (r : UInt64) (s : SvmState) (a0 : AccountView) (n : UInt64) (prog
     buyerIsWritable s c && treasuriesAreWritable s c sp && assetIsWritable s c &&
     extrasAreWritable s xs && collectionIsWritable s c &&
     -- different accounts
-    distinctAddresses s c sp last xs &&
+    distinctAddresses s c sp last xs pp &&
     -- the real chain's, which the models do not need
-    assetSigned s c && buyerIsAWallet s c && buyerStaysRentExempt r s c sp xs &&
+    assetSigned s c && buyerIsAWallet s c && buyerStaysRentExempt r s c sp pp ds xs &&
     treasuriesStayRentExempt r s c sp
 
 end LeanDrop.Ready

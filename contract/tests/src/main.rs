@@ -22,6 +22,11 @@ use {
 const CORE: Address = address!("CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d");
 const SYSTEM: Address = address!("11111111111111111111111111111111");
 const TOKEN: Address = address!("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
+const SLOT_HASHES: Address = address!("SysvarS1otHashes111111111111111111111111111");
+const INSTRUCTIONS: Address = address!("Sysvar1nstructions1111111111111111111111111");
+const SYSVAR: Address = address!("Sysvar1111111111111111111111111111111111111");
+const COMPUTE_BUDGET: Address = address!("ComputeBudget111111111111111111111111111111");
+const MEMO: Address = address!("MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr");
 const DROP_SIZE: usize = 560;
 /// Where an opening's name prefix begins in its data, after what has a fixed place.
 const OPEN_HEADER: usize = 352;
@@ -265,6 +270,8 @@ struct Drop {
     creator: Address,
     /// the wallets that may claim (none: anyone)
     list: Vec<Address>,
+    /// its pictures, each a name and a supply (none: a drop of numbered NFTs, as every drop was)
+    pictures: Vec<(String, u32)>,
     /// the collection the opening makes: the program's address for the seeds "coll" and the drop
     collection: Address,
     coll_bump: u8,
@@ -331,6 +338,8 @@ fn open_data(d: &Drop) -> Vec<u8> {
         }
     }
     data.push(1 + d.phases.len() as u8);
+    // how many pictures (0: none)
+    data.push(d.pictures.len() as u8);
     data.resize(OPEN_HEADER, 0);
     data.extend_from_slice(d.name.as_bytes());
     data.extend_from_slice(d.uri.as_bytes());
@@ -344,7 +353,7 @@ fn open_data(d: &Drop) -> Vec<u8> {
 }
 
 fn open_ix(c: &Chain, d: &Drop) -> Instruction {
-    Instruction {
+    let mut ix = Instruction {
         program_id: c.program,
         accounts: vec![
             AccountMeta::new(d.key, true),
@@ -355,7 +364,12 @@ fn open_ix(c: &Chain, d: &Drop) -> Instruction {
             AccountMeta::new_readonly(CORE, false),
         ],
         data: open_data(d),
+    };
+    // a drop of pictures names its pictures account
+    if !d.pictures.is_empty() {
+        ix.accounts.push(AccountMeta::new(pictures_address(c, d), false));
     }
+    ix
 }
 
 fn claim_ix(c: &Chain, d: &Drop, buyer: &Address, asset: &Address) -> Instruction {
@@ -461,6 +475,7 @@ fn prepare(c: &mut Chain, cap: u64, price: u64, name: &str, uri: &str) -> (Drop,
         phases: vec![],
         creator: c.payer.pubkey(),
         list: vec![],
+        pictures: vec![],
         collection,
         coll_bump,
         coll_name: "Lean Apes".into(),
@@ -484,7 +499,13 @@ fn open(c: &mut Chain, d: &Drop, key: &Keypair) -> Result<u64, String> {
     let rent = c.svm.minimum_balance_for_rent_exemption(DROP_SIZE);
     let make = create_account_ix(&c.payer.pubkey(), &d.key, rent, DROP_SIZE as u64, &c.program);
     let ix = open_ix(c, d);
-    c.send(&[make, ix], &[key])
+    if d.pictures.is_empty() {
+        c.send(&[make, ix], &[key])
+    } else {
+        // a drop of pictures: its pictures account too, made with the drop's own keypair
+        let pics = create_pictures_ix(c, d, d.pictures.len());
+        c.send(&[make, pics, ix], &[key])
+    }
 }
 
 fn opened_with_limit(c: &mut Chain, cap: u64, price: u64, limit: u32, name: &str, uri: &str) -> Drop {
@@ -562,6 +583,12 @@ fn phase_list(d: &Drop, now: u64) -> &[Address] {
 
 fn claim_ix_for(c: &Chain, d: &Drop, buyer: &Address, asset: &Address) -> Instruction {
     let mut ix = claim_ix(c, d, buyer, asset);
+    // on a drop of pictures, its pictures account and the two sysvars
+    if !d.pictures.is_empty() {
+        ix.accounts.push(AccountMeta::new(pictures_address(c, d), false));
+        ix.accounts.push(AccountMeta::new_readonly(SLOT_HASHES, false));
+        ix.accounts.push(AccountMeta::new_readonly(INSTRUCTIONS, false));
+    }
     // on a drop with an allowlist, the buyer's proof; or, for a buyer not on it, the first wallet's
     let list = phase_list(d, c.now());
     if !list.is_empty() {
@@ -598,6 +625,167 @@ fn claim(c: &mut Chain, d: &Drop, buyer: &Keypair) -> Result<(Address, u64), Str
 /// What the drop counts: minted, collected.
 fn counts(c: &Chain, d: &Drop) -> (u64, u64) {
     (c.u64_at(&d.key, 32), c.u64_at(&d.key, 40))
+}
+
+// ---------------------------------------------------------------- pictures: a drop of random pictures
+
+/// Where a drop's pictures account is: the address the system program derives from the drop's, the
+/// seed "pictures" and the program.
+fn pictures_address(c: &Chain, d: &Drop) -> Address {
+    Address::create_with_seed(&d.key, "pictures", &c.program).unwrap()
+}
+
+/// How long the pictures account of `n` pictures is.
+fn pictures_size(n: usize) -> usize {
+    64 + 48 * n
+}
+
+/// The system program's CreateAccountWithSeed: the pictures account for `n` pictures, which only the
+/// drop's keypair can make, paid for by the chain's payer.
+fn create_pictures_ix(c: &Chain, d: &Drop, n: usize) -> Instruction {
+    let size = pictures_size(n);
+    let mut data = with_seed(3, &d.key, "pictures");
+    data.extend_from_slice(&c.svm.minimum_balance_for_rent_exemption(size).to_le_bytes());
+    data.extend_from_slice(&(size as u64).to_le_bytes());
+    data.extend_from_slice(c.program.as_ref());
+    Instruction {
+        program_id: SYSTEM,
+        accounts: vec![
+            AccountMeta::new(c.payer.pubkey(), true),
+            AccountMeta::new(pictures_address(c, d), false),
+            AccountMeta::new_readonly(d.key, true),
+        ],
+        data,
+    }
+}
+
+/// AddPictures' data: the first picture's number, how many, and each picture's name and supply.
+fn add_pictures_data(first: usize, pictures: &[(Vec<u8>, u32)]) -> Vec<u8> {
+    let mut data = vec![3u8, first as u8, pictures.len() as u8];
+    for (name, supply) in pictures {
+        data.push(name.len() as u8);
+        data.extend_from_slice(name);
+        data.extend_from_slice(&supply.to_le_bytes());
+    }
+    data
+}
+
+fn add_pictures_ix(c: &Chain, d: &Drop, loader: &Address, first: usize, pictures: &[(String, u32)]) -> Instruction {
+    let raw: Vec<(Vec<u8>, u32)> = pictures.iter().map(|(n, s)| (n.as_bytes().to_vec(), *s)).collect();
+    Instruction {
+        program_id: c.program,
+        accounts: vec![AccountMeta::new_readonly(*loader, true), AccountMeta::new_readonly(d.key, false), AccountMeta::new(pictures_address(c, d), false)],
+        data: add_pictures_data(first, &raw),
+    }
+}
+
+/// Adds all of a drop's pictures, 25 to a transaction, as its payer (the chain's): the units each
+/// batch took.
+fn load_pictures(c: &mut Chain, d: &Drop) -> Result<Vec<u64>, String> {
+    let mut cus = vec![];
+    for (k, batch) in d.pictures.chunks(25).enumerate() {
+        let ix = add_pictures_ix(c, d, &d.payer, 25 * k, batch);
+        cus.push(c.send(&[ix], &[])?);
+    }
+    Ok(cus)
+}
+
+/// A drop of pictures, opened and with all its pictures added.
+fn opened_pictures(c: &mut Chain, cap: u64, price: u64, uri: &str, pictures: Vec<(String, u32)>) -> Drop {
+    let (mut d, key) = prepare(c, cap, price, "", uri);
+    d.pictures = pictures;
+    open(c, &d, &key).expect("the drop does not open");
+    load_pictures(c, &d).expect("the pictures are not added");
+    d
+}
+
+/// What a pictures account holds: who may add, the sum of the supplies added, how many pictures, how
+/// many added, and each picture's name, supply and count minted.
+struct Pics {
+    loader: Address,
+    sum: u64,
+    count: u8,
+    loaded: u8,
+    pics: Vec<(String, u32, u32)>,
+}
+
+fn pictures_state(c: &Chain, d: &Drop) -> Pics {
+    let data = c.data(&pictures_address(c, d));
+    let count = data.get(48).copied().unwrap_or(0);
+    let pics = (0..count as usize)
+        .map(|i| {
+            let e = &data[64 + 48 * i..64 + 48 * (i + 1)];
+            let len = e[8] as usize;
+            (String::from_utf8_lossy(&e[16..16 + len.min(32)]).into_owned(), u32::from_le_bytes(e[0..4].try_into().unwrap()), u32::from_le_bytes(e[4..8].try_into().unwrap()))
+        })
+        .collect();
+    Pics {
+        loader: Address::new_from_array(data.get(8..40).map(|s| s.try_into().unwrap()).unwrap_or([0; 32])),
+        sum: data.get(40..48).map(|s| u64::from_le_bytes(s.try_into().unwrap())).unwrap_or(0),
+        count,
+        loaded: data.get(49).copied().unwrap_or(0),
+        pics,
+    }
+}
+
+/// Sets the SlotHashes sysvar to one slot hash, so that the draws are reproducible.
+fn set_slot_hash(c: &mut Chain, slot: u64, hash: [u8; 32]) {
+    c.svm.set_sysvar(&solana_slot_hashes::SlotHashes::new(&[(slot, solana_hash::Hash::new_from_array(hash))]));
+}
+
+/// The most recent slot hash, as the SlotHashes account has it.
+fn slot_hash(c: &Chain) -> [u8; 32] {
+    c.data(&SLOT_HASHES)[16..48].try_into().unwrap()
+}
+
+/// The pictures a claim of `k` on a drop of pictures should draw, worked out here as the program is
+/// meant to: for each NFT, the SHA-256 of the most recent slot hash, the drop's address and the count
+/// minted before it, its first 8 bytes as a number modulo what the drop has left, and the picture that
+/// number falls in, by what each has left; each draw counting before the next.
+fn expected_draws(c: &Chain, d: &Drop, k: usize) -> Vec<usize> {
+    let hash = slot_hash(c);
+    let (mut minted, _) = counts(c, d);
+    let mut left: Vec<u64> = pictures_state(c, d).pics.iter().map(|(_, s, m)| (*s - *m) as u64).collect();
+    let mut out = vec![];
+    for _ in 0..k {
+        let h = solana_sha256_hasher::hashv(&[&hash, d.key.as_ref(), &minted.to_le_bytes()]).to_bytes();
+        let mut x = u64::from_le_bytes(h[..8].try_into().unwrap()) % (d.cap - minted);
+        let mut i = 0;
+        while x >= left[i] {
+            x -= left[i];
+            i += 1;
+        }
+        left[i] -= 1;
+        minted += 1;
+        out.push(i);
+    }
+    out
+}
+
+/// A claim of `k`: the first new asset in its usual place, the others after everything else. On a
+/// drop with a limit, the receipt is made first if it is not there, in the same transaction.
+fn claim_k(c: &mut Chain, d: &Drop, buyer: &Keypair, k: usize) -> Result<(Vec<Address>, u64), String> {
+    let assets: Vec<Keypair> = (0..k).map(|_| Keypair::new()).collect();
+    let mut ixs = vec![];
+    if d.limit > 0 && c.svm.get_account(&receipt_address(c, d, &buyer.pubkey())).is_none() {
+        ixs.push(create_receipt_ix(c, d, &buyer.pubkey(), 8));
+    }
+    let mut ix = claim_ix_for(c, d, &buyer.pubkey(), &assets[0].pubkey());
+    for a in &assets[1..] {
+        ix.accounts.push(AccountMeta::new(a.pubkey(), true));
+    }
+    ixs.push(ix);
+    let mut signers: Vec<&Keypair> = vec![buyer];
+    signers.extend(assets.iter());
+    c.send(&ixs, &signers).map(|cu| (assets.iter().map(|a| a.pubkey()).collect(), cu))
+}
+
+/// The size of a transaction of `ixs` paid for by `payer`, as it goes over the wire: its signatures
+/// (a byte for how many, and 64 each) and its message.
+fn tx_size(ixs: &[Instruction], payer: &Address) -> usize {
+    let msg = Message::new(ixs, Some(payer));
+    let sigs = msg.header.num_required_signatures as usize;
+    1 + 64 * sigs + msg.serialize().len()
 }
 
 // ---------------------------------------------------------------- the report
@@ -1069,7 +1257,7 @@ fn refusals(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
     r.refused_with("a claim with the drop not writable", res, "InvalidAccountData");
     let res = attempt(&mut c, &|ix, _| ix.accounts.pop().map(|_| ()).unwrap());
     r.refused_with("a claim with an account missing", res, "NotEnoughAccountKeys");
-    let res = attempt(&mut c, &|ix, _| ix.data = vec![3]);
+    let res = attempt(&mut c, &|ix, _| ix.data = vec![4]);
     r.refused_with("an instruction the program does not have", res, "InvalidInstructionData");
     let res = attempt(&mut c, &|ix, _| ix.data = vec![2]);
     r.refused_with("a claim's accounts sent as a handing back", res, "NotEnoughAccountKeys");
@@ -2322,6 +2510,432 @@ fn core_counts_in_32_bits(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
     r.refused_with("what Core does past that: with the drop's own cap written one higher, Core refuses the mint", res, "Custom(16)");
 }
 
+/// A drop of random pictures: its pictures added in batches, the claim's three more accounts and the
+/// transaction it must be alone in, the draws, and every other rule on top.
+fn random_pictures(r: &mut Report, drop_so: &[u8], core_so: &[u8], relay_so: &[u8]) {
+    println!("--- random pictures: opening, and adding the pictures in batches");
+    let mut c = Chain::new(drop_so, core_so);
+    let buyer = c.funded(100 * SOL);
+    set_slot_hash(&mut c, 41, [7; 32]);
+    let rgb = || vec![("Red".to_string(), 1), ("Green".to_string(), 2), ("Blue".to_string(), 3)];
+    let (mut d, key) = prepare(&mut c, 6, SOL / 100, "", "ar://pics/");
+    d.pictures = rgb();
+    let res = open(&mut c, &d, &key);
+    let st = pictures_state(&c, &d);
+    r.check(
+        "a drop of three pictures opens: it records 3, and its pictures account has none added and the payer as who may add them",
+        res.is_ok() && c.data(&d.key)[553] == 3 && c.owner(&pictures_address(&c, &d)) == c.program && st.count == 3 && st.loaded == 0 && st.sum == 0 && st.loader == c.payer.pubkey() && c.data(&pictures_address(&c, &d)).len() == pictures_size(3),
+        res.map(|cu| format!("{cu} CU, with the two accounts' creation")).unwrap_or_else(|e| e),
+    );
+    let res = claim(&mut c, &d, &buyer);
+    r.refused_with("a claim before any picture is added", res, "Custom(6009)");
+    let payer = c.payer.pubkey();
+    let res = c.send(&[add_pictures_ix(&c, &d, &payer, 0, &d.pictures[..1])], &[]);
+    let st = pictures_state(&c, &d);
+    r.check("a first batch of one picture", res.is_ok() && st.loaded == 1 && st.sum == 1 && st.pics[0].0 == "Red" && st.pics[0].1 == 1, res.map(|cu| format!("{cu} CU")).unwrap_or_else(|e| e));
+    let res = claim(&mut c, &d, &buyer);
+    r.refused_with("a claim with one of the three added", res, "Custom(6009)");
+
+    // what AddPictures refuses, with one of three added
+    let opener = c.funded(SOL);
+    let stranger = c.funded(SOL);
+    let attempt = |c: &mut Chain, r: &mut Report, what: &str, error: &str, data: Vec<u8>| {
+        let mut ix = add_pictures_ix(c, &d, &payer, 0, &[]);
+        ix.data = data;
+        r.refused_with(what, c.send(&[ix], &[]), error);
+    };
+    let pic = |n: &str, s: u32| (n.as_bytes().to_vec(), s);
+    attempt(&mut c, r, "a batch that begins past the first picture not yet added", "InvalidArgument", add_pictures_data(2, &[pic("Blue", 3)]));
+    attempt(&mut c, r, "a batch that begins again at the first", "InvalidArgument", add_pictures_data(0, &[pic("Red", 1), pic("Green", 2), pic("Blue", 3)]));
+    attempt(&mut c, r, "a batch that goes past the drop's last picture", "InvalidArgument", add_pictures_data(1, &[pic("Green", 2), pic("Blue", 2), pic("Gray", 1)]));
+    attempt(&mut c, r, "an empty batch", "InvalidArgument", add_pictures_data(1, &[]));
+    attempt(&mut c, r, "a picture with an empty name", "InvalidArgument", add_pictures_data(1, &[pic("", 2)]));
+    attempt(&mut c, r, "a picture whose name is 33 bytes", "InvalidArgument", add_pictures_data(1, &[pic(&"g".repeat(33), 2)]));
+    attempt(&mut c, r, "a picture whose name is not text", "Custom(6007)", add_pictures_data(1, &[(vec![b'G', 0xff, b'n'], 2)]));
+    attempt(&mut c, r, "a picture whose name ends in the middle of a character", "Custom(6007)", add_pictures_data(1, &[(vec![b'G', 0xc3], 2)]));
+    attempt(&mut c, r, "a picture with a supply of 0", "InvalidArgument", add_pictures_data(1, &[pic("Green", 0)]));
+    attempt(&mut c, r, "a batch whose supplies go past the cap", "InvalidArgument", add_pictures_data(1, &[pic("Green", 6)]));
+    attempt(&mut c, r, "a last batch whose supplies come to less than the cap", "InvalidArgument", add_pictures_data(1, &[pic("Green", 2), pic("Blue", 2)]));
+    attempt(&mut c, r, "a last batch whose supplies come to more than the cap", "InvalidArgument", add_pictures_data(1, &[pic("Green", 2), pic("Blue", 4)]));
+    let mut cut = add_pictures_data(1, &[pic("Green", 2)]);
+    cut.pop();
+    attempt(&mut c, r, "a batch whose data is cut short", "InvalidInstructionData", cut);
+    let mut long = add_pictures_data(1, &[pic("Green", 2)]);
+    long.push(0);
+    attempt(&mut c, r, "a batch with a byte too many", "InvalidInstructionData", long);
+    let ix = add_pictures_ix(&c, &d, &stranger.pubkey(), 1, &d.pictures[1..2]);
+    r.refused_with("a batch from a wallet that is not the one the opening recorded", c.send(&[ix], &[&stranger]), "InvalidAccountData");
+    let other = opened_pictures(&mut c, 6, 0, "o/", rgb());
+    let mut ix = add_pictures_ix(&c, &d, &payer, 1, &d.pictures[1..2]);
+    ix.accounts[2] = AccountMeta::new(pictures_address(&c, &other), false);
+    r.refused_with("a batch with another drop's pictures account", c.send(&[ix], &[]), "InvalidSeeds");
+    let mut ix = add_pictures_ix(&c, &d, &payer, 1, &d.pictures[1..2]);
+    ix.accounts[2] = AccountMeta::new_readonly(pictures_address(&c, &d), false);
+    r.refused_with("a batch with the pictures account not writable", c.send(&[ix], &[]), "InvalidAccountData");
+    let plain = opened(&mut c, 6, 0, "Plain #", "p/");
+    let mut ix = add_pictures_ix(&c, &plain, &payer, 0, &d.pictures[..1]);
+    ix.accounts[2] = AccountMeta::new(pictures_address(&c, &d), false);
+    r.refused_with("a batch for a drop that has no pictures", c.send(&[ix], &[]), "InvalidArgument");
+    // the wallet the opening recorded, when it is not the fee payer: it must sign
+    let (mut e, ekey) = prepare(&mut c, 6, 0, "", "e/");
+    e.pictures = rgb();
+    e.payer = opener.pubkey();
+    let rent = c.svm.minimum_balance_for_rent_exemption(DROP_SIZE);
+    let ixs = [create_account_ix(&c.payer.pubkey(), &e.key, rent, DROP_SIZE as u64, &c.program), create_pictures_ix(&c, &e, 3), open_ix(&c, &e)];
+    let res = c.send(&ixs, &[&ekey, &opener]);
+    r.check("a drop of pictures whose payer is another wallet opens, and records that wallet", res.is_ok() && pictures_state(&c, &e).loader == opener.pubkey(), res.err().unwrap_or_default());
+    let mut ix = add_pictures_ix(&c, &e, &opener.pubkey(), 0, &e.pictures);
+    ix.accounts[0].is_signer = false;
+    r.refused_with("a batch from that wallet without its signature", c.send(&[ix], &[]), "MissingRequiredSignature");
+    let ix = add_pictures_ix(&c, &e, &opener.pubkey(), 0, &e.pictures);
+    let res = c.send(&[ix], &[&opener]);
+    r.check("and with it: all three in one batch", res.is_ok() && pictures_state(&c, &e).loaded == 3, res.err().unwrap_or_default());
+    r.check("none of the refused batches changed the pictures account", pictures_state(&c, &d).loaded == 1 && pictures_state(&c, &d).sum == 1, String::new());
+
+    let res = c.send(&[add_pictures_ix(&c, &d, &payer, 1, &d.pictures[1..])], &[]);
+    let st = pictures_state(&c, &d);
+    r.check(
+        "the last batch, of the other two: their supplies with the first come to the cap",
+        res.is_ok() && st.loaded == 3 && st.sum == 6 && st.pics.iter().map(|p| (p.0.clone(), p.1, p.2)).collect::<Vec<_>>() == vec![("Red".into(), 1, 0), ("Green".into(), 2, 0), ("Blue".into(), 3, 0)],
+        res.err().unwrap_or_default(),
+    );
+    attempt(&mut c, r, "once all are in, another batch", "InvalidArgument", add_pictures_data(3, &[pic("Gray", 1)]));
+    attempt(&mut c, r, "or the same last batch again", "InvalidArgument", add_pictures_data(1, &[pic("Green", 2), pic("Blue", 3)]));
+    attempt(&mut c, r, "or the first again", "InvalidArgument", add_pictures_data(0, &[pic("Rose", 1)]));
+
+    println!("--- random pictures: what an opening refuses");
+    let refuse = |c: &mut Chain, r: &mut Report, what: &str, error: &str, n: usize, cap: u64, change: &dyn Fn(&Chain, &Drop, &mut Vec<Instruction>)| {
+        let (mut e, ekey) = prepare(c, cap, 0, "", "x/");
+        e.pictures = (0..n).map(|i| (format!("P{i}"), 1)).collect();
+        let rent = c.svm.minimum_balance_for_rent_exemption(DROP_SIZE);
+        let mut ixs = vec![create_account_ix(&c.payer.pubkey(), &e.key, rent, DROP_SIZE as u64, &c.program), create_pictures_ix(c, &e, n), open_ix(c, &e)];
+        change(c, &e, &mut ixs);
+        r.refused_with(what, c.send(&ixs, &[&ekey]), error);
+    };
+    refuse(&mut c, r, "an opening of pictures without its pictures account", "NotEnoughAccountKeys", 3, 6, &|_, _, ixs| {
+        ixs[2].accounts.pop();
+    });
+    refuse(&mut c, r, "an opening of 101 pictures", "InvalidArgument", 101, 200, &|_, _, _| ());
+    refuse(&mut c, r, "an opening of more pictures than its cap", "InvalidArgument", 3, 2, &|_, _, _| ());
+    refuse(&mut c, r, "an opening whose pictures account is of the size for another number of pictures", "InvalidAccountData", 3, 6, &|c, e, ixs| {
+        ixs[1] = create_pictures_ix(c, e, 4);
+    });
+    refuse(&mut c, r, "an opening whose pictures account was never made", "IllegalOwner", 3, 6, &|_, _, ixs| {
+        ixs.remove(1);
+    });
+    let stray = Keypair::new();
+    let rent3 = c.svm.minimum_balance_for_rent_exemption(pictures_size(3));
+    c.svm.set_account(stray.pubkey(), Account { lamports: rent3, data: vec![0; pictures_size(3)], owner: c.program, ..Default::default() }).unwrap();
+    let stray = stray.pubkey();
+    refuse(&mut c, r, "an opening whose pictures account is one of the program's at another address", "InvalidSeeds", 3, 6, &|_, _, ixs| {
+        *ixs[2].accounts.last_mut().unwrap() = AccountMeta::new(stray, false);
+    });
+    let theirs = pictures_address(&c, &other);
+    refuse(&mut c, r, "an opening with another drop's pictures account", "AccountAlreadyInitialized", 3, 6, &|_, _, ixs| {
+        *ixs[2].accounts.last_mut().unwrap() = AccountMeta::new(theirs, false);
+    });
+    refuse(&mut c, r, "an opening with no pictures and a seventh account", "NotEnoughAccountKeys", 3, 6, &|_, _, ixs| {
+        ixs[2].data[345] = 0;
+    });
+
+    println!("--- random pictures: three pictures, 1, 2 and 3 of them, sold out");
+    let price = SOL / 100;
+    let t0 = c.balance(&d.treasury);
+    let mut names = vec![];
+    let mut fair = true;
+    for k in [1usize, 2, 3] {
+        let want = expected_draws(&c, &d, k);
+        let before = counts(&c, &d).0;
+        let res = claim_k(&mut c, &d, &buyer, k);
+        let got: Vec<Option<Asset>> = res.as_ref().map(|(a, _)| a.iter().map(|x| read_asset(&c, x)).collect()).unwrap_or_default();
+        for (j, a) in got.iter().enumerate() {
+            let i = want[j];
+            let n = before + 1 + j as u64;
+            let expect = Asset { owner: buyer.pubkey(), collection: d.collection, name: format!("{} #{n}", d.pictures[i].0), uri: format!("ar://pics/{i}.json") };
+            fair &= a.as_ref() == Some(&expect);
+            names.push(a.as_ref().map(|a| a.name.clone()).unwrap_or_default());
+        }
+        fair &= res.is_ok() && got.len() == k;
+        if k == 1 {
+            r.check("a claim of one goes through", res.is_ok(), res.as_ref().map(|(_, cu)| format!("{cu} CU")).unwrap_or_else(|e| e.clone()));
+        }
+    }
+    let st = pictures_state(&c, &d);
+    r.check(
+        "claims of 1, 2 and 3 sell it out: each NFT is its drawn picture's name and its number, at the prefix, its picture's number and .json, as read back from Core",
+        fair,
+        names.join(", "),
+    );
+    r.check("each picture has minted exactly its supply: 1, 2 and 3", st.pics.iter().map(|p| p.2).collect::<Vec<_>>() == vec![1, 2, 3], format!("{:?}", st.pics));
+    let by_name = |p: &str| names.iter().filter(|n| n.starts_with(&format!("{p} #"))).count();
+    r.check("and the NFTs are so named: one Red, two Green, three Blue", (by_name("Red"), by_name("Green"), by_name("Blue")) == (1, 2, 3), String::new());
+    r.check("the drop counts six minted and six prices, the treasury has them, and the collection counts six", counts(&c, &d) == (6, 6 * price) && c.balance(&d.treasury) - t0 == 6 * price && collection_counts(&c, &d.collection) == (6, 6), String::new());
+    let res = claim(&mut c, &d, &buyer);
+    r.refused_with("a seventh claim", res, "Custom(6001)");
+    r.check("the drop's account is 560 bytes still, and its pictures account no longer than it was", c.data(&d.key).len() == DROP_SIZE && c.data(&pictures_address(&c, &d)).len() == pictures_size(3), String::new());
+
+    println!("--- random pictures: what a claim refuses");
+    let d = opened_pictures(&mut c, 30, SOL / 100, "ar://more/", (0..5).map(|i| (format!("Pic{i}"), 6)).collect());
+    let twin = opened_pictures(&mut c, 30, SOL / 100, "ar://more/", (0..5).map(|i| (format!("Pic{i}"), 6)).collect());
+    let relay = Address::new_unique();
+    c.svm.add_program(relay, relay_so).expect("the relay does not load");
+    let attempt = |c: &mut Chain, r: &mut Report, what: &str, error: &str, change: &dyn Fn(&mut Vec<Instruction>)| {
+        let asset = Keypair::new();
+        let mut ixs = vec![claim_ix_for(c, &d, &buyer.pubkey(), &asset.pubkey())];
+        change(&mut ixs);
+        r.refused_with(what, c.send(&ixs, &[&buyer, &asset]), error);
+    };
+    attempt(&mut c, r, "a claim without its three accounts for the pictures", "NotEnoughAccountKeys", &|ixs| ixs[0].accounts.truncate(8));
+    attempt(&mut c, r, "a claim without the Instructions sysvar", "NotEnoughAccountKeys", &|ixs| ixs[0].accounts.truncate(10));
+    attempt(&mut c, r, "a claim with the Clock sysvar in SlotHashes' place", "InvalidArgument", &|ixs| {
+        ixs[0].accounts[9] = AccountMeta::new_readonly(address!("SysvarC1ock11111111111111111111111111111111"), false)
+    });
+    let fake = Keypair::new().pubkey();
+    let mut fake_hashes = c.svm.get_account(&SLOT_HASHES).unwrap();
+    fake_hashes.owner = SYSTEM;
+    c.svm.set_account(fake, fake_hashes).unwrap();
+    attempt(&mut c, r, "a claim with an account holding the same bytes as SlotHashes in its place", "InvalidArgument", &|ixs| ixs[0].accounts[9] = AccountMeta::new_readonly(fake, false));
+    attempt(&mut c, r, "a claim with the Clock sysvar in Instructions' place", "InvalidArgument", &|ixs| {
+        ixs[0].accounts[10] = AccountMeta::new_readonly(address!("SysvarC1ock11111111111111111111111111111111"), false)
+    });
+    attempt(&mut c, r, "a claim with the two sysvars the other way round", "InvalidArgument", &|ixs| ixs[0].accounts.swap(9, 10));
+    let theirs = pictures_address(&c, &twin);
+    attempt(&mut c, r, "a claim with another drop's pictures account, of as many pictures", "InvalidSeeds", &|ixs| ixs[0].accounts[8] = AccountMeta::new(theirs, false));
+    let theirs = pictures_address(&c, &other);
+    attempt(&mut c, r, "a claim with another drop's pictures account, of fewer pictures", "InvalidAccountData", &|ixs| ixs[0].accounts[8] = AccountMeta::new(theirs, false));
+    attempt(&mut c, r, "a claim with its pictures account not writable", "InvalidAccountData", &|ixs| ixs[0].accounts[8].is_writable = false);
+    attempt(&mut c, r, "a claim with another program's instruction after it in its transaction", "InstructionError(0, Custom(6010))", &|ixs| {
+        ixs.push(Instruction { program_id: MEMO, accounts: vec![], data: b"hi".to_vec() })
+    });
+    attempt(&mut c, r, "a claim with another program's instruction before it", "InstructionError(1, Custom(6010))", &|ixs| {
+        ixs.insert(0, Instruction { program_id: MEMO, accounts: vec![], data: b"hi".to_vec() })
+    });
+    attempt(&mut c, r, "a claim with an SPL Token instruction after it", "InstructionError(0, Custom(6010))", &|ixs| {
+        ixs.push(Instruction { program_id: TOKEN, accounts: vec![AccountMeta::new(fake, false)], data: vec![17] })
+    });
+    attempt(&mut c, r, "a claim called by another program", "Custom(6010)", &|ixs| {
+        let mut call = ixs[0].clone();
+        call.program_id = relay;
+        call.accounts.insert(0, AccountMeta::new_readonly(ixs[0].program_id, false));
+        ixs[0] = call;
+    });
+    r.check("none of those was counted, and no picture", counts(&c, &d).0 == 0 && pictures_state(&c, &d).pics.iter().all(|p| p.2 == 0), String::new());
+    // what may share the transaction: Compute Budget, the System program, and this program
+    let asset = Keypair::new();
+    let ixs = vec![
+        Instruction { program_id: COMPUTE_BUDGET, accounts: vec![], data: [vec![2], 400_000u32.to_le_bytes().to_vec()].concat() },
+        Instruction { program_id: SYSTEM, accounts: vec![AccountMeta::new(buyer.pubkey(), true), AccountMeta::new(c.payer.pubkey(), false)], data: [vec![2, 0, 0, 0], 1000u64.to_le_bytes().to_vec()].concat() },
+        claim_ix_for(&c, &d, &buyer.pubkey(), &asset.pubkey()),
+    ];
+    let res = c.send(&ixs, &[&buyer, &asset]);
+    r.check("a claim with Compute Budget's instruction and a System program transfer in its transaction goes through", res.is_ok() && counts(&c, &d).0 == 1, res.err().unwrap_or_default());
+    let (a1, a2) = (Keypair::new(), Keypair::new());
+    let ixs = vec![claim_ix_for(&c, &d, &buyer.pubkey(), &a1.pubkey()), claim_ix_for(&c, &d, &buyer.pubkey(), &a2.pubkey())];
+    let res = c.send(&ixs, &[&buyer, &a1, &a2]);
+    r.check("and so do two claims in one transaction, the second of them instruction 1", res.is_ok() && counts(&c, &d).0 == 3, res.err().unwrap_or_default());
+
+    println!("--- random pictures: draws within each picture's supply");
+    // ten pictures, 1 to 10 of each, claimed out at random, the slot hash changing as it does
+    let mut c = Chain::new(drop_so, core_so);
+    let buyers: Vec<Keypair> = (0..3).map(|_| c.funded(100 * SOL)).collect();
+    let pictures: Vec<(String, u32)> = (1..=10).map(|i| (format!("Card {i}"), i)).collect();
+    let d = opened_pictures(&mut c, 55, 0, "https://cards.example/", pictures);
+    let mut rng = Rng(0x5EED_CA2D);
+    let (mut within, mut as_drawn, mut claims, mut five, mut mixed) = (true, true, 0, 0, 0);
+    let mut cu1 = vec![];
+    let mut cu5 = vec![];
+    while counts(&c, &d).0 < 55 {
+        let mut h = [0u8; 32];
+        for b in h.iter_mut() {
+            *b = rng.below(256) as u8;
+        }
+        set_slot_hash(&mut c, 100 + claims, h);
+        let left = 55 - counts(&c, &d).0 as usize;
+        let k = (1 + rng.below(5) as usize).min(left);
+        let want = expected_draws(&c, &d, k);
+        let before = counts(&c, &d).0;
+        let res = claim_k(&mut c, &d, &buyers[rng.below(3) as usize], k);
+        claims += 1;
+        match &res {
+            Ok((assets, cu)) => {
+                if k == 1 {
+                    cu1.push(*cu);
+                }
+                if k == 5 {
+                    cu5.push(*cu);
+                    five += 1;
+                    if want.iter().any(|i| *i != want[0]) {
+                        mixed += 1;
+                    }
+                }
+                for (j, a) in assets.iter().enumerate() {
+                    let i = want[j];
+                    let asset = read_asset(&c, a);
+                    as_drawn &= asset.map(|a| a.name == format!("Card {} #{}", i + 1, before + 1 + j as u64) && a.uri == format!("https://cards.example/{i}.json")) == Some(true);
+                }
+            }
+            Err(_) => as_drawn = false,
+        }
+        within &= pictures_state(&c, &d).pics.iter().all(|p| p.2 <= p.1);
+        if claims > 200 {
+            break;
+        }
+    }
+    let st = pictures_state(&c, &d);
+    r.check("after every claim, no picture has minted more than its supply", within, format!("{claims} claims"));
+    r.check("every NFT is the picture the draw says, named and numbered as it should be", as_drawn, String::new());
+    r.check("sold out, each picture has minted exactly its supply, 1 to 10", counts(&c, &d).0 == 55 && st.pics.iter().all(|p| p.2 == p.1), format!("{:?}", st.pics.iter().map(|p| p.2).collect::<Vec<_>>()));
+    r.check(
+        "each NFT of a claim of several is drawn on its own: claims of five with more than one picture among them",
+        mixed >= 1,
+        format!("{mixed} of {five} claims of five"),
+    );
+    let res = claim(&mut c, &d, &buyers[0]);
+    r.refused_with("and the next claim", res, "Custom(6001)");
+    let avg = |v: &[u64]| if v.is_empty() { 0 } else { v.iter().sum::<u64>() / v.len() as u64 };
+    println!("      compute units on a drop of ten pictures: a claim of one {} on average ({:?}), of five {} ({:?})", avg(&cu1), cu1, avg(&cu5), cu5);
+
+    println!("--- random pictures: a hundred pictures, 25 to a batch");
+    // each name 32 bytes: its number, then as many two-byte characters as fit, and an "e" if one byte is left
+    let name32 = |i: usize| {
+        let n = i.to_string();
+        format!("{n}{}{}", "é".repeat((32 - n.len()) / 2), if n.len() % 2 == 1 { "e" } else { "" })
+    };
+    let names: Vec<(String, u32)> = (0..100).map(|i| (name32(i), 1 + (i % 3) as u32)).collect();
+    let cap: u64 = names.iter().map(|p| p.1 as u64).sum();
+    let (mut d, key) = prepare(&mut c, cap, 0, "", &"u".repeat(128));
+    d.pictures = names;
+    let res = open(&mut c, &d, &key);
+    r.check("a drop of 100 pictures opens", res.is_ok(), res.map(|cu| format!("{cu} CU")).unwrap_or_else(|e| e));
+    let sizes: Vec<usize> = d.pictures.chunks(25).enumerate().map(|(k, b)| tx_size(&[add_pictures_ix(&c, &d, &d.payer, 25 * k, b)], &d.payer)).collect();
+    let longest: Vec<(String, u32)> = (0..25).map(|_| ("é".repeat(16), u32::MAX)).collect();
+    let most = tx_size(&[add_pictures_ix(&c, &d, &d.payer, 0, &longest)], &d.payer);
+    let res = load_pictures(&mut c, &d);
+    r.check(
+        "its pictures added in four batches of 25, each name 32 bytes of characters of two bytes",
+        res.is_ok() && pictures_state(&c, &d).loaded == 100 && pictures_state(&c, &d).pics.iter().enumerate().all(|(i, p)| p.0 == name32(i) && p.0.len() == 32),
+        format!("{} CU each; transactions of {sizes:?} bytes; with 25 names of 32 bytes and the largest supplies, {most} bytes of 1232", res.as_ref().map(|v| format!("{v:?}")).unwrap_or_else(|e| e.clone())),
+    );
+    r.check("a batch of 25 pictures with the longest names fits in a transaction", most <= 1232, format!("{most} bytes"));
+    // the last picture drawn: the walk goes through all hundred
+    let mut seen = std::collections::HashSet::new();
+    let (mut matched, mut worst, mut first) = (0, 0, 0);
+    for n in 0..20u64 {
+        set_slot_hash(&mut c, 5000 + n, [n as u8; 32]);
+        let want = expected_draws(&c, &d, 1)[0];
+        let number = counts(&c, &d).0 + 1;
+        let res = claim_k(&mut c, &d, &buyers[0], 1);
+        if let Ok((a, cu)) = &res {
+            let asset = read_asset(&c, &a[0]);
+            if asset.map(|x| x.name == format!("{} #{number}", name32(want)) && x.uri == format!("{}{want}.json", "u".repeat(128))) == Some(true) {
+                matched += 1;
+                seen.insert(want);
+            }
+            if want >= 90 {
+                worst = worst.max(*cu);
+            }
+            if want < 10 {
+                first = first.max(*cu);
+            }
+        }
+    }
+    r.check(
+        "twenty claims on it, each the picture drawn, its name 32 bytes and \" #\" and the number, its URI 128 bytes and the picture's number",
+        matched == 20,
+        format!("{} different pictures among them; a claim whose draw went past picture 90 took {worst} CU, one that stopped within the first ten {first} CU", seen.len()),
+    );
+
+    println!("--- random pictures: with a split, phases and a limit");
+    let mut c = Chain::new(drop_so, core_so);
+    let t = 1_900_000_000;
+    c.set_time(t);
+    set_slot_hash(&mut c, 9, [3; 32]);
+    let ann = c.funded(10 * SOL);
+    let bob = c.funded(10 * SOL);
+    let partners: Vec<Keypair> = (0..2).map(|_| c.funded(SOL)).collect();
+    let (mut d, key) = prepare(&mut c, 6, SOL / 100, "", "ar://split/");
+    d.pictures = vec![("Sun".into(), 2), ("Moon".into(), 2), ("Star".into(), 2)];
+    d.others = vec![(partners[0].pubkey(), 30), (partners[1].pubkey(), 20)];
+    d.phases = vec![(t + 100, 2 * SOL / 100, vec![])];
+    d.limit = 3;
+    d.list = vec![ann.pubkey()];
+    open(&mut c, &d, &key).expect("the drop does not open");
+    load_pictures(&mut c, &d).expect("the pictures");
+    let bal = |c: &Chain| [c.balance(&d.treasury), c.balance(&partners[0].pubkey()), c.balance(&partners[1].pubkey())];
+    let b0 = bal(&c);
+    let res = claim_k(&mut c, &d, &bob, 1);
+    r.refused_with("in the first phase, a wallet not on its list", res, "Custom(6006)");
+    let res = claim_k(&mut c, &d, &ann, 2);
+    let b1 = bal(&c);
+    r.check(
+        "the listed wallet claims two in the first phase, with its receipt made in the same transaction: each split 50, 30 and 20",
+        res.is_ok() && receipt_count(&c, &d, &ann.pubkey()) == 2 && b1[0] - b0[0] == 2 * SOL / 200 && b1[1] - b0[1] == 2 * 3 * SOL / 1000 && b1[2] - b0[2] == 2 * 2 * SOL / 1000,
+        res.as_ref().map(|(_, cu)| format!("{cu} CU")).unwrap_or_else(|e| e.clone()),
+    );
+    c.set_time(t + 100);
+    let res = claim_k(&mut c, &d, &ann, 2);
+    r.refused_with("in the second phase, two more for it is over its limit of three", res, "Custom(6002)");
+    let res = claim_k(&mut c, &d, &ann, 1);
+    let b2 = bal(&c);
+    r.check("one more goes through, at the second phase's price", res.is_ok() && receipt_count(&c, &d, &ann.pubkey()) == 3 && b2[0] - b1[0] == SOL / 100, res.err().unwrap_or_default());
+    let res = claim_k(&mut c, &d, &bob, 3);
+    let st = pictures_state(&c, &d);
+    r.check(
+        "another wallet claims the last three: sold out, two of each picture",
+        res.is_ok() && counts(&c, &d) == (6, 2 * SOL / 100 + 4 * 2 * SOL / 100) && st.pics.iter().all(|p| p.2 == 2),
+        res.err().unwrap_or_default(),
+    );
+
+    println!("--- random pictures: the largest claim");
+    let mut c = Chain::new(drop_so, core_so);
+    set_slot_hash(&mut c, 77, [9; 32]);
+    let buyer = c.funded(10 * SOL);
+    let others: Vec<Keypair> = (0..3).map(|_| c.funded(SOL)).collect();
+    let (mut d, key) = prepare(&mut c, 100, SOL / 100, "", "ar://big/");
+    d.pictures = (0..20).map(|i| (format!("Big {i}"), 5)).collect();
+    d.others = others.iter().map(|o| (o.pubkey(), 10)).collect();
+    d.limit = 10;
+    open(&mut c, &d, &key).expect("the drop does not open");
+    load_pictures(&mut c, &d).expect("the pictures");
+    c.send(&[create_receipt_ix(&c, &d, &buyer.pubkey(), 8)], &[&buyer]).expect("the receipt");
+    let assets: Vec<Address> = (0..5).map(|_| Keypair::new().pubkey()).collect();
+    let mut ix = claim_ix_for(&c, &d, &buyer.pubkey(), &assets[0]);
+    for a in &assets[1..] {
+        ix.accounts.push(AccountMeta::new(*a, true));
+    }
+    let plain = tx_size(&[ix.clone()], &buyer.pubkey());
+    let with_proof = |k: usize| {
+        let mut ix = ix.clone();
+        ix.data = claim_data(0, &vec![[0u8; 32]; k]);
+        tx_size(&[ix], &buyer.pubkey())
+    };
+    let fits = (0..=32).filter(|k| with_proof(*k) <= 1232).max().unwrap_or(0);
+    r.check(
+        "a claim of five on a drop of pictures with four treasuries and a limit, paid for by its buyer, fits in a transaction",
+        plain <= 1232,
+        format!("{} accounts, {plain} bytes of 1232; with an allowlist proof of k hashes, {} bytes for k = 1, {} for k = 4, {} for k = 5: it fits with up to {fits}", ix.accounts.len(), with_proof(1), with_proof(4), with_proof(5)),
+    );
+    let first_claim = tx_size(&[create_receipt_ix(&c, &d, &buyer.pubkey(), 8), ix.clone()], &buyer.pubkey());
+    r.check(
+        "and so does the wallet's first, with its receipt made in the same transaction",
+        first_claim <= 1232,
+        format!("{first_claim} bytes"),
+    );
+    let res = claim_k(&mut c, &d, &buyer, 5);
+    r.check("and it goes through", res.is_ok() && counts(&c, &d).0 == 5, res.map(|(_, cu)| format!("{cu} CU")).unwrap_or_else(|e| e));
+    let res = claim_k(&mut c, &d, &buyer, 1);
+    r.check("a claim of one on it", res.is_ok() && counts(&c, &d).0 == 6, res.map(|(_, cu)| format!("{cu} CU")).unwrap_or_else(|e| e));
+    // the same drop with no pictures, for the cost of the pictures
+    let (mut p, key) = prepare(&mut c, 100, SOL / 100, "Big #", "ar://big/");
+    p.others = d.others.clone();
+    p.limit = 10;
+    open(&mut c, &p, &key).expect("the drop does not open");
+    c.send(&[create_receipt_ix(&c, &p, &buyer.pubkey(), 8)], &[&buyer]).expect("the receipt");
+    let five = claim_k(&mut c, &p, &buyer, 5).map(|(_, cu)| cu);
+    let one = claim_k(&mut c, &p, &buyer, 1).map(|(_, cu)| cu);
+    r.check("the same claims on the same drop with no pictures", five.is_ok() && one.is_ok(), format!("{five:?} CU for five, {one:?} for one"));
+}
+
 struct Rng(u64);
 impl Rng {
     fn next(&mut self) -> u64 {
@@ -2422,6 +3036,8 @@ fn main() {
     let core_so = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e} (fetch it first: make fixtures)", path.display()));
     let path = dir.join("../build/core_stand_in.so");
     let stand_in_so = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e} (build it first: make test)", path.display()));
+    let path = dir.join("../build/relay.so");
+    let relay_so = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e} (build it first: make build/relay.so)", path.display()));
     assert_eq!(&drop_so[0..4], b"\x7fELF");
     assert_eq!(u32::from_le_bytes(drop_so[48..52].try_into().unwrap()), 3, "not sBPF v3");
     println!("lean_drop.so: {} bytes, sBPF v3; Metaplex Core: {} bytes, as on mainnet\n", drop_so.len(), core_so.len());
@@ -2451,6 +3067,7 @@ fn main() {
     after_the_claim(&mut r, &drop_so, &core_so);
     core_counts_in_32_bits(&mut r, &drop_so, &core_so);
     refusals(&mut r, &drop_so, &core_so);
+    random_pictures(&mut r, &drop_so, &core_so, &relay_so);
     random_run(&mut r, &drop_so, &core_so, 1500);
     println!("\n{} passed, {} failed", r.passed, r.failed);
     std::process::exit(if r.failed == 0 { 0 } else { 1 });

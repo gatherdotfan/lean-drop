@@ -150,7 +150,8 @@ open LeanDrop.VerifyPayment (OpenSetting claimChecked_unique)
 open LeanDrop.VerifyCore (CoreModelled CollectionFits collCounts Minted assetV1 collectionV1
   collectionWithRoyalties royaltiesSection OpenCallSetting nftName nftUri)
 open LeanDrop.VerifyCollection (CollectionSetting collTag authTag pdaMarker)
-open LeanDrop.VerifyText (TextPrefixes openChecked_unique)
+open LeanDrop.VerifyText (TextPrefixes)
+open LeanDrop.VerifyChecks (openChecked_unique)
 open LeanDrop.VerifyAddress (recordedCollection)
 open LeanDrop.VerifyUtf8 (Text)
 
@@ -644,10 +645,10 @@ is what `s'` holds: the 560 bytes of the drop's account, and all of the data of 
 What is assumed of the machine is what `LeanDrop.VerifyCore.openDrop_makes_the_collection`,
 `LeanDrop.VerifyText.openDrop_leaves_text_prefixes` and
 `LeanDrop.VerifyAddress.openDrop_leaves_its_own_collection` take between them, and no more. -/
-structure OpenRun (r : UInt64) (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64)
+structure OpenRun (r : UInt64) (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : UInt64)
     (s s' : SvmState) (o : OpenArgs) (w : World) : Prop where
   /-- the opening went through -/
-  ran : openDrop a0 progId ixPtr ixLen s = .ok () s'
+  ran : openDrop a0 n progId ixPtr ixLen s = .ok () s'
   /-- with the checks it passed (`openChecks_ok`) -/
   checked : OpenChecked s a0 progId ixPtr ixLen o
   /-- where the stack, the input and the instruction's data are, and how long the accounts' data may
@@ -657,9 +658,10 @@ structure OpenRun (r : UInt64) (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : 
   call_setting : OpenCallSetting s o ixPtr
   /-- the addresses the check of the collection's address hashes are off the stack it takes
   (`LeanDrop.VerifyCollection.CollectionSetting`) -/
-  collection_setting : CollectionSetting s o progId
-  /-- the instruction's data is after the whole entry of the last account, as Solana lays it out -/
-  data_after : o.coreProg.toNat + 88 + lenOf s o.coreProg + 10240 ≤ ixPtr.toNat
+  collection_setting : CollectionSetting s o progId ixPtr
+  /-- the instruction's data is after the whole entry of the last account, as Solana lays it out: Core's
+  program's, or on a drop of pictures the pictures account's (`LeanDrop.VerifyText.openEnd`) -/
+  data_after : VerifyText.openEnd s o ≤ ixPtr.toNat
   /-- the System program is as lean-svm models it -/
   system : SystemModelled s
   /-- Metaplex Core is as `LeanDrop.CoreModel` models it, at `r` lamports of rent a byte -/
@@ -676,8 +678,8 @@ structure OpenRun (r : UInt64) (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : 
 
 /-- **An opening went through and left `w`**: there is such a run, at some rent. -/
 def Opening (w : World) : Prop :=
-  ∃ (r : UInt64) (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (s s' : SvmState)
-    (o : OpenArgs), OpenRun r a0 progId ixPtr ixLen s s' o w
+  ∃ (r : UInt64) (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : UInt64)
+    (s s' : SvmState) (o : OpenArgs), OpenRun r a0 n progId ixPtr ixLen s s' o w
 
 /-- **A claim went through, on the machine `LeanDrop.VerifyCore.claim_mints` is about, from the world
 `w` to the world `w'`, and made `nft`.** `claim` ran from `s` and ended in `.ok`, in `s'`; `c` is the
@@ -703,6 +705,9 @@ structure ClaimRun (r : UInt64) (a0 : AccountView) (n : UInt64) (progId ixPtr : 
   /-- where the stack and the input are, and how long the accounts' data may be
   (`LeanDrop.VerifyFrame.Setting`) -/
   setting : Setting s c sp
+  /-- the drop has no pictures (byte 553 of its data, `offPictures`, is 0): what this file proves is
+  of the NFTs of a drop with none -/
+  no_pictures : NoPictures s c
   /-- the System program is as lean-svm models it -/
   system : SystemModelled s
   /-- Metaplex Core is as `LeanDrop.CoreModel` models it, at `r` lamports of rent a byte -/
@@ -812,14 +817,14 @@ theorem Life.opening {w0 w : World} {k : Bool} {ns : List Nft} (h : Life w0 k ns
 
 section opening
 
-variable {r : UInt64} {a0 : AccountView} {progId ixPtr : Ptr} {ixLen : UInt64} {s s' : SvmState}
-  {o : OpenArgs} {w : World}
+variable {r : UInt64} {a0 : AccountView} {n : UInt64} {progId ixPtr : Ptr} {ixLen : UInt64}
+  {s s' : SvmState} {o : OpenArgs} {w : World}
 
 /-- **It is the opening of a history, and leaves prefixes that are text**
 (`LeanDrop.VerifyText.openDrop_leaves_text_prefixes`). -/
-theorem OpenRun.opens (h : OpenRun r a0 progId ixPtr ixLen s s' o w) :
+theorem OpenRun.opens (h : OpenRun r a0 n progId ixPtr ixLen s s' o w) :
     Opens w.drop ∧ TextPrefixes w.drop := by
-  obtain ⟨o', ho', hk⟩ := VerifyText.openDrop_leaves_text_prefixes a0 progId ixPtr ixLen s s' h.ran
+  obtain ⟨o', ho', hk⟩ := VerifyText.openDrop_leaves_text_prefixes a0 n progId ixPtr ixLen s s' h.ran
   obtain rfl := openChecked_unique h.checked ho'
   rw [h.drop]
   exact hk h.setting h.call_setting h.system h.data_after
@@ -827,23 +832,23 @@ theorem OpenRun.opens (h : OpenRun r a0 progId ixPtr ixLen s s' o w) :
 /-- **The collection it records is the drop's own**: the program's address for the seeds "coll", the
 drop's address and the bump the opening gave, with the drop's address and the program's as they were
 in `s` (`LeanDrop.VerifyAddress.openDrop_leaves_its_own_collection`). -/
-theorem OpenRun.records_its_own_collection (h : OpenRun r a0 progId ixPtr ixLen s s' o w) :
+theorem OpenRun.records_its_own_collection (h : OpenRun r a0 n progId ixPtr ixLen s s' o w) :
     recordedCollection w.drop =
       Sha256.hash (collTag ++ s.readBytes (AccountView.keyPtr o.drop) 32
         ++ [s.readU8 (ixPtr + ixCollBump)] ++ s.readBytes progId 32 ++ pdaMarker) := by
   obtain ⟨o', ho', hk⟩ :=
-    VerifyAddress.openDrop_leaves_its_own_collection a0 progId ixPtr ixLen s s' h.ran
+    VerifyAddress.openDrop_leaves_its_own_collection a0 n progId ixPtr ixLen s s' h.ran
   obtain rfl := openChecked_unique h.checked ho'
   rw [h.drop]
   exact (hk h.setting h.call_setting h.system h.data_after h.collection_setting).2
 
 /-- **The collection it makes, with no royalty creators**
 (`LeanDrop.VerifyCore.openDrop_makes_the_collection`). -/
-theorem OpenRun.collection (h : OpenRun r a0 progId ixPtr ixLen s s' o w) (hz : o.creators = 0) :
+theorem OpenRun.collection (h : OpenRun r a0 n progId ixPtr ixLen s s' o w) (hz : o.creators = 0) :
     w.coll = collectionV1 (s.readBytes (AccountView.keyPtr o.authority) 32)
       (VerifyCore.collName s o ixPtr) (VerifyCore.collUri s o ixPtr) := by
   obtain ⟨o', ho', hmk⟩ :=
-    VerifyCore.openDrop_makes_the_collection r a0 progId ixPtr ixLen s s' h.ran
+    VerifyCore.openDrop_makes_the_collection r a0 n progId ixPtr ixLen s s' h.ran
   obtain rfl := openChecked_unique h.checked ho'
   have O := hmk h.setting h.call_setting h.system h.core h.distinct hz
   rw [h.coll]
@@ -853,13 +858,13 @@ theorem OpenRun.collection (h : OpenRun r a0 progId ixPtr ixLen s s' o w) (hz : 
 
 /-- **The collection it makes, with royalty creators**
 (`LeanDrop.VerifyCore.openDrop_makes_the_collection_with_royalties`). -/
-theorem OpenRun.collection_with_royalties (h : OpenRun r a0 progId ixPtr ixLen s s' o w)
+theorem OpenRun.collection_with_royalties (h : OpenRun r a0 n progId ixPtr ixLen s s' o w)
     (hz : o.creators ≠ 0) :
     w.coll = collectionWithRoyalties (s.readBytes (AccountView.keyPtr o.authority) 32)
       (VerifyCore.collName s o ixPtr) (VerifyCore.collUri s o ixPtr)
       (s.readU16 (ixPtr + ixRoyalty)).toNat (VerifyCore.collCreators s o ixPtr) := by
   obtain ⟨o', ho', hmk⟩ :=
-    VerifyCore.openDrop_makes_the_collection_with_royalties r a0 progId ixPtr ixLen s s' h.ran
+    VerifyCore.openDrop_makes_the_collection_with_royalties r a0 n progId ixPtr ixLen s s' h.ran
   obtain rfl := openChecked_unique h.checked ho'
   have O := hmk h.setting h.call_setting h.system h.core h.distinct hz
   rw [h.coll]
@@ -869,7 +874,7 @@ theorem OpenRun.collection_with_royalties (h : OpenRun r a0 progId ixPtr ixLen s
 
 /-- Either way it is a collection as the model makes one with no plugins, and then the plugins:
 nothing, or the royalties. -/
-theorem OpenRun.made (h : OpenRun r a0 progId ixPtr ixLen s s' o w) :
+theorem OpenRun.made (h : OpenRun r a0 n progId ixPtr ixLen s s' o w) :
     ∃ tail : List UInt8,
       w.coll = collectionV1 (s.readBytes (AccountView.keyPtr o.authority) 32)
         (VerifyCore.collName s o ixPtr) (VerifyCore.collUri s o ixPtr) ++ tail ∧
@@ -885,7 +890,7 @@ theorem OpenRun.made (h : OpenRun r a0 progId ixPtr ixLen s s' o w) :
 /-- **What is read from the collection an opening leaves.** Its update authority is the address of
 the account the opening was given as the drop's authority; its name and its URI are the ones in the
 opening's data; both its counts are 0; and it has room for them. -/
-theorem OpenRun.reads (h : OpenRun r a0 progId ixPtr ixLen s s' o w) :
+theorem OpenRun.reads (h : OpenRun r a0 n progId ixPtr ixLen s s' o w) :
     updateAuthority w.coll = s.readBytes (AccountView.keyPtr o.authority) 32 ∧
     nameOf w.coll = VerifyCore.collName s o ixPtr ∧
     uriOf w.coll = VerifyCore.collUri s o ixPtr ∧
@@ -905,7 +910,7 @@ theorem OpenRun.reads (h : OpenRun r a0 progId ixPtr ixLen s s' o w) :
 /-- **And its plugins**: none if the opening named no royalty creators, and otherwise the royalties
 as the model writes them (`LeanDrop.VerifyCore.royaltiesSection`), of the royalty and the creators in
 the opening's data. -/
-theorem OpenRun.plugins (h : OpenRun r a0 progId ixPtr ixLen s s' o w) :
+theorem OpenRun.plugins (h : OpenRun r a0 n progId ixPtr ixLen s s' o w) :
     (o.creators = 0 → pluginsOf w.coll = []) ∧
     (o.creators ≠ 0 → pluginsOf w.coll = royaltiesSection
       (49 + (VerifyCore.collName s o ixPtr).length + (VerifyCore.collUri s o ixPtr).length)
@@ -928,12 +933,12 @@ program's address for the seeds "auth", the drop's address and the bump the open
 SHA-256 of "auth", the drop's address, that bump, the program's address and "ProgramDerivedAddress",
 with the addresses as they were in `s` (`LeanDrop.VerifyCollection.openDrop_checks_what_it_made`,
 whose `AuthoritySetting` follows from what an `OpenRun` carries). -/
-theorem OpenRun.authority_is_the_drop's (h : OpenRun r a0 progId ixPtr ixLen s s' o w) :
+theorem OpenRun.authority_is_the_drop's (h : OpenRun r a0 n progId ixPtr ixLen s s' o w) :
     updateAuthority w.coll =
       Sha256.hash (authTag ++ s.readBytes (AccountView.keyPtr o.drop) 32 ++ [s.readU8 (ixPtr + 1)]
         ++ s.readBytes progId 32 ++ pdaMarker) := by
   obtain ⟨o', ho', hk, -⟩ :=
-    VerifyCollection.openDrop_checks_what_it_made a0 progId ixPtr ixLen s s' h.ran
+    VerifyCollection.openDrop_checks_what_it_made a0 n progId ixPtr ixLen s s' h.ran
   obtain rfl := openChecked_unique h.checked ho'
   rw [h.reads.1]
   have hs := h.setting
@@ -950,15 +955,18 @@ theorem OpenRun.authority_is_the_drop's (h : OpenRun r a0 progId ixPtr ixLen s s
   have ea : (AccountView.keyPtr o.authority).toNat = o.authority.toNat + 8 := by
     show (o.authority + 8).toNat = _; aw
   obtain ⟨p1, p2⟩ := h.collection_setting.program
+  have hdl := hs.data_low
+  have hda := hs.data_above
+  have e1 : (ixPtr + 1).toNat = ixPtr.toNat + 1 := by show (ixPtr + 1).toNat = _; aw
   exact hk ⟨by omega, ⟨by omega, Or.inr (by omega)⟩, ⟨by omega, Or.inr (by omega)⟩,
-    ⟨p1, by omega⟩⟩
+    ⟨p1, by omega⟩, ⟨by omega, Or.inr (by omega)⟩⟩
 
 /-- **A drop an opening leaves has one to four treasuries**: the count at byte 452 of its data
 (`offTreasuries`), of the split it records, which is one it can pay
 (`LeanDrop.VerifyText.openDrop_records_a_split`). -/
-theorem OpenRun.treasuries (h : OpenRun r a0 progId ixPtr ixLen s s' o w) :
+theorem OpenRun.treasuries (h : OpenRun r a0 n progId ixPtr ixLen s s' o w) :
     1 ≤ byteAt w.drop 452 ∧ byteAt w.drop 452 ≤ 4 := by
-  obtain ⟨o', ho', hk⟩ := VerifyText.openDrop_records_a_split a0 progId ixPtr ixLen s s' h.ran
+  obtain ⟨o', ho', hk⟩ := VerifyText.openDrop_records_a_split a0 n progId ixPtr ixLen s s' h.ran
   obtain rfl := openChecked_unique h.checked ho'
   have hsplit := hk h.setting h.call_setting h.system h.data_after
   rw [h.drop, byteAt_readBytes s' _ 560 452 (by omega)]
@@ -967,8 +975,8 @@ theorem OpenRun.treasuries (h : OpenRun r a0 progId ixPtr ixLen s s' o w) :
 /-- **A drop an opening leaves has phases it can sell in** (`PhasesValid`): one to three, each
 starting after the one before, the stop (if any) after the last one's start, and each one's price
 times the cap fitting in 64 bits (`LeanDrop.VerifyText.openDrop_records_valid_phases`). -/
-theorem OpenRun.phases (h : OpenRun r a0 progId ixPtr ixLen s s' o w) : PhasesValid w.drop := by
-  obtain ⟨o', ho', hk⟩ := VerifyText.openDrop_records_valid_phases a0 progId ixPtr ixLen s s' h.ran
+theorem OpenRun.phases (h : OpenRun r a0 n progId ixPtr ixLen s s' o w) : PhasesValid w.drop := by
+  obtain ⟨o', ho', hk⟩ := VerifyText.openDrop_records_valid_phases a0 n progId ixPtr ixLen s s' h.ran
   obtain rfl := openChecked_unique h.checked ho'
   rw [h.drop]
   exact hk h.setting h.call_setting h.system h.data_after
@@ -1091,7 +1099,7 @@ theorem ClaimRun.mints (h : ClaimRun r a0 n progId ixPtr ixLen s s' c sp w nfts 
   obtain rfl := claimChecked_unique h.checked hc'
   rw [h.drop_before, treasuries_readBytes] at htr
   obtain ⟨ys, hys, hEC', M⟩ := hm sp h.split h.setting ((fits_readBytes s _).mp (by
-      rw [← h.drop_before]; exact hf)) (Or.inr htr) h.system h.core h.distinct
+      rw [← h.drop_before]; exact hf)) h.no_pictures (Or.inr htr) h.system h.core h.distinct
     ((hasRoom_iff_collectionFits h.collection_in_range).mp (by rw [← h.coll_before]; exact hr))
   obtain rfl := extras_eq hys hlen hEC' hEC
   exact ⟨ys, hys, hEC', hnfts, M⟩
@@ -1110,7 +1118,7 @@ theorem ClaimRun.counts (h : ClaimRun r a0 n progId ixPtr ixLen s s' c sp w nfts
   have hMS := VerifyMany.manySetting_of_model (n := n) (Or.inr htr) h.core
     (h.checked.authority_is_not_the_buyer h.distinct)
     ((hasRoom_iff_collectionFits h.collection_in_range).mp (by rw [← h.coll_before]; exact hr))
-  obtain ⟨-, -, -, h2, -, -⟩ := hk sp h.split h.setting hl hMS (Or.inl h.system)
+  obtain ⟨-, -, -, h2, -, -⟩ := hk sp h.split h.setting hl h.no_pictures hMS (Or.inl h.system)
   rw [hnfts, List.length_map, List.length_cons, hlen, h.drop_after, h.drop_before, minted_readBytes,
     minted_readBytes]
   exact h2
@@ -1176,7 +1184,7 @@ theorem ClaimRun.step (h : ClaimRun r a0 n progId ixPtr ixLen s s' c sp w nfts w
     ((hasRoom_iff_collectionFits h.collection_in_range).mp (by rw [← h.coll_before]; exact hr))
   rw [h.coll_after, h.coll_before, h.drop_after, h.drop_before, hk]
   refine ⟨⟨a0, n, progId, ixPtr, ixLen, s, s', c, sp, h.ran, h.checked, h.split, h.setting,
-    hMS, Or.inl h.system, rfl, rfl⟩, hsame, ?_, ?_⟩
+    h.no_pictures, hMS, Or.inl h.system, rfl, rfl⟩, hsame, ?_, ?_⟩
   · rw [m1', ec', M.minted, m1]
   · rw [m2', ec', M.held, m2]
 
@@ -1191,7 +1199,7 @@ Core, the room for the collection's counts, or `DistinctAccounts`. -/
 theorem claim_leaves_nftOf {a0 : AccountView} {n : UInt64} {progId ixPtr : Ptr} {ixLen : UInt64}
     {s s' : SvmState} {c : ClaimAccounts} {sp : Splits} (h : claim a0 n progId ixPtr ixLen s = .ok () s')
     (hc : ClaimChecked s a0 progId c) (hsp : SplitChecked s c sp) (hs : Setting s c sp)
-    (hmany : ManySetting s c n)
+    (hnp : NoPictures s c) (hmany : ManySetting s c n)
     (hsys : SystemModelled s ∨ (n = fixedOf s c ∧ VerifyNft.NoTransfer s c sp) ∨
       (VerifyWindow.priceNow s (AccountView.dataPtr c.drop) = 0 ∧ NoSweep s c n))
     (hf : Fits (s.readBytes (AccountView.dataPtr c.drop) 560)) :
@@ -1202,7 +1210,7 @@ theorem claim_leaves_nftOf {a0 : AccountView} {n : UInt64} {progId ixPtr : Ptr} 
   obtain ⟨c', hc', k⟩ := VerifyNft.claim_leaves_the_nft a0 n progId ixPtr ixLen s s' h
   obtain rfl := claimChecked_unique hc hc'
   have hl : Lengths s (AccountView.dataPtr c.drop) := (fits_readBytes s _).mp hf
-  obtain ⟨hown, hlen, hdata⟩ := k sp hsp hs hl hmany hsys
+  obtain ⟨hown, hlen, hdata⟩ := k sp hsp hs hl hnp hmany hsys
   refine ⟨hown, ?_⟩
   unfold dataOf nftOf
   rw [hlen, hdata, VerifyAddress.recordedCollection_readBytes,
@@ -1354,7 +1362,7 @@ variable {w0 w : World} {k : Bool} {ns : List Nft}
 /-- An opening leaves a drop with one to four treasuries (`OpenRun.treasuries`). -/
 theorem Opening.treasuries {w0 : World} (h : Opening w0) :
     1 ≤ byteAt w0.drop 452 ∧ byteAt w0.drop 452 ≤ 4 := by
-  obtain ⟨r, a0, progId, ixPtr, ixLen, s, s', o, run⟩ := h
+  obtain ⟨r, a0, n, progId, ixPtr, ixLen, s, s', o, run⟩ := h
   exact run.treasuries
 
 /-- And it keeps that count through its history (`History.byte`: byte 452 is not one of the two
@@ -1374,7 +1382,7 @@ theorem Life.invariant (h : Life w0 k ns w) :
     (k = true → updateAuthority w.coll = creatorOf w0.drop) := by
   induction h with
   | opened ho =>
-    obtain ⟨r, a0, progId, ixPtr, ixLen, s, s', o, run⟩ := ho
+    obtain ⟨r, a0, n, progId, ixPtr, ixLen, s, s', o, run⟩ := ho
     obtain ⟨-, -, -, m1, m2, hroom⟩ := run.reads
     have hopens := run.opens.1
     rw [m1, m2, hopens.spec.1]
@@ -1419,7 +1427,7 @@ theorem Life.treasuries (h : Life w0 k ns w) : 1 ≤ byteAt w.drop 452 ∧ byteA
 
 /-- An opening leaves phases it can sell in (`OpenRun.phases`). -/
 theorem Opening.phases {w0 : World} (h : Opening w0) : PhasesValid w0.drop := by
-  obtain ⟨r, a0, progId, ixPtr, ixLen, s, s', o, run⟩ := h
+  obtain ⟨r, a0, n, progId, ixPtr, ixLen, s, s', o, run⟩ := h
   exact run.phases
 
 /-- **The phases are always ones the drop can sell in**, at every point of a life: those the opening
@@ -1486,7 +1494,7 @@ theorem Life.collection_fixed (h : Life w0 k ns w) : fixedPart w.coll = fixedPar
 
 /-- Its first byte is still `5`, Core's mark of a collection. -/
 theorem Life.is_a_collection (h : Life w0 k ns w) : w.coll.take 1 = [5] := by
-  obtain ⟨r, a0, progId, ixPtr, ixLen, s, s', o, run⟩ := h.opening
+  obtain ⟨r, a0, n, progId, ixPtr, ixLen, s, s', o, run⟩ := h.opening
   obtain ⟨tail, e, -, -⟩ := run.made
   have e0 : w0.coll.take 1 = [5] := by
     rw [e]
@@ -1519,7 +1527,7 @@ that opening's data; and what follows its counts is nothing, if the opening name
 creators, and otherwise the royalties as the model writes them, of the royalty and the creators in
 that opening's data. -/
 theorem OpenRun.stays {r : UInt64} {a0 : AccountView} {progId ixPtr : Ptr} {ixLen : UInt64}
-    {s s' : SvmState} {o : OpenArgs} (ho : OpenRun r a0 progId ixPtr ixLen s s' o w0)
+    {s s' : SvmState} {o : OpenArgs} (ho : OpenRun r a0 n progId ixPtr ixLen s s' o w0)
     (h : Life w0 k ns w) :
     nameOf w.coll = VerifyCore.collName s o ixPtr ∧
     uriOf w.coll = VerifyCore.collUri s o ixPtr ∧
@@ -1604,7 +1612,7 @@ theorem HandBackRun.first {r : UInt64} {a0 : AccountView} {progId : Ptr} {s s' :
 `LeanDrop.VerifyHistory.History.text` with its hypothesis met: a life's opening is on the machine
 `LeanDrop.VerifyText.openDrop_leaves_text_prefixes` is about. -/
 theorem Life.text (h : Life w0 k ns w) : TextPrefixes w.drop := by
-  obtain ⟨r, a0, progId, ixPtr, ixLen, s, s', o, run⟩ := h.opening
+  obtain ⟨r, a0, n, progId, ixPtr, ixLen, s, s', o, run⟩ := h.opening
   exact h.history.text run.opens.2
 
 /-- **So the name and the URI of the next NFT are text**: in any state `s` in which the drop's
@@ -1613,7 +1621,7 @@ account, at `d`, holds what a life left, the name and the URI a claim beginning 
 met. -/
 theorem Life.nfts_are_text (h : Life w0 k ns w) {s : SvmState} {d : UInt64}
     (hb : s.readBytes d 560 = w.drop) : Text (nftName s d) ∧ Text (nftUri s d) := by
-  obtain ⟨r, a0, progId, ixPtr, ixLen, s0, s', o, run⟩ := h.opening
+  obtain ⟨r, a0, n, progId, ixPtr, ixLen, s0, s', o, run⟩ := h.opening
   exact h.history.nfts_are_text run.opens.2 hb
 
 /-- And of every number: the name and the URI of the NFT with that number (`nftOf`) are text. -/
@@ -1631,7 +1639,7 @@ program's as they were in the state `s` that opening began in. This is
 `LeanDrop.VerifyAddress.openDrop_leaves_its_own_collection`. -/
 theorem OpenRun.own_collection {r : UInt64} {a0 : AccountView} {progId ixPtr : Ptr}
     {ixLen : UInt64} {s s' : SvmState} {o : OpenArgs}
-    (ho : OpenRun r a0 progId ixPtr ixLen s s' o w0) (h : Life w0 k ns w) :
+    (ho : OpenRun r a0 n progId ixPtr ixLen s s' o w0) (h : Life w0 k ns w) :
     recordedCollection w.drop =
       Sha256.hash (collTag ++ s.readBytes (AccountView.keyPtr o.drop) 32
         ++ [s.readU8 (ixPtr + ixCollBump)] ++ s.readBytes progId 32 ++ pdaMarker) :=
@@ -1641,13 +1649,13 @@ theorem OpenRun.own_collection {r : UInt64} {a0 : AccountView} {progId ixPtr : P
 began with, a run of `openDrop` that left `w0`, and the collection the drop records is the program's
 address for "coll", the drop's address and the bump, as that opening had them. -/
 theorem Life.own_collection (h : Life w0 k ns w) :
-    ∃ (r : UInt64) (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (s s' : SvmState)
-      (o : OpenArgs), OpenRun r a0 progId ixPtr ixLen s s' o w0 ∧
+    ∃ (r : UInt64) (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : UInt64)
+      (s s' : SvmState) (o : OpenArgs), OpenRun r a0 n progId ixPtr ixLen s s' o w0 ∧
       recordedCollection w.drop =
         Sha256.hash (collTag ++ s.readBytes (AccountView.keyPtr o.drop) 32
           ++ [s.readU8 (ixPtr + ixCollBump)] ++ s.readBytes progId 32 ++ pdaMarker) := by
-  obtain ⟨r, a0, progId, ixPtr, ixLen, s, s', o, run⟩ := h.opening
-  exact ⟨r, a0, progId, ixPtr, ixLen, s, s', o, run, run.own_collection h⟩
+  obtain ⟨r, a0, n, progId, ixPtr, ixLen, s, s', o, run⟩ := h.opening
+  exact ⟨r, a0, n, progId, ixPtr, ixLen, s, s', o, run, run.own_collection h⟩
 
 /-! ### (f) Every NFT -/
 
@@ -1655,7 +1663,7 @@ theorem Life.own_collection (h : Life w0 k ns w) :
 theorem Life.number_made (h : Life w0 k ns w) : ns.length = minted w.drop := by
   induction h with
   | opened ho =>
-    obtain ⟨r, a0, progId, ixPtr, ixLen, s, s', o, run⟩ := ho
+    obtain ⟨r, a0, n, progId, ixPtr, ixLen, s, s', o, run⟩ := ho
     rw [run.opens.1.spec.1]
     rfl
   | claimed hl hc ih =>
@@ -1902,7 +1910,7 @@ def openBytes : List (UInt64 × UInt8) :=
 /-- What an opening's checks find in it. -/
 def openEntries : OpenArgs :=
   ⟨17179869192, 17179880088, 17179890424, 17179900760, 17179911096, 17179921432,
-    0, 0, 1, 0, 0, 0, 0, 0, 0, 0⟩
+    0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 17179921432, 0⟩
 
 /-- **An opening's.** For any rent `r` there are a state of the machine, an instruction's data and
 arguments of which all of these hold at once: the opening's checks (`OpenChecked`); `OpenSetting`;
@@ -1913,8 +1921,8 @@ opening went through. -/
 theorem opening_can_hold (r : UInt64) :
     ∃ (s : SvmState) (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (o : OpenArgs),
       OpenChecked s a0 progId ixPtr ixLen o ∧ OpenSetting s o ixPtr ∧ OpenCallSetting s o ixPtr ∧
-      CollectionSetting s o progId ∧
-      o.coreProg.toNat + 88 + lenOf s o.coreProg + 10240 ≤ ixPtr.toNat ∧
+      CollectionSetting s o progId ixPtr ∧
+      VerifyText.openEnd s o ≤ ixPtr.toNat ∧
       SystemModelled s ∧ CoreModelled r s ∧
       DistinctAccounts s a0 6 := by
   have hchk : OpenChecked (machineOf openBytes r) 17179869192 0 17179931768 352 openEntries := by
@@ -1922,7 +1930,7 @@ theorem opening_can_hold (r : UInt64) :
       ⟨VerifyOwn.follows_full ?_ ?_, ?_⟩, ⟨VerifyOwn.follows_full ?_ ?_, ?_⟩,
       ⟨VerifyOwn.follows_full ?_ ?_, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
       ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, VerifyUtf8.text_nil, VerifyUtf8.text_nil, ?_, ?_, ?_,
-      ?_, ⟨?_, ?_⟩, ?_⟩
+      ?_, ⟨?_, ?_⟩, ?_, ?_, Or.inl ⟨rfl, rfl⟩⟩
     all_goals first
       | decide
       | compute openBytes r
@@ -1950,21 +1958,22 @@ theorem opening_can_hold (r : UInt64) :
       rcases hA with rfl | rfl | rfl <;> compute openBytes r
     · decide
     · decide
-    · show 952 ≤ (0x200001000 : UInt64).toNat
+    · show 1040 ≤ (0x200001000 : UInt64).toNat
       decide
     · show (0x200001000 : UInt64).toNat ≤ (17179869192 : UInt64).toNat
       decide
     · show (0x200001000 : UInt64).toNat ≤ (17179931768 : UInt64).toNat
       decide
   have hcall : OpenCallSetting (machineOf openBytes r) openEntries 17179931768 := by
-    refine ⟨?_, ?_, ?_⟩
-    · show 1408 ≤ (0x200001000 : UInt64).toNat
+    refine ⟨?_, ?_, ?_, ?_⟩
+    · show 1496 ≤ (0x200001000 : UInt64).toNat
       decide
     · compute openBytes r
     · decide
-  have hcoll : CollectionSetting (machineOf openBytes r) openEntries 0 := by
-    refine ⟨?_, ⟨?_, Or.inr ?_⟩, ⟨?_, Or.inr ?_⟩, ⟨?_, Or.inl ?_⟩⟩
-    · show 288 ≤ (0x200001000 : UInt64).toNat
+    · compute openBytes r
+  have hcoll : CollectionSetting (machineOf openBytes r) openEntries 0 17179931768 := by
+    refine ⟨?_, ⟨?_, Or.inr ?_⟩, ⟨?_, Or.inr ?_⟩, ⟨?_, Or.inl ?_⟩, ⟨?_, Or.inr ?_⟩⟩
+    · show 376 ≤ (0x200001000 : UInt64).toNat
       decide
     · decide
     · show (0x200001000 : UInt64).toNat ≤ (AccountView.keyPtr (17179880088 : UInt64)).toNat
@@ -1973,7 +1982,10 @@ theorem opening_can_hold (r : UInt64) :
     · show (0x200001000 : UInt64).toNat ≤ (AccountView.keyPtr (17179869192 : UInt64)).toNat
       decide
     · decide
-    · show (0 : UInt64).toNat + 32 ≤ (0x200001000 : UInt64).toNat - 288
+    · show (0 : UInt64).toNat + 32 ≤ (0x200001000 : UInt64).toNat - 376
+      decide
+    · decide
+    · show (0x200001000 : UInt64).toNat ≤ ((17179931768 : UInt64) + ixCollBump).toNat
       decide
   have hdist : DistinctAccounts (machineOf openBytes r) 17179869192 6 := by
     refine distinctAccounts_of_entries (l := [17179880088, 17179890424, 17179900760, 17179911096,
@@ -1989,6 +2001,8 @@ theorem opening_can_hold (r : UInt64) :
   refine ⟨machineOf openBytes r, 17179869192, 0, 17179931768, 352, openEntries, hchk, hset, hcall,
     hcoll, ?_, (VerifyCore.modelled_with_handler r (machineOf openBytes 0)).1,
     (VerifyCore.modelled_with_handler r (machineOf openBytes 0)).2, hdist⟩
+  unfold VerifyText.openEnd
+  rw [if_pos (show openEntries.count = 0 from rfl)]
   compute openBytes r
 
 end LeanDrop.VerifyLife

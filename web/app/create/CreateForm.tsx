@@ -7,18 +7,28 @@ import { useConnect, useConnectedWallet, useIsWalletReady, useWallets } from '@s
 import { useClient } from '@solana/react';
 import type { AppClient } from '@/app/providers';
 import { avatarStyle, WaitingArt } from '@/components/Art';
-import { Alert, Check, Chevron, Image, Info } from '@/components/Icons';
+import { Alert, Check, Chevron, Image, Info, Shuffle } from '@/components/Icons';
 import { Print } from '@/components/Print';
 import { balanceOf, explain, rentFor, requireBalance } from '@/lib/chain';
 import { PROGRAM } from '@/lib/config';
+import { idbSet } from '@/lib/idb';
 import { lamportsFromSol, secondsFromLocal, sol } from '@/lib/format';
 import { fitPicture } from '@/lib/image';
-import { DROP_SIZE, MAX_PHASES, MAX_TREASURIES, openDropInstructions, programError } from '@/lib/lean-drop';
-import { type Uploader, dropMetadata, makeUploader, uriPrefixFor } from '@/lib/storage';
+import { type LoadStep, finishLoading, forgetList, previewKey, readPictures, rememberList } from '@/lib/loading';
 import {
-  type Draft, type KeptPicture, EMPTY, STEPS, clearDraft, dataUrlOf, fingerprint, firstUndone, hasExtras, isBlank,
-  loadDraft, loadPicture, problemsOf, saveDraft, savePicture, stepProblem,
+  DROP_SIZE, MAX_PHASES, MAX_PICTURES, MAX_TREASURIES, type PictureInput, type Pictures as PicturesAccount,
+  addPicturesInstructions, openDropInstructions, picturesSize, programError,
+} from '@/lib/lean-drop';
+import {
+  MANIFEST_TYPE, type ListedPicture, type Stored, type Uploader, collectionMetadata, dropMetadata, makeUploader, manifestPrefix, pathManifest,
+  uriPrefixFor,
+} from '@/lib/storage';
+import {
+  type Draft, type DraftPicture, type KeptPicture, type ShownPicture, EMPTY, clearDraft, dataUrlOf, fingerprint, firstUndone,
+  hasExtras, hashOf, isBlank, listOf, loadDraft, loadPicture, loadPictureFiles, nameFromFile, newPictureId, oddsText, problemsOf,
+  saveDraft, savePicture, savePictureFile, stepProblem, stepsOf, supplyOf, totalOf,
 } from './draft';
+import { PicturesEditor } from './Pictures';
 import { Review } from './Review';
 import { StepIndicator } from './StepIndicator';
 
@@ -29,14 +39,36 @@ const PROGRESS = [
   ['Open the drop', 'on devnet'],
 ] as const;
 
+/** Creating a drop of several pictures: what is stored, the opening, and then the pictures loaded into
+ * it, one approval a batch (or one for them all). */
+const PROGRESS_SEVERAL = [
+  ['Store the pictures', 'on Arweave'],
+  ['Store their metadata', 'on Arweave'],
+  ['Store the manifest', 'on Arweave'],
+  ['Approve the opening', 'in your wallet'],
+  ['Open the drop', 'on devnet'],
+  ['Load the pictures', 'into the drop'],
+] as const;
+const LOAD = 5;
+
 const SUPPLY_PICKS = ['10', '100', '1000'];
 const PRICE_PICKS = [['0', 'Free'], ['0.01', '0.01'], ['0.1', '0.1']] as const;
 
 /** The rent-exempt minimum for an account of `bytes`, as every cluster works it out today: what is
  * shown before the wallet is connected. The check before creating asks the cluster itself. */
 const localRent = (bytes: bigint) => (128n + bytes) * 6960n;
-/** The drop's account, its collection's (about 0.0016 SOL) and the fee. */
-const costWith = (dropRent: bigint) => dropRent + 2_000_000n;
+/** The drop's account, its collection's (about 0.0016 SOL) and the fee; on a drop of several pictures
+ * also its pictures account and a fee for each batch that loads them. */
+const costWith = (dropRent: bigint, picturesRent = 0n, batches = 0) => dropRent + 2_000_000n + picturesRent + 5_000n * BigInt(batches);
+/** How many transactions loading these pictures takes: the batches are the same size whoever sends them. */
+async function batchesFor(list: PictureInput[], payer: AppClient['payer']): Promise<number> {
+  if (list.length === 0 || list.some((p) => !p.name || !p.supply)) return 0;
+  try {
+    return (await addPicturesInstructions({ program: PROGRAM, drop: payer.address, loader: payer, pictures: list })).length;
+  } catch {
+    return 0;
+  }
+}
 /** Rounded up to a ten-thousandth of a SOL, to be said as "about". */
 const about = (lamports: bigint) => ((lamports + 99_999n) / 100_000n) * 100_000n;
 
@@ -50,6 +82,14 @@ export function CreateForm() {
 
   const [draft, setDraft] = useState<Draft>(EMPTY);
   const [picture, setPicture] = useState<KeptPicture>();
+  // a drop of several: each picture's file, by id, as kept in IndexedDB and shown
+  const [files, setFiles] = useState<Map<string, ShownPicture>>(new Map());
+  const [adding, setAdding] = useState(0);
+  const [addProblem, setAddProblem] = useState('');
+  const [previewAt, setPreviewAt] = useState(0);
+  const [stored, setStoredCount] = useState({ done: 0, of: 0 });
+  const [loadStep, setLoadStep] = useState<LoadStep>();
+  const [openedPics, setOpenedPics] = useState<PicturesAccount | null>();
   const [restored, setRestored] = useState(false);
   const [keepProblem, setKeepProblem] = useState('');
   const [pictureProblem, setPictureProblem] = useState('');
@@ -72,7 +112,9 @@ export function CreateForm() {
 
   const step = draft.step;
   const busy = working >= 0;
-  const problems = problemsOf(draft, picture, me);
+  const several = draft.kind === 'several';
+  const STEPS = stepsOf(draft);
+  const problems = problemsOf(draft, picture, me, several ? files : undefined);
   const problem = stepProblem(step, problems);
   const update = (patch: Partial<Draft>) => setDraft((d) => ({ ...d, ...patch }));
 
@@ -82,13 +124,21 @@ export function CreateForm() {
     void (async () => {
       const kept = loadDraft();
       const pic = await loadPicture();
+      const keptFiles = kept ? await loadPictureFiles(kept.pictures) : new Map();
       if (!live) return;
+      const shown = new Map<string, ShownPicture>();
+      keptFiles.forEach((f, id) => shown.set(id, { ...f, url: URL.createObjectURL(f.blob) }));
       if (kept) {
-        const back = Math.min(kept.step, firstUndone(problemsOf(kept, pic)));
-        setDraft({ ...kept, step: back });
-        if (!pic && kept.reached > 1) setKeepProblem('The picture was not kept in this browser. Choose it again.');
+        const several = kept.kind === 'several';
+        // a drop that is open already goes straight to the review, where its loading is finished
+        const back = kept.opened ? 5 : Math.min(kept.step, firstUndone(problemsOf(kept, pic, undefined, several ? shown : undefined)));
+        setDraft({ ...kept, step: back, reached: kept.opened ? 5 : kept.reached });
+        const lost = kept.pictures.filter((p) => !shown.has(p.id)).length;
+        if (!several && !pic && kept.reached > 1) setKeepProblem('The picture was not kept in this browser. Choose it again.');
+        if (several && lost && !kept.opened) setKeepProblem(`${lost === 1 ? 'One picture was' : `${lost} pictures were`} not kept in this browser. Choose ${lost === 1 ? 'it' : 'them'} again, or remove ${lost === 1 ? 'it' : 'them'}.`);
         setOpen({ split: kept.split.length > 0, phases: kept.phases.length > 0, limits: !!(kept.perWallet || kept.start || kept.stop) });
       }
+      setFiles(shown);
       setPicture(pic);
       setRestored(true);
     })();
@@ -112,20 +162,39 @@ export function CreateForm() {
   }, [focusTick]);
 
   // at the review, with a wallet: what it holds, against what creating the drop takes
+  const listKey = several ? draft.pictures.map((p) => `${p.name.trim()}:${supplyOf(p.supply) ?? 0}`).join('|') : '';
   useEffect(() => {
     if (step !== 5 || !me) return;
     let live = true;
     setBalance('checking');
-    void Promise.all([balanceOf(client, me as Address), rentFor(client, DROP_SIZE)])
-      .then(([held, rent]) => { if (live) setBalance({ of: me, held, needed: costWith(rent) }); })
+    const list = listOf(draft.pictures);
+    void Promise.all([
+      balanceOf(client, me as Address),
+      rentFor(client, DROP_SIZE),
+      several ? rentFor(client, picturesSize(list.length)) : 0n,
+      several ? batchesFor(list, client.payer) : 0,
+    ])
+      .then(([held, rent, picsRent, batches]) => { if (live) setBalance({ of: me, held, needed: costWith(rent, picsRent, batches) }); })
       .catch(() => { if (live) setBalance(undefined); });
     return () => { live = false; };
-  }, [step, me, client, balanceTick]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [step, me, client, balanceTick, several, listKey]);
 
-  const lowBalance = balance && balance !== 'checking' && balance.of === me && balance.held < balance.needed ? balance : undefined;
+  // a drop that is open but not all loaded: how far its loading has got
+  const openedDrop = draft.opened?.drop;
+  useEffect(() => {
+    if (!openedDrop) return setOpenedPics(undefined);
+    let live = true;
+    void readPictures(client, openedDrop as Address).then((p) => { if (live) setOpenedPics(p ?? null); }).catch(() => {});
+    return () => { live = false; };
+  }, [openedDrop, client, working]);
+
+  const lowBalance = !draft.opened && balance && balance !== 'checking' && balance.of === me && balance.held < balance.needed ? balance : undefined;
 
   // what keeps the step's main button from going on, said beside it
-  const why = step === 5 && !problem
+  const why = step === 5 && draft.opened
+    ? !connected ? 'Connect the wallet that created the drop to finish loading it.' : ''
+    : step === 5 && !problem
     ? !connected ? 'Connect a wallet above to create the drop.'
       : lowBalance ? 'Your wallet needs more devnet SOL first.'
       : ''
@@ -140,8 +209,9 @@ export function CreateForm() {
     setFocusTick((t) => t + 1);
   }
 
-  const stepDone = (s: number) => s < 5 && s < draft.reached && !stepProblem(s, problems);
-  const canGo = (s: number) => !busy && s <= draft.reached && [1, 2, 3, 4].filter((t) => t < s).every((t) => !stepProblem(t, problems));
+  const locked = busy || !!draft.opened;
+  const stepDone = (s: number) => s < 5 && s < draft.reached && (!!draft.opened || !stepProblem(s, problems));
+  const canGo = (s: number) => !locked && s <= draft.reached && [1, 2, 3, 4].filter((t) => t < s).every((t) => !stepProblem(t, problems));
 
   function next() {
     if (busy) return;
@@ -155,7 +225,7 @@ export function CreateForm() {
       });
       return;
     }
-    if (step === 5) return void create();
+    if (step === 5) return void (draft.opened ? resume() : several ? createSeveral() : create());
     go(draft.reached === 5 ? firstUndone(problems) : step + 1);
   }
 
@@ -175,10 +245,63 @@ export function CreateForm() {
     }
   }
 
+  /** Adds pictures to a drop of several: each made small enough to store for free, kept in IndexedDB,
+   * and named after its file. */
+  async function addFiles(list: File[]) {
+    setAddProblem('');
+    const room = MAX_PICTURES - draft.pictures.length;
+    const take = list.slice(0, Math.max(0, room));
+    if (take.length === 0) return;
+    setAdding(take.length);
+    const added: DraftPicture[] = [];
+    const shown = new Map<string, ShownPicture>();
+    const unread: string[] = [];
+    let unkept = false;
+    for (const f of take) {
+      try {
+        const fitted = await fitPicture(f);
+        const file = { ...fitted, hash: await hashOf(fitted.blob) };
+        const id = newPictureId();
+        if (!(await savePictureFile(id, file))) unkept = true;
+        shown.set(id, { ...file, url: URL.createObjectURL(file.blob) });
+        added.push({ id, name: nameFromFile(f.name), supply: '10' });
+      } catch {
+        unread.push(f.name);
+      }
+      setAdding((n) => n - 1);
+    }
+    setFiles((m) => new Map([...m, ...shown]));
+    setDraft((d) => ({ ...d, pictures: [...d.pictures, ...added].slice(0, MAX_PICTURES) }));
+    const said = [
+      list.length > take.length && `A drop has at most ${MAX_PICTURES} pictures: ${take.length} of the ${list.length} chosen ${take.length === 1 ? 'was' : 'were'} added.`,
+      unread.length && `${unread.length === 1 ? `“${unread[0]}” could not be read as a picture` : `${unread.length} files could not be read as pictures`}${unread.length === 1 ? '' : ` (${unread.slice(0, 3).join(', ')}${unread.length > 3 ? '…' : ''})`}.`,
+      unkept && 'This browser would not keep some of the pictures, so they will be asked for again after a reload.',
+    ].filter(Boolean);
+    setAddProblem(said.join(' '));
+    setAdding(0);
+  }
+
+  /** One picture or several. Going to several with one picture chosen makes it the first of them. */
+  async function setKind(kind: Draft['kind']) {
+    if (kind === draft.kind) return;
+    setTried(0);
+    if (kind === 'several' && draft.pictures.length === 0 && picture) {
+      const file = { blob: picture.blob, width: picture.width, height: picture.height, type: picture.type, hash: await hashOf(picture.blob) };
+      const id = newPictureId();
+      await savePictureFile(id, file);
+      setFiles((m) => new Map(m).set(id, { ...file, url: URL.createObjectURL(file.blob) }));
+      setDraft((d) => ({ ...d, kind, pictures: [{ id, name: '', supply: d.supply && /^\d+$/.test(d.supply) && Number(d.supply) <= 1_000_000 ? d.supply : '10' }] }));
+      return;
+    }
+    update({ kind });
+  }
+
   function discard() {
     clearDraft();
     setDraft(EMPTY);
     setPicture(undefined);
+    setFiles(new Map());
+    setAddProblem('');
     setKeepProblem('');
     setPictureProblem('');
     setFailure('');
@@ -267,22 +390,169 @@ export function CreateForm() {
     }
   }
 
+  /** Creates a drop of several pictures: stores each picture and its metadata, the collection's
+   * metadata and the manifest (each file once: what an earlier try stored is used again), opens the
+   * drop, and loads its pictures. If loading stops part way, the drop is kept in the draft, and loading
+   * is finished from here or from the drop's page. */
+  async function createSeveral() {
+    if (!connected || stepProblem(5, problems) || busy) return;
+    setFailure('');
+    const name = draft.name.trim();
+    const description = draft.description.trim();
+    const others = draft.split.map((row) => ({ address: row.address.trim() as Address, share: Number(row.share) }));
+    const list = listOf(draft.pictures);
+    const pictureFiles = draft.pictures.map((p) => files.get(p.id)!);
+    let stage = -1;
+    try {
+      const [dropRent, picturesRent, batches] = await Promise.all([rentFor(client, DROP_SIZE), rentFor(client, picturesSize(list.length)), batchesFor(list, client.payer)]);
+      await requireBalance(client, client.payer.address, costWith(dropRent, picturesRent, batches), 'creating this drop');
+      let uploader: Uploader | undefined;
+      const store = async (data: Blob | string, type: string) => (uploader ??= await makeUploader()).store(data, type);
+      const keep = (patch: Partial<Draft['stored']>) => setDraft((d) => ({ ...d, stored: { ...d.stored, ...patch, images: { ...d.stored.images, ...patch.images }, metadatas: { ...d.stored.metadatas, ...patch.metadatas } } }));
+      const onceFor = async (was: Stored & { for: string } | undefined, forWhat: string, make: () => Promise<Stored>) =>
+        was?.for === forWhat ? was : { ...(await make()), for: forWhat };
+
+      // each picture, then its metadata
+      stage = 0;
+      setWorking(0);
+      const images: Stored[] = [];
+      setStoredCount({ done: 0, of: list.length });
+      for (const [i, p] of draft.pictures.entries()) {
+        const file = pictureFiles[i]!;
+        const image = await onceFor(draft.stored.images?.[p.id], file.hash, () => store(file.blob, file.type));
+        images.push(image);
+        keep({ images: { [p.id]: image } });
+        setStoredCount({ done: i + 1, of: list.length });
+      }
+      stage = 1;
+      setWorking(1);
+      const metadatas: Stored[] = [];
+      setStoredCount({ done: 0, of: list.length + 1 });
+      for (const [i, p] of draft.pictures.entries()) {
+        const json = JSON.stringify(dropMetadata(list[i]!.name, description, images[i]!, pictureFiles[i]!.type));
+        const metadata = await onceFor(draft.stored.metadatas?.[p.id], fingerprint(json), () => store(json, 'application/json'));
+        metadatas.push(metadata);
+        keep({ metadatas: { [p.id]: metadata } });
+        setStoredCount({ done: i + 1, of: list.length + 1 });
+      }
+      const listed: ListedPicture[] = list.map((p, i) => ({ ...p, image: images[i]!.url, metadata: metadatas[i]!.url }));
+      const collectionJson = JSON.stringify(collectionMetadata(name, description, images[0]!, pictureFiles[0]!.type, listed));
+      const collection = await onceFor(draft.stored.collection, fingerprint(collectionJson), () => store(collectionJson, 'application/json'));
+      keep({ collection });
+      setStoredCount({ done: list.length + 1, of: list.length + 1 });
+      stage = 2;
+      setWorking(2);
+      const manifestJson = pathManifest(metadatas);
+      const manifest = await onceFor(draft.stored.manifest, fingerprint(manifestJson), () => store(manifestJson, MANIFEST_TYPE));
+      keep({ manifest });
+
+      // the opening: the drop's account, its pictures account, and OpenDrop
+      stage = 3;
+      setWorking(3);
+      const drop = await generateKeyPairSigner();
+      const payer = client.payer.address;
+      const instructions = await openDropInstructions({
+        program: PROGRAM,
+        drop,
+        payer: client.payer,
+        treasury: payer,
+        others,
+        creator: payer,
+        cap: totalOf(draft.pictures)!,
+        price: lamportsFromSol(draft.price)!,
+        perWallet: draft.perWallet ? Number(draft.perWallet) : 0,
+        start: secondsFromLocal(draft.start),
+        stop: secondsFromLocal(draft.stop),
+        phases: draft.phases.map((phase) => ({ start: secondsFromLocal(phase.start), price: lamportsFromSol(phase.price)! })),
+        namePrefix: `${name} #`,
+        uriPrefix: manifestPrefix(manifest),
+        collectionName: name,
+        collectionUri: collection.url,
+        dropRent,
+        pictureCount: list.length,
+        picturesRent,
+      });
+      await client.sendTransaction(instructions);
+      stage = 4;
+      setWorking(4);
+      // the drop is open: from here the draft holds it, and its pictures are what this browser keeps
+      // for it, until they are all loaded and Arweave serves them
+      setDraft((d) => ({ ...d, opened: { drop: drop.address } }));
+      rememberList(drop.address, list);
+      await Promise.all(pictureFiles.map((f, i) => idbSet(previewKey(drop.address, i), f.blob)));
+      try {
+        sessionStorage.setItem(`picture:${drop.address}`, images[0]!.url);
+        sessionStorage.setItem(`preview:${drop.address}`, await dataUrlOf(pictureFiles[0]!.blob));
+      } catch {}
+      stage = LOAD;
+      await load(drop.address, list);
+    } catch (e) {
+      const offline = e instanceof TypeError && /fetch|network|load failed/i.test(e.message);
+      const why = offline ? 'The network did not answer. Check the connection, then try again.' : explain(e, programError);
+      const what = ['the pictures', 'their metadata', 'the manifest'][stage];
+      setFailure(what ? `Storing ${what} on Arweave failed. ${why}` : why);
+      setWorking(-1);
+      setLoadStep(undefined);
+      setBalanceTick((t) => t + 1);
+    }
+  }
+
+  /** Loads the pictures of the drop just opened, or opened before; then the drop's page. */
+  async function load(drop: string, list: PictureInput[]) {
+    setWorking(LOAD);
+    await finishLoading(client, drop as Address, list, setLoadStep);
+    finished.current = true;
+    clearDraft();
+    forgetList(drop);
+    router.push(`/d/${drop}?created=1`);
+  }
+
+  /** Finishes loading a drop that opened on an earlier try. */
+  async function resume() {
+    if (!connected || !draft.opened || busy) return;
+    setFailure('');
+    try {
+      await load(draft.opened.drop, listOf(draft.pictures));
+    } catch (e) {
+      setFailure(explain(e, programError));
+      setWorking(-1);
+      setLoadStep(undefined);
+    }
+  }
+
   // ---------------------------------------------------------------- what the steps show
 
   const name = draft.name.trim();
   const shownName = name && !problems.name ? name : '';
   const lamports = lamportsFromSol(draft.price);
   const priceText = lamports === undefined ? '' : lamports === 0n ? 'Free' : `${sol(lamports)} SOL`;
-  const ofText = problems.supply ? '?' : BigInt(draft.supply).toLocaleString('en');
+  const total = several ? totalOf(draft.pictures) : undefined;
+  const ofText = several ? (!total || problems.supply ? '?' : total.toLocaleString('en')) : problems.supply ? '?' : BigInt(draft.supply).toLocaleString('en');
+  const at = Math.min(previewAt, Math.max(0, draft.pictures.length - 1));
+  const previewPicture = several ? draft.pictures[at] : undefined;
+  const previewFile = previewPicture ? files.get(previewPicture.id) : undefined;
+  const previewName = previewPicture ? previewPicture.name.trim() || `Picture ${at + 1}` : '';
+  const previewOdds = previewPicture && total ? oddsText(supplyOf(previewPicture.supply) ?? 0, total) : '';
+  const progress = several ? PROGRESS_SEVERAL : PROGRESS;
+  const doingText = (i: number, where: string) => {
+    if (i !== working) return where;
+    if (several && (i === 0 || i === 1) && stored.of) return `${stored.done} of ${stored.of}`;
+    if (several && i === LOAD && loadStep) {
+      if (loadStep.kind === 'approve') return loadStep.all ? `${loadStep.batches} batches: check your wallet` : `batch ${loadStep.batch} of ${loadStep.batches}: check your wallet`;
+      return `batch ${loadStep.batch} of ${loadStep.batches}`;
+    }
+    if (i === (several ? 3 : 2)) return 'check your wallet';
+    return where;
+  };
   const yourShare = 100 - draft.split.reduce((n, r) => n + (Number(r.share) || 0), 0);
   const limitsSet = [draft.perWallet, draft.start, draft.stop].filter(Boolean).length;
-  const cost = about(balance && balance !== 'checking' ? balance.needed : costWith(localRent(DROP_SIZE)));
+  const cost = about(balance && balance !== 'checking' ? balance.needed : costWith(localRent(DROP_SIZE), several ? localRent(picturesSize(draft.pictures.length)) : 0n, several ? Math.ceil(draft.pictures.length / 25) : 0));
   const shown = (s: number, p: string, filled: boolean) => !!p && (filled || tried === s);
   const setRow = <K extends 'split' | 'phases'>(key: K, i: number, patch: Partial<Draft[K][number]>) =>
     setDraft((d) => ({ ...d, [key]: (d[key] as Draft[K][number][]).map((r, j) => (j === i ? { ...r, ...patch } : r)) }));
 
   const nextLabel =
-    step === 5 ? 'Create the drop'
+    step === 5 ? (draft.opened ? 'Finish loading the pictures' : 'Create the drop')
     : draft.reached === 5 ? 'Return to the review'
     : step === 4 ? (hasExtras(draft) ? 'Next: review' : 'Skip the extras')
     : `Next: ${STEPS[step]!.toLowerCase()}`;
@@ -291,8 +561,73 @@ export function CreateForm() {
 
   return (
     <form className="flow" ref={flow} noValidate onSubmit={(e) => { e.preventDefault(); next(); }}>
-      <StepIndicator step={step} done={stepDone} canGo={canGo} wrong={(s) => s < 5 && s < draft.reached && !!stepProblem(s, problems)} go={go} />
+      <StepIndicator steps={STEPS} step={step} done={stepDone} canGo={canGo} wrong={(s) => !draft.opened && s < 5 && s < draft.reached && !!stepProblem(s, problems)} go={go} />
 
+      {several ? (
+      <aside className="flow-preview" aria-label="Preview of the NFTs">
+        <div className="mini">
+          <span className="mini-thumb">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            {previewFile ? <img src={previewFile.url} alt="" /> : <WaitingArt seed="new" />}
+          </span>
+          <span className="mini-text">
+            <b>{draft.pictures.length > 0 ? `${draft.pictures.length} ${draft.pictures.length === 1 ? 'picture' : 'pictures'}` : 'No pictures yet'}</b>
+            <small>Drawn at random · {priceText || 'set a price'}</small>
+          </span>
+          <span className="mini-edition"><b>1</b>/{ofText}</span>
+          <button type="button" className="mini-toggle" aria-expanded={previewOpen} aria-controls="print-preview" onClick={() => setPreviewOpen((o) => !o)}>
+            {previewOpen ? 'Hide' : 'Show'}<span className="visually-hidden"> the full preview</span>
+            <Chevron />
+          </button>
+        </div>
+        <div id="print-preview" className={previewOpen ? 'full open' : 'full'}>
+          <Print
+            seed="new"
+            picture={previewFile?.url}
+            alt={previewPicture ? `The picture ${previewName}` : 'No picture yet'}
+            title={previewPicture ? `${previewName} #1` : <span className="muted">Your pictures</span>}
+            subtitle={[previewOdds && `${previewOdds} chance`, priceText || 'Set a price'].filter(Boolean).join(' · ')}
+            number={1}
+            of={ofText}
+            over={busy ? (
+              <span className="working-veil">
+                <span>
+                  <span className="spinner" aria-hidden="true" style={{ width: '1.6rem', height: '1.6rem' }} />
+                  {progress[working]?.[0]}
+                </span>
+              </span>
+            ) : undefined}
+          />
+          {draft.pictures.length > 0 ? (
+            <div className="odds">
+              <p className="odds-title"><Shuffle /> Each NFT is one of these, drawn when it is minted</p>
+              <ul>
+                {draft.pictures.map((p, i) => {
+                  const supply = supplyOf(p.supply);
+                  const f = files.get(p.id);
+                  const share = supply !== undefined && total ? Number(supply) / Number(total) : 0;
+                  return (
+                    <li key={p.id}>
+                      <button type="button" aria-pressed={i === at} onClick={() => setPreviewAt(i)}>
+                        <span className="odds-thumb">
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          {f ? <img src={f.url} alt="" /> : null}
+                        </span>
+                        <span className="odds-name">{p.name.trim() || `Picture ${i + 1}`}<small>{supply !== undefined ? `${supply.toLocaleString('en')} of ${ofText}` : '?'}</small></span>
+                        <span className="odds-pct">{supply !== undefined && total ? oddsText(supply, total) : '?'}</span>
+                        <span className="odds-bar" aria-hidden="true"><span style={{ width: `${Math.max(share * 100, share > 0 ? 2 : 0)}%` }} /></span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ) : (
+            <p className="preview-note">The pictures you add show here, each with its chance of being drawn.</p>
+          )}
+        </div>
+      </aside>
+      ) : (
       <aside className="flow-preview" aria-label="Preview of the first NFT">
         <div className="mini">
           <span className="mini-thumb">
@@ -330,6 +665,7 @@ export function CreateForm() {
           <p className="preview-note">This is how the first NFT of the drop will look.</p>
         </div>
       </aside>
+      )}
 
       <div className="flow-step" ref={stepBox} key={step}>
         <div className="flow-head">
@@ -339,16 +675,39 @@ export function CreateForm() {
             {STEPS[step - 1]}
           </h2>
           <p>
-            {step === 1 && 'Every NFT of the drop shows this picture, with its own number.'}
-            {step === 2 && 'The name goes on every NFT, with its number. Both are shown in wallets and on the drop’s page.'}
-            {step === 3 && 'The drop never mints more than this, and each one sells at this price.'}
+            {step === 1 && (several ? 'Each NFT is one of these pictures, drawn at random when it is minted, among those with any left.' : 'Every NFT of the drop shows this picture, with its own number.')}
+            {step === 2 && (several ? 'The drop and its collection take this name. Both it and the description are shown in wallets and on the drop’s page.' : 'The name goes on every NFT, with its number. Both are shown in wallets and on the drop’s page.')}
+            {step === 3 && (several ? 'The drop mints as many as its pictures’ supplies add up to, and each one sells at this price.' : 'The drop never mints more than this, and each one sells at this price.')}
             {step === 4 && 'All optional. Without them, the drop sells at one price, pays your wallet alone, and is open from the moment it is created until the last one is minted.'}
-            {step === 5 && 'Check it over. Once the drop is created, nobody can change any of this, you included.'}
+            {step === 5 && (draft.opened ? 'The drop is created. Its pictures go in next, and it takes no mints until they are all in.' : 'Check it over. Once the drop is created, nobody can change any of this, you included.')}
           </p>
         </div>
 
         {step === 1 && (
-          <div className="panel stack" style={gap('1rem')}>
+          <div className="panel stack" style={gap('1.1rem')}>
+            <fieldset className="kind">
+              <legend className="visually-hidden">What the NFTs show</legend>
+              <label className={draft.kind === 'one' ? 'kind-option on' : 'kind-option'}>
+                <input type="radio" name="kind" value="one" checked={draft.kind === 'one'} onChange={() => void setKind('one')} />
+                <span><b>One picture</b><small>Every NFT shows it, numbered 1, 2, 3…</small></span>
+              </label>
+              <label className={draft.kind === 'several' ? 'kind-option on' : 'kind-option'}>
+                <input type="radio" name="kind" value="several" checked={draft.kind === 'several'} onChange={() => void setKind('several')} />
+                <span><b>Several, drawn at random</b><small>Up to {MAX_PICTURES}, each with its own name and supply.</small></span>
+              </label>
+            </fieldset>
+            {several ? (
+              <PicturesEditor
+                pictures={draft.pictures}
+                files={files}
+                description={draft.description}
+                tried={tried === 1}
+                adding={adding}
+                addProblem={addProblem}
+                add={(list) => void addFiles(list)}
+                change={(pictures) => update({ pictures })}
+              />
+            ) : (<>
             <label
               className={`picker${dragging ? ' dragging' : ''}${picture ? ' has' : ''}`}
               onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
@@ -377,6 +736,7 @@ export function CreateForm() {
               Pictures are kept under 100 KB so that storing them is free; a larger one is made smaller for you.
             </p>
             {pictureProblem && <p className="note bad" role="alert"><Alert /> <span>{pictureProblem}</span></p>}
+            </>)}
           </div>
         )}
 
@@ -390,6 +750,7 @@ export function CreateForm() {
               />
               <small>
                 {shown(2, problems.name, !!draft.name) ? <span className="problem">{problems.name}</span>
+                  : several ? `Its NFTs are named after their pictures, with their number: “${draft.pictures[0]?.name.trim() || 'Gold'} #1”, “${draft.pictures[1]?.name.trim() || draft.pictures[0]?.name.trim() || 'Gold'} #2”, and so on.`
                   : shownName ? `The NFTs will be “${shownName} #1”, “${shownName} #2”, and so on.`
                   : 'The NFTs are named with this and their number.'}
               </small>
@@ -405,6 +766,16 @@ export function CreateForm() {
         {step === 3 && (
           <div className="panel">
             <div className="pair">
+              {several ? (
+                <div className="field">
+                  <span className="label" id="total-label">How many</span>
+                  <p className="total" aria-labelledby="total-label"><b>{ofText}</b> <span>in all</span></p>
+                  <small>
+                    {problems.supply ? <span className="problem">{problems.supply}</span> : <>The sum of the {draft.pictures.length} pictures’ supplies. </>}
+                    <button type="button" className="linkish" onClick={() => go(1)}>Change the supplies</button>
+                  </small>
+                </div>
+              ) : (
               <div className="field">
                 <label>
                   <span className="label">How many</span>
@@ -417,6 +788,7 @@ export function CreateForm() {
                 </div>
                 <small>{problems.supply ? <span className="problem">{problems.supply}</span> : 'The drop never mints more than this.'}</small>
               </div>
+              )}
               <div className="field">
                 <label>
                   <span className="label">Price of one, in SOL</span>
@@ -550,21 +922,33 @@ export function CreateForm() {
         {step === 5 && (
           <div className="stack" style={gap('1rem')}>
             <div className="panel">
-              <Review draft={draft} picture={picture} problems={problems} me={me} cost={cost} edit={go} locked={busy} />
+              <Review draft={draft} picture={picture} files={files} problems={problems} me={me} cost={cost} edit={draft.opened ? undefined : go} locked={locked} />
             </div>
+            {draft.opened && !busy && (
+              <section className="panel opened" aria-labelledby="opened-title">
+                <h3 id="opened-title">The drop is created; its pictures are not all in yet</h3>
+                <p>
+                  {openedPics ? <><b>{openedPics.loaded} of {openedPics.count}</b> pictures are loaded. </> : openedPics === null ? '' : 'Reading how far loading got… '}
+                  The drop takes no mints until every picture is in. Nothing is stored again: the wallet that created the
+                  drop only approves the rest of the pictures{openedPics && openedPics.count - openedPics.loaded > 25 ? ', a batch at a time' : ''}.
+                </p>
+                <p><a href={`/d/${draft.opened.drop}`}>Open the drop’s page</a>, where loading can be finished too.</p>
+              </section>
+            )}
             <section className="panel wallet-step" aria-labelledby="wallet-title">
-              <h3 id="wallet-title">The wallet that creates it</h3>
+              <h3 id="wallet-title">{draft.opened ? 'The wallet that created it' : 'The wallet that creates it'}</h3>
               {connected ? (
                 <div className="stack" style={gap('0.6rem')}>
                   <p className="wallet-line">
                     <span className="avatar" style={avatarStyle(connected.account.address)} />
                     <span className="address">{connected.account.address}</span>
                   </p>
-                  <p className="muted small">
+                  {!draft.opened && <p className="muted small">
                     It pays about {sol(cost)} SOL to create the drop
                     {lamports ? `, and receives ${draft.split.length && !problems.split ? `${yourShare}% of ` : ''}the price of every mint` : ''}.{' '}
                     {balance === 'checking' ? 'Checking what it holds…' : balance && balance.of === me ? `It holds ${sol((balance.held / 100_000n) * 100_000n)} devnet SOL.` : ''}
-                  </p>
+                    {several && ` Then it approves the pictures going into the drop: ${Math.ceil(Math.max(1, draft.pictures.length) / 25) === 1 && draft.pictures.length <= 25 ? 'one more transaction' : 'a few more transactions, or one approval for them all if the wallet can'}.`}
+                  </p>}
                   {lowBalance && (
                     <div className="note bad">
                       <Alert />
@@ -580,19 +964,23 @@ export function CreateForm() {
                 <ConnectWallet />
               )}
             </section>
-            <p className="note mark">
+            {!draft.opened && <p className="note mark">
               <Info />
               <span>
-                Creating the drop stores its picture, name and description on Arweave, where they are public and cannot be
+                Creating the drop stores its {several ? 'pictures, their names' : 'picture, name'} and description on Arweave, where they are public and cannot be
                 removed. When the drop is over (sold out, or past its end) you can take control of its collection.
               </span>
-            </p>
+            </p>}
             {failure && (
               <p className="note bad" role="alert">
                 <Alert />
                 <span>
-                  The drop was not created. {failure}
-                  {draft.stored.image?.for === (picture && fingerprint(picture.dataUrl)) && ' The picture is stored already, so trying again does not store it a second time.'}
+                  {draft.opened ? 'Loading stopped. ' : 'The drop was not created. '}{failure}
+                  {draft.opened
+                    ? ' The pictures loaded so far stay in. Finish loading below, or from the drop’s page.'
+                    : several
+                      ? Object.keys(draft.stored.images ?? {}).length > 0 && ' What is stored already stays stored, so trying again does not store it a second time.'
+                      : draft.stored.image?.for === (picture && fingerprint(picture.dataUrl)) && ' The picture is stored already, so trying again does not store it a second time.'}
                 </span>
               </p>
             )}
@@ -601,13 +989,13 @@ export function CreateForm() {
       </div>
 
       <div className="flow-actions">
-        {busy || working === 3 ? (
+        {busy || working === progress.length - 1 ? (
           <ol className="progress" aria-live="polite">
-            {PROGRESS.map(([label, where], i) => (
+            {progress.map(([label, where], i) => (
               <li key={label} className={i < working ? 'done' : i === working ? 'doing' : ''}>
                 <span className="dot">{i < working ? <Check /> : i === working ? <span className="spinner" aria-hidden="true" /> : null}</span>
                 {label}
-                <em>{i === working && i === 2 ? 'check your wallet' : where}</em>
+                <em>{doingText(i, where)}</em>
               </li>
             ))}
           </ol>
@@ -615,7 +1003,7 @@ export function CreateForm() {
           <>
             <p className={`flow-why${tried === step && why ? ' problem' : ''}`} id="next-why" aria-live="polite">{why}</p>
             <div className="flow-buttons">
-              {step > 1 && <button type="button" className="button quiet" onClick={() => go(step - 1)}>Back</button>}
+              {step > 1 && !draft.opened && <button type="button" className="button quiet" onClick={() => go(step - 1)}>Back</button>}
               <button
                 type="submit"
                 className={`button${step === 5 ? ' big' : ''}`}
@@ -635,13 +1023,21 @@ export function CreateForm() {
         {!isBlank(draft, picture) && !busy && (
           confirmDiscard ? (
             <p>
-              <span>Discard this draft{picture ? ', picture included' : ''}? It cannot be brought back.</span>{' '}
+              <span>
+                {draft.opened
+                  ? 'Discard this draft? The drop stays created, and its loading can be finished from its page in this browser.'
+                  : `Discard this draft${several ? (draft.pictures.length ? ', pictures included' : '') : picture ? ', picture included' : ''}? It cannot be brought back.`}
+              </span>{' '}
               <button type="button" className="linkish danger" onClick={discard}>Discard the draft</button>{' '}
               <button type="button" className="linkish" onClick={() => setConfirmDiscard(false)}>Keep it</button>
             </p>
           ) : (
             <p>
-              <span>Your draft is kept in this browser until you create the drop. Nothing is sent before then.</span>{' '}
+              <span>
+                {draft.opened
+                  ? 'This browser keeps the drop’s pictures until they are all loaded.'
+                  : 'Your draft is kept in this browser until you create the drop. Nothing is sent before then.'}
+              </span>{' '}
               <button type="button" className="linkish" onClick={() => setConfirmDiscard(true)}>Start over</button>
             </p>
           )

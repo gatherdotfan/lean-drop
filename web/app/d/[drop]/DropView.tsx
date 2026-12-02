@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useParams, useSearchParams } from 'next/navigation';
-import { type Address, generateKeyPairSigner, isAddress } from '@solana/kit';
+import { type Address, fetchEncodedAccount, generateKeyPairSigner, isAddress } from '@solana/kit';
 import { useConnectedWallet } from '@solana/kit-plugin-wallet/react';
 import { useClient } from '@solana/react';
 import type { AppClient } from '@/app/providers';
@@ -12,15 +12,32 @@ import { Alert, Check, Copy, Info, Lock } from '@/components/Icons';
 import { Meter } from '@/components/Meter';
 import { Print } from '@/components/Print';
 import { type LoadedDrop, exists, explain, loadDrop, rentFor, requireBalance } from '@/lib/chain';
-import { PROGRAM, explorer } from '@/lib/config';
+import { PROGRAM, REPOSITORY, explorer } from '@/lib/config';
 import { shortAddress, sol, when } from '@/lib/format';
-import { MAX_PER_CLAIM, RECEIPT_SIZE, claimInstructions, claimable, handBackInstruction, isOver, phaseAt, priceAt, programError, receiptAddress } from '@/lib/lean-drop';
+import { type LoadStep, finishLoading, forgetList, listProblem } from '@/lib/loading';
+import {
+  MAX_PER_CLAIM, RECEIPT_SIZE, claimInstructions, claimable, decodeAsset, handBackInstruction, isOver, mostThatFit, phaseAt, pictureOf,
+  priceAt, programError, receiptAddress,
+} from '@/lib/lean-drop';
 import { fetchMetadata } from '@/lib/storage';
 import { useNow } from '@/lib/use-now';
+import { PictureFan, PictureGrid, useRandomPictures } from './RandomParts';
 
-type Minted = { number: bigint; count: number; asset: Address };
+/** What a claim minted: its first number, how many, and on a drop of random pictures each NFT as Core
+ * keeps it, with the picture it drew. */
+type Minted = { number: bigint; count: number; asset: Address; nfts?: { asset: Address; name: string; picture?: number }[] };
+
+/** What to say when a claim on a drop of random pictures is refused because its transaction had
+ * another program in it: almost always the wallet's own guard instructions. */
+const NOT_ALONE =
+  'Your wallet added instructions of its own to this transaction, as some wallets do to guard every transaction. ' +
+  'A drop of random pictures takes a mint only in a transaction with nothing else in it, so that nobody can pick ' +
+  'their picture, and so this one was refused. Nothing was minted and the price was not paid. To mint, turn that ' +
+  'protection off in your wallet’s settings if it has such a setting, or use another wallet.';
 
 const HELD = ['History.counts', 'History.numbered', 'History.terms', 'claim_leaves_the_nft'];
+/** What is proven of a drop of random pictures so far: see the contract's README. */
+const HELD_RANDOM = ['addPictures_ok', 'addPictures_after_all', 'drawPicture_one_fewer', 'claim_checks_its_pictures'];
 
 function Loading() {
   return (
@@ -52,12 +69,22 @@ export function DropView() {
   const [description, setDescription] = useState<string>();
   // whether Arweave has answered once: until then the picture is being fetched, not missing
   const [looked, setLooked] = useState(false);
-  const [busy, setBusy] = useState<'mint' | 'take' | ''>('');
+  const [busy, setBusy] = useState<'mint' | 'take' | 'load' | ''>('');
   const [failure, setFailure] = useState('');
   const [minted, setMinted] = useState<Minted>();
   const [taken, setTaken] = useState(false);
   const [copied, setCopied] = useState(false);
   const [count, setCount] = useState(1);
+  const [fit, setFit] = useState(MAX_PER_CLAIM);
+  const [loadStep, setLoadStep] = useState<LoadStep>();
+  const random = !!loaded && loaded.drop.pictures > 0;
+  const pics = useRandomPictures(
+    (address ?? '') as Address,
+    loaded?.drop.uriPrefix ?? '',
+    loaded?.drop.pictures ?? 0,
+    loaded?.pictures,
+    loaded?.collection?.uri,
+  );
 
   const refresh = useCallback(async () => {
     if (!address) return setLoaded(null);
@@ -74,10 +101,24 @@ export function DropView() {
     return () => clearInterval(id);
   }, [refresh]);
 
+  // the most one claim can mint and still fit in a transaction
+  const fitKey = loaded ? `${loaded.drop.perWallet}:${loaded.drop.others.length}:${loaded.drop.pictures}` : '';
+  useEffect(() => {
+    if (!loaded || !address) return;
+    let live = true;
+    // a stand-in buyer, which takes the room the real one does, and the receipt still to make
+    void generateKeyPairSigner()
+      .then((buyer) => mostThatFit(PROGRAM, address, loaded.drop, buyer, MAX_PER_CLAIM, loaded.drop.perWallet === 0))
+      .then((k) => { if (live) setFit(k); })
+      .catch(() => {});
+    return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fitKey, address]);
+
   // the picture: what the creator's browser kept, until Arweave serves the stored one
   const uriPrefix = loaded?.drop.uriPrefix;
   useEffect(() => {
-    if (!address) return;
+    if (!address || random) return;
     try {
       const kept = sessionStorage.getItem(`preview:${address}`);
       if (kept) setPicture((p) => p ?? kept);
@@ -101,7 +142,23 @@ export function DropView() {
       abort.abort();
       clearTimeout(timer);
     };
-  }, [address, uriPrefix]);
+  }, [address, uriPrefix, random]);
+
+  // a drop of random pictures: its description, from its collection's metadata
+  const collectionUri = loaded?.collection?.uri;
+  useEffect(() => {
+    if (!random || !collectionUri) return;
+    const abort = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    const look = async () => {
+      const m = await fetchMetadata(collectionUri, abort.signal);
+      if (abort.signal.aborted) return;
+      if (m) setDescription(m.description);
+      else timer = setTimeout(look, 30_000);
+    };
+    void look();
+    return () => { abort.abort(); clearTimeout(timer); };
+  }, [random, collectionUri]);
 
   if (loaded === undefined) return <Loading />;
   if (!address || loaded === null) {
@@ -116,16 +173,19 @@ export function DropView() {
     );
   }
 
-  const { drop, collection } = loaded;
+  const { drop, collection, pictures } = loaded;
   const name = drop.namePrefix.replace(/\s*#$/, '') || collection?.name || 'A drop';
   const left = drop.cap - drop.minted;
-  // how many one claim can ask for: up to five, no more than are left or than one wallet may have
-  const most = Math.max(1, Math.min(MAX_PER_CLAIM, Number(left < 5n ? left : 5n), drop.perWallet > 0 ? drop.perWallet : MAX_PER_CLAIM));
+  // how many one claim can ask for: up to five, no more than are left, than one wallet may have, or
+  // than fit in one transaction
+  const most = Math.max(1, Math.min(MAX_PER_CLAIM, fit, Number(left < 5n ? left : 5n), drop.perWallet > 0 ? drop.perWallet : MAX_PER_CLAIM));
   const n = Math.min(count, most);
   const phase = phaseAt(drop, now);
   const price = priceAt(drop, now);
   const next = drop.phases[phase + 1];
-  const state = claimable(drop, now, n);
+  // a drop of random pictures whose pictures are not all in yet takes no claims
+  const loadingPictures = random && (!pictures || pictures.loaded < pictures.count);
+  const state = random && !pictures ? { ok: false as const, why: 'Reading the drop’s pictures…' } : claimable(drop, now, n, pictures);
   const over = isOver(drop, now);
   const me = connected?.account.address;
   const mine = me !== undefined && me === drop.creator;
@@ -134,6 +194,8 @@ export function DropView() {
   const shareUrl = `${location.origin}/d/${address}`;
   const status = state.ok
     ? <span className="chip live">Minting now</span>
+    : loadingPictures && !soldOut
+      ? <span className="chip loading">Loading pictures</span>
     : soldOut
       ? <span className="chip">Sold out</span>
       : drop.start !== 0n && now < drop.start
@@ -158,12 +220,41 @@ export function DropView() {
       // the price of each, each NFT's rent and Core's fee (about 0.003 SOL), a receipt if one is made
       await requireBalance(client, buyer.address, (priceAt(fresh, now) + 3_200_000n) * BigInt(n) + (receiptRent ?? 0n), n === 1 ? 'this mint' : `minting ${n}`);
       await client.sendTransaction(await claimInstructions({ program: PROGRAM, drop: address, state: fresh, buyer, asset: asset!, moreAssets, receiptExists, receiptRent }));
-      setMinted({ number: fresh.minted + 1n, count: n, asset: asset!.address });
+      let nfts: Minted['nfts'];
+      if (fresh.pictures > 0) {
+        // which picture each one drew, as Core keeps it: its name, and its URI's number
+        nfts = await Promise.all(
+          [asset!, ...moreAssets].map(async (a, i) => {
+            const account = await fetchEncodedAccount(client.rpc, a.address);
+            const nft = account.exists ? decodeAsset(account.data) : undefined;
+            return { asset: a.address, name: nft?.name ?? `#${fresh.minted + 1n + BigInt(i)}`, picture: nft ? pictureOf(fresh, nft.uri) : undefined };
+          }),
+        );
+      }
+      setMinted({ number: fresh.minted + 1n, count: n, asset: asset!.address, nfts });
       await refresh();
     } catch (e) {
-      setFailure(explain(e, programError));
+      setFailure(programError(e)?.code === 6010 ? NOT_ALONE : explain(e, programError));
       await refresh();
     } finally {
+      setBusy('');
+    }
+  }
+
+  /** The rest of the drop's pictures, as the wallet that created it, from the list kept for it. */
+  async function load() {
+    if (!address || !connected || !pics.listed) return;
+    setFailure('');
+    setBusy('load');
+    try {
+      await finishLoading(client, address, pics.listed, setLoadStep);
+      forgetList(address);
+      await refresh();
+    } catch (e) {
+      setFailure(`Loading stopped. ${explain(e, programError)} The pictures loaded so far stay in; finish loading to add the rest.`);
+      await refresh();
+    } finally {
+      setLoadStep(undefined);
       setBusy('');
     }
   }
@@ -208,6 +299,18 @@ export function DropView() {
           </section>
         )}
         <div className="drop-art">
+          {random ? (
+            <PictureFan
+              seed={address}
+              shown={pics.shown}
+              waiting={pics.looked ? 'The pictures are not available yet. A new drop’s pictures appear here within a few minutes of its creation.' : <><span className="spinner" aria-hidden="true" style={{ display: 'inline-block', verticalAlign: '-0.15em', marginRight: '0.5rem' }} />Fetching the pictures from Arweave…</>}
+              title={soldOut ? name : `One of ${drop.pictures} pictures`}
+              subtitle={soldOut ? 'Every one has been minted' : 'The next one to mint, drawn at random'}
+              number={soldOut ? drop.cap.toString() : (drop.minted + 1n).toString()}
+              of={drop.cap.toString()}
+              stamp={soldOut ? 'Sold out' : undefined}
+            />
+          ) : (
           <Print
             seed={address}
             picture={picture}
@@ -219,6 +322,7 @@ export function DropView() {
             of={drop.cap.toString()}
             stamp={soldOut ? 'Sold out' : undefined}
           />
+          )}
         </div>
 
         <div className="drop-info">
@@ -242,7 +346,27 @@ export function DropView() {
               </p>
             </div>
             <Meter minted={drop.minted} cap={drop.cap} />
-            {most > 1 && !soldOut && (
+            {loadingPictures && pictures && !soldOut && (
+              <div className="loading-pictures" role="status">
+                <p><b>Loading pictures: {pictures.loaded} of {pictures.count}.</b> This drop takes no mints until every picture is in.</p>
+                {me === pictures.loader ? (
+                  pics.listed ? (
+                    listProblem(pictures, pics.listed, me as Address) ? <p className="problem">{listProblem(pictures, pics.listed, me as Address)}</p> : (
+                      <button className="button wide" disabled={busy !== ''} onClick={() => void load()}>
+                        {busy === 'load'
+                          ? <><span className="spinner" aria-hidden="true" />{loadStep ? loadStep.kind === 'approve' ? loadStep.all ? `Approve ${loadStep.batches} batches in your wallet` : `Batch ${loadStep.batch} of ${loadStep.batches}: approve in your wallet` : `Loading batch ${loadStep.batch} of ${loadStep.batches}…` : 'Getting ready…'}</>
+                          : `Finish loading: ${pictures.count - pictures.loaded} more ${pictures.count - pictures.loaded === 1 ? 'picture' : 'pictures'}`}
+                      </button>
+                    )
+                  ) : (
+                    <p className="muted">The list of the pictures is on its way from Arweave, where it was stored when the drop was created. Finishing becomes possible here as soon as it arrives, within a few minutes.</p>
+                  )
+                ) : (
+                  <p className="muted">{connected ? 'Only the wallet that created the drop can load them.' : 'Its creator loads them with the wallet that created it.'}</p>
+                )}
+              </div>
+            )}
+            {most > 1 && !soldOut && !loadingPictures && (
               <div className="picks" role="group" aria-label="How many to mint">
                 {Array.from({ length: most }, (_, i) => i + 1).map((k) => (
                   <button key={k} type="button" aria-pressed={n === k} disabled={busy !== ''} onClick={() => setCount(k)}>{k}</button>
@@ -255,14 +379,46 @@ export function DropView() {
                   ? <><span className="spinner" aria-hidden="true" />Minting…</>
                   : `Mint ${n === 1 ? 'one' : n}${price === 0n ? '' : ` for ${sol(price * BigInt(n))} SOL`}`}
               </button>
-            ) : (
+            ) : loadingPictures && !soldOut ? null : (
               <p className="note"><Lock /> <span>{state.why}</span></p>
             )}
-            <p className="fee">
-              {price === 0n ? 'Free' : `${sol(price * BigInt(n))} SOL`}, plus about {n === 1 ? '0.003 SOL' : `${(0.003 * n).toFixed(3)} SOL`} that Solana and Metaplex take for {n === 1 ? 'the NFT itself' : 'the NFTs themselves'}.{n > 1 && ' One claim mints them all, numbered one after another, or none if fewer are left.'}
+            {!loadingPictures && <p className="fee">
+              {price === 0n ? 'Free' : `${sol(price * BigInt(n))} SOL`}, plus about {n === 1 ? '0.003 SOL' : `${(0.003 * n).toFixed(3)} SOL`} that Solana and Metaplex take for {n === 1 ? 'the NFT itself' : 'the NFTs themselves'}.
+              {random ? (n > 1 ? ' One claim mints them all, each drawn at random on its own, or none if fewer are left.' : ' Its picture is drawn at random when it is minted.') : n > 1 && ' One claim mints them all, numbered one after another, or none if fewer are left.'}
               {state.ok && !connected && <> Connect a wallet to mint. It needs a little devnet SOL, which <a href="https://faucet.solana.com">the faucet</a> gives away.</>}
-            </p>
-            {minted && (
+            </p>}
+            {minted?.nfts && (
+              <div className="got" role="status">
+                <span className="got-thumbs" aria-hidden="true">
+                  {minted.nfts.map((nft, i) => {
+                    const img = nft.picture !== undefined ? pics.shown[nft.picture]?.image : undefined;
+                    return (
+                      <span className="got-thumb" key={nft.asset} style={{ '--i': i } as React.CSSProperties}>
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        {img ? <img src={img} alt="" /> : <WaitingArt seed={`${address}:${nft.picture ?? i}`} />}
+                      </span>
+                    );
+                  })}
+                </span>
+                <p>
+                  {minted.nfts.length === 1 ? (
+                    <>You minted <strong>{minted.nfts[0]!.name}</strong>. <a href={explorer('address', minted.nfts[0]!.asset)}>See it on the explorer</a></>
+                  ) : (
+                    <>
+                      You minted {minted.nfts.length}:{' '}
+                      {minted.nfts.map((nft, i) => (
+                        <span key={nft.asset}>
+                          {i > 0 && (i === minted.nfts!.length - 1 ? ' and ' : ', ')}
+                          <a href={explorer('address', nft.asset)}><strong>{nft.name}</strong></a>
+                        </span>
+                      ))}
+                      .
+                    </>
+                  )}
+                </p>
+              </div>
+            )}
+            {minted && !minted.nfts && (
               <div className="got" role="status">
                 <span className="got-thumb" aria-hidden="true">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -277,6 +433,8 @@ export function DropView() {
             )}
             {failure && <p className="note bad" role="alert"><Alert /> <span>{failure}</span></p>}
           </section>
+
+          {random && <PictureGrid seed={address} shown={pics.shown} loading={loadingPictures} />}
 
           <dl className="facts">
             {drop.others.length > 0 && (
@@ -304,6 +462,7 @@ export function DropView() {
                 </dd>
               </>
             )}
+            {random && (<><dt>Pictures</dt><dd>{drop.pictures}, each NFT drawn at random</dd></>)}
             <dt>Per wallet</dt>
             <dd>{drop.perWallet > 0 ? `At most ${drop.perWallet}` : 'No limit'}</dd>
             {drop.start !== 0n && (<><dt>Starts</dt><dd>{when(drop.start)}</dd></>)}
@@ -336,12 +495,30 @@ export function DropView() {
                   : 'Nobody can ever change this drop’s NFTs or its collection.'}
               </span>
             </p>
-            <p>The theorems behind this drop:</p>
-            <ul className="held-proofs">
-              {HELD.map((n) => (
-                <li key={n}><Link href="/#proofs"><Check /><code>{n}</code></Link></li>
-              ))}
-            </ul>
+            {random ? (
+              <>
+                <p>
+                  Random pictures are proven only in part. What is proven: the pictures are loaded once, in order, and add up to
+                  the supply; each draw picks one of the drop's pictures that has some left; no mint goes through until every
+                  picture is loaded, or beside another program. Most of the theorems about a whole mint are still only about drops
+                  of one picture. The <a href={REPOSITORY}>repository</a> says exactly what is proven and what is tested instead.
+                </p>
+                <ul className="held-proofs">
+                  {HELD_RANDOM.map((n) => (
+                    <li key={n}><a href={`${REPOSITORY}/blob/main/contract/README.md#random-pictures-proven`}><Check /><code>{n}</code></a></li>
+                  ))}
+                </ul>
+              </>
+            ) : (
+              <>
+                <p>The theorems behind this drop:</p>
+                <ul className="held-proofs">
+                  {HELD.map((n) => (
+                    <li key={n}><Link href="/#proofs"><Check /><code>{n}</code></Link></li>
+                  ))}
+                </ul>
+              </>
+            )}
             <p className="muted" style={{ fontSize: '0.9rem' }}>
               Drop <a className="address" href={explorer('address', address)}>{shortAddress(address)}</a> on Solana devnet
             </p>

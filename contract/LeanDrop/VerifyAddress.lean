@@ -82,7 +82,7 @@ open LeanDrop.VerifyNames (readBytes_length readBytes_eq_of_mem_eq)
 open LeanDrop.VerifyPayment (OpenSetting)
 open LeanDrop.VerifyCore (OpenCallSetting openDrop_around_its_call)
 open LeanDrop.VerifyCollection (collTag pdaMarker CollectionSetting openDrop_checks_its_collection)
-open LeanDrop.VerifyText (coreCreateCollectionSigned_keeps openChecked_unique)
+open LeanDrop.VerifyText (coreCreateCollectionSigned_keeps openEnd openEnd_facts openEnd_apart)
 
 /-- Address arithmetic: sums of addresses read as natural numbers, then `omega`. -/
 local macro "aw" : tactic =>
@@ -109,19 +109,30 @@ was when it began, if `x` is
 
 Nothing is assumed of what Core does. `LeanDrop.VerifyText.openDrop_keeps_its_data` is this for the
 bytes from `ixPtr` on. -/
-theorem openDrop_keeps_what_no_callee_may_write (a0 : AccountView) (progId ixPtr : Ptr)
-    (ixLen : UInt64) (s s' : SvmState) (h : openDrop a0 progId ixPtr ixLen s = .ok () s') :
+theorem openDrop_keeps_what_no_callee_may_write (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
+    (ixLen : UInt64) (s s' : SvmState) (h : openDrop a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ o : OpenArgs, OpenChecked s a0 progId ixPtr ixLen o ∧
       (OpenSetting s o ixPtr → OpenCallSetting s o ixPtr → SystemModelled s →
-        o.coreProg.toNat + 88 + lenOf s o.coreProg + 10240 ≤ ixPtr.toNat →
+        openEnd s o ≤ ixPtr.toNat →
         ∀ x : UInt64, s.stackSp.toNat ≤ x.toNat →
           (x.toNat < (AccountView.dataPtr o.drop).toNat ∨
             (AccountView.dataPtr o.drop).toNat + 560 ≤ x.toNat) →
+          (o.count = 0 ∨ x.toNat < (AccountView.dataPtr o.pics).toNat ∨
+            (AccountView.dataPtr o.pics).toNat + 64 ≤ x.toNat) →
           (∀ A ∈ [o.collection, o.authority, o.payer, o.sysProg, o.coreProg],
             x.toNat < A.toNat + 40 ∨ A.toNat + 88 + lenOf s A + 10240 ≤ x.toNat) →
           s'.mem x = s.mem x) := by
-  obtain ⟨o, ho, hrun⟩ := openDrop_around_its_call a0 progId ixPtr ixLen s s' h
-  refine ⟨o, ho, fun hs hcs hsys hafter x hx hdrop hout => ?_⟩
+  obtain ⟨o, ho, hrun⟩ := openDrop_around_its_call a0 n progId ixPtr ixLen s s' h
+  refine ⟨o, ho, fun hs hcs hsys hend x hx hdrop hpx hout => ?_⟩
+  obtain ⟨hafter, hpicsF⟩ := openEnd_facts hs hcs ho hend
+  have hpx' : o.count = 0 ∨ ((AccountView.dataPtr o.pics).toNat + 64 ≤ 2 ^ 64 ∧
+      (x.toNat < (AccountView.dataPtr o.pics).toNat ∨
+        (AccountView.dataPtr o.pics).toNat + 64 ≤ x.toNat)) := by
+    rcases hpx with h0 | hx'
+    · exact Or.inl h0
+    · rcases hpicsF with h0 | ⟨-, h2, -⟩
+      · exact Or.inl h0
+      · exact Or.inr ⟨h2, hx'⟩
   have o1 := hout o.collection (by simp)
   have o2 := hout o.authority (by simp)
   have o3 := hout o.payer (by simp)
@@ -158,7 +169,7 @@ theorem openDrop_keeps_what_no_callee_may_write (a0 : AccountView) (progId ixPtr
     have e : t.readU64 (A + ABI.accDataLenOffset) = s.readU64 (A + ABI.accDataLenOffset) :=
       readU64_congr (by omega) fun y y1 y2 => hfr y (by omega) (by omega) (by omega)
     exact ⟨by rw [e]; omega, Or.inl (by omega), by rw [e]; exact h3⟩
-  calc s'.mem x = t'.mem x := hlast x hdrop
+  calc s'.mem x = t'.mem x := hlast x hdrop hpx'
     _ = t.mem x := by
         refine coreCreateCollectionSigned_keeps hcall (by omega) x (Or.inr (by omega)) ?_
         intro k hk
@@ -176,15 +187,16 @@ collection's entry of the instruction's input, in the state the opening ends in,
 were there when it began. They are before byte 40 of that entry, and of every entry after it; no
 called program may write them, and the opening does not. What is assumed is what
 `openDrop_keeps_what_no_callee_may_write` assumes. -/
-theorem openDrop_keeps_the_collection's_address (a0 : AccountView) (progId ixPtr : Ptr)
-    (ixLen : UInt64) (s s' : SvmState) (h : openDrop a0 progId ixPtr ixLen s = .ok () s') :
+theorem openDrop_keeps_the_collection's_address (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
+    (ixLen : UInt64) (s s' : SvmState) (h : openDrop a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ o : OpenArgs, OpenChecked s a0 progId ixPtr ixLen o ∧
       (OpenSetting s o ixPtr → OpenCallSetting s o ixPtr → SystemModelled s →
-        o.coreProg.toNat + 88 + lenOf s o.coreProg + 10240 ≤ ixPtr.toNat →
+        openEnd s o ≤ ixPtr.toNat →
         s'.readBytes (AccountView.keyPtr o.collection) 32
           = s.readBytes (AccountView.keyPtr o.collection) 32) := by
-  obtain ⟨o, ho, hkeep⟩ := openDrop_keeps_what_no_callee_may_write a0 progId ixPtr ixLen s s' h
-  refine ⟨o, ho, fun hs hcs hsys hafter => ?_⟩
+  obtain ⟨o, ho, hkeep⟩ := openDrop_keeps_what_no_callee_may_write a0 n progId ixPtr ixLen s s' h
+  refine ⟨o, ho, fun hs hcs hsys hend => ?_⟩
+  have hafter := (openEnd_facts hs hcs ho hend).1
   have z1 := hs.sizes o.collection (by simp)
   have z2 := hs.sizes o.authority (by simp)
   have z3 := hs.sizes o.payer (by simp)
@@ -200,23 +212,38 @@ theorem openDrop_keeps_the_collection's_address (a0 : AccountView) (progId ixPtr
   have hd := dataPtr_toNat (A := o.drop) (by omega)
   have ek : (AccountView.keyPtr o.collection).toNat = o.collection.toNat + 8 := by
     show (o.collection + 8).toNat = _; aw
+  have hpk : ∀ x : UInt64, (AccountView.keyPtr o.collection).toNat ≤ x.toNat →
+      x.toNat < (AccountView.keyPtr o.collection).toNat + 32 →
+      (o.count = 0 ∨ x.toNat < (AccountView.dataPtr o.pics).toNat ∨
+        (AccountView.dataPtr o.pics).toNat + 64 ≤ x.toNat) := by
+    intro x x1 x2
+    rcases ho.pics with ⟨h0, -⟩ | ⟨h0, -⟩
+    · exact Or.inl h0
+    · have he := hend
+      unfold openEnd at he
+      rw [if_neg h0] at he
+      have := ixPtr.toNat_lt
+      have b6 := hcs.pics_after hs ho h0
+      have hdp := dataPtr_toNat (A := o.pics) (by omega)
+      exact Or.inr (Or.inl (by omega))
   refine readBytes_eq_of_mem_eq (by omega) fun x x1 x2 =>
-    hkeep hs hcs hsys hafter x (by omega) (Or.inr (by omega)) ?_
+    hkeep hs hcs hsys hend x (by omega) (Or.inr (by omega)) (hpk x x1 x2) ?_
   intro A hA
   simp only [List.mem_cons, List.not_mem_nil, or_false] at hA
   rcases hA with rfl | rfl | rfl | rfl | rfl <;> exact Or.inl (by omega)
 
 /-- **And the drop account's address**: the 32 bytes of it in the drop's entry, the instruction's
 first, are in the state the opening ends in the 32 bytes that were there when it began. -/
-theorem openDrop_keeps_the_drop's_address (a0 : AccountView) (progId ixPtr : Ptr)
-    (ixLen : UInt64) (s s' : SvmState) (h : openDrop a0 progId ixPtr ixLen s = .ok () s') :
+theorem openDrop_keeps_the_drop's_address (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
+    (ixLen : UInt64) (s s' : SvmState) (h : openDrop a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ o : OpenArgs, OpenChecked s a0 progId ixPtr ixLen o ∧
       (OpenSetting s o ixPtr → OpenCallSetting s o ixPtr → SystemModelled s →
-        o.coreProg.toNat + 88 + lenOf s o.coreProg + 10240 ≤ ixPtr.toNat →
+        openEnd s o ≤ ixPtr.toNat →
         s'.readBytes (AccountView.keyPtr o.drop) 32
           = s.readBytes (AccountView.keyPtr o.drop) 32) := by
-  obtain ⟨o, ho, hkeep⟩ := openDrop_keeps_what_no_callee_may_write a0 progId ixPtr ixLen s s' h
-  refine ⟨o, ho, fun hs hcs hsys hafter => ?_⟩
+  obtain ⟨o, ho, hkeep⟩ := openDrop_keeps_what_no_callee_may_write a0 n progId ixPtr ixLen s s' h
+  refine ⟨o, ho, fun hs hcs hsys hend => ?_⟩
+  have hafter := (openEnd_facts hs hcs ho hend).1
   have z1 := hs.sizes o.collection (by simp)
   have z2 := hs.sizes o.authority (by simp)
   have z3 := hs.sizes o.payer (by simp)
@@ -232,8 +259,22 @@ theorem openDrop_keeps_the_drop's_address (a0 : AccountView) (progId ixPtr : Ptr
   have hd := dataPtr_toNat (A := o.drop) (by omega)
   have ek : (AccountView.keyPtr o.drop).toNat = o.drop.toNat + 8 := by
     show (o.drop + 8).toNat = _; aw
+  have hpk : ∀ x : UInt64, (AccountView.keyPtr o.drop).toNat ≤ x.toNat →
+      x.toNat < (AccountView.keyPtr o.drop).toNat + 32 →
+      (o.count = 0 ∨ x.toNat < (AccountView.dataPtr o.pics).toNat ∨
+        (AccountView.dataPtr o.pics).toNat + 64 ≤ x.toNat) := by
+    intro x x1 x2
+    rcases ho.pics with ⟨h0, -⟩ | ⟨h0, -⟩
+    · exact Or.inl h0
+    · have he := hend
+      unfold openEnd at he
+      rw [if_neg h0] at he
+      have := ixPtr.toNat_lt
+      have b6 := hcs.pics_after hs ho h0
+      have hdp := dataPtr_toNat (A := o.pics) (by omega)
+      exact Or.inr (Or.inl (by omega))
   refine readBytes_eq_of_mem_eq (by omega) fun x x1 x2 =>
-    hkeep hs hcs hsys hafter x (by omega) (Or.inl (by omega)) ?_
+    hkeep hs hcs hsys hend x (by omega) (Or.inl (by omega)) (hpk x x1 x2) ?_
   intro A hA
   simp only [List.mem_cons, List.not_mem_nil, or_false] at hA
   rcases hA with rfl | rfl | rfl | rfl | rfl <;> exact Or.inl (by omega)
@@ -258,31 +299,49 @@ before its calls (`LeanDrop.VerifyCollection.openDrop_checks_its_collection`). I
 into the drop's account from the collection's entry after its calls
 (`LeanDrop.VerifyWrites.openDrop_records_collection`). And the entry held the same address then
 (`openDrop_keeps_the_collection's_address`). -/
-theorem openDrop_records_its_own_collection (a0 : AccountView) (progId ixPtr : Ptr)
-    (ixLen : UInt64) (s s' : SvmState) (h : openDrop a0 progId ixPtr ixLen s = .ok () s') :
+theorem openDrop_records_its_own_collection (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
+    (ixLen : UInt64) (s s' : SvmState) (h : openDrop a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ o : OpenArgs, OpenChecked s a0 progId ixPtr ixLen o ∧
       (OpenSetting s o ixPtr → OpenCallSetting s o ixPtr → SystemModelled s →
-        o.coreProg.toNat + 88 + lenOf s o.coreProg + 10240 ≤ ixPtr.toNat →
-        CollectionSetting s o progId →
+        openEnd s o ≤ ixPtr.toNat →
+        CollectionSetting s o progId ixPtr →
         s'.readBytes (AccountView.dataPtr o.drop + offCollection) 32 =
           Sha256.hash (collTag ++ s.readBytes (AccountView.keyPtr o.drop) 32
             ++ [s.readU8 (ixPtr + ixCollBump)] ++ s.readBytes progId 32 ++ pdaMarker)) := by
-  obtain ⟨o, ho, hkeep⟩ := openDrop_keeps_the_collection's_address a0 progId ixPtr ixLen s s' h
-  obtain ⟨o1, t0, t, accs, data, dataLen, ho1, -, hrec⟩ :=
-    openDrop_records_collection a0 progId ixPtr ixLen s s' h
-  obtain ⟨o2, ho2, hchk⟩ := openDrop_checks_its_collection a0 progId ixPtr ixLen s s' h
+  obtain ⟨o, ho, hkeep⟩ := openDrop_keeps_the_collection's_address a0 n progId ixPtr ixLen s s' h
+  obtain ⟨o1, s0, t0, t, accs, data, dataLen, ho1, -, hrec⟩ :=
+    openDrop_records_collection a0 n progId ixPtr ixLen s s' h
+  obtain ⟨o2, ho2, hchk⟩ := openDrop_checks_its_collection a0 n progId ixPtr ixLen s s' h
   obtain rfl := openChecked_unique ho ho1
   obtain rfl := openChecked_unique ho ho2
-  refine ⟨o, ho, fun hs hcs hsys hafter hc => ?_⟩
+  refine ⟨o, ho, fun hs hcs hsys hend hc => ?_⟩
+  have hafter := (openEnd_facts hs hcs ho hend).1
   have z1 := hs.sizes o.collection (by simp)
+  have z2 := hs.sizes o.authority (by simp)
+  have z3 := hs.sizes o.payer (by simp)
+  have z4 := hcs.sys_size
   have z0 : lenOf s o.drop = 560 := by rw [ho.size]; rfl
   have hlow := hs.low
   have b1 := follows_bounds ho.collection.1 ho.drop.2 (by omega)
+  have b2 := follows_bounds ho.authority.1 ho.collection.2 (by omega)
+  have b3 := follows_bounds ho.payer.1 ho.authority.2 (by omega)
+  have b4 := follows_bounds ho.sysProg.1 ho.payer.2 (by omega)
+  have b5 := follows_bounds ho.coreProg.1 ho.sysProg.2 (by omega)
   have hd := dataPtr_toNat (A := o.drop) (by omega)
   have ek : (AccountView.keyPtr o.collection).toNat = o.collection.toNat + 8 := by
     show (o.collection + 8).toNat = _; aw
-  obtain ⟨-, e⟩ := hrec (by omega) (by omega) (Or.inr (by omega))
-  rw [e, hkeep hs hcs hsys hafter]
+  have hpk : PicsApartFrom o (AccountView.keyPtr o.collection).toNat 32 := by
+    rcases ho.pics with ⟨h0, -⟩ | ⟨h0, -⟩
+    · exact Or.inl h0
+    · have he := hend
+      unfold openEnd at he
+      rw [if_neg h0] at he
+      have := ixPtr.toNat_lt
+      have b6 := hcs.pics_after hs ho h0
+      have hdp := dataPtr_toNat (A := o.pics) (by omega)
+      exact Or.inr (Or.inr (by omega))
+  obtain ⟨-, e⟩ := hrec (by omega) (openEnd_apart hs hcs ho hend) (by omega) (Or.inr (by omega)) hpk
+  rw [e, hkeep hs hcs hsys hend]
   exact hchk hc
 
 /-! ## Over a drop's whole life -/
@@ -302,26 +361,27 @@ theorem recordedCollection_readBytes (s : SvmState) (d : UInt64) :
 history (`LeanDrop.VerifyHistory.Opens`), and the bytes it leaves in the drop's account record, as
 the collection's address, the program's address for the seeds "coll", the drop's address and the bump
 the opening gave. -/
-theorem openDrop_leaves_its_own_collection (a0 : AccountView) (progId ixPtr : Ptr)
-    (ixLen : UInt64) (s s' : SvmState) (h : openDrop a0 progId ixPtr ixLen s = .ok () s') :
+theorem openDrop_leaves_its_own_collection (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
+    (ixLen : UInt64) (s s' : SvmState) (h : openDrop a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ o : OpenArgs, OpenChecked s a0 progId ixPtr ixLen o ∧
       (OpenSetting s o ixPtr → OpenCallSetting s o ixPtr → SystemModelled s →
-        o.coreProg.toNat + 88 + lenOf s o.coreProg + 10240 ≤ ixPtr.toNat →
-        CollectionSetting s o progId →
+        openEnd s o ≤ ixPtr.toNat →
+        CollectionSetting s o progId ixPtr →
         Opens (s'.readBytes (AccountView.dataPtr o.drop) 560) ∧
         recordedCollection (s'.readBytes (AccountView.dataPtr o.drop) 560) =
           Sha256.hash (collTag ++ s.readBytes (AccountView.keyPtr o.drop) 32
             ++ [s.readU8 (ixPtr + ixCollBump)] ++ s.readBytes progId 32 ++ pdaMarker)) := by
-  obtain ⟨o, ho, hown⟩ := openDrop_records_its_own_collection a0 progId ixPtr ixLen s s' h
-  refine ⟨o, ho, fun hs hcs hsys hafter hc => ?_⟩
+  obtain ⟨o, ho, hown⟩ := openDrop_records_its_own_collection a0 n progId ixPtr ixLen s s' h
+  refine ⟨o, ho, fun hs hcs hsys hend hc => ?_⟩
+  have hafter := (openEnd_facts hs hcs ho hend).1
   have z1 := hs.sizes o.collection (by simp)
   have z0 : lenOf s o.drop = 560 := by rw [ho.size]; rfl
   have hlow := hs.low
   have b1 := follows_bounds ho.collection.1 ho.drop.2 (by omega)
   have hd := dataPtr_toNat (A := o.drop) (by omega)
   have hd560 : (AccountView.dataPtr o.drop).toNat + 560 ≤ 2 ^ 64 := by omega
-  exact ⟨⟨a0, progId, ixPtr, ixLen, s, s', o, h, ho, hd560, rfl⟩,
-    (recordedCollection_readBytes s' _).trans (hown hs hcs hsys hafter hc)⟩
+  exact ⟨⟨a0, n, progId, ixPtr, ixLen, s, s', o, h, ho, hd560, openEnd_apart hs hcs ho hend, rfl⟩,
+    (recordedCollection_readBytes s' _).trans (hown hs hcs hsys hend hc)⟩
 
 /-- **The collection a drop records never changes**: after any sequence of claims and handings back
 it is the address the opening left. (It is among a drop's terms:

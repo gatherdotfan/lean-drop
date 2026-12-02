@@ -397,14 +397,16 @@ theorem isDropAuthority_ok {key dropKey progId : Ptr} {bump : UInt8} {b : Bool} 
 /-! ## What an opening checks of the collection it has made -/
 
 /-- What is assumed of the machine an opening runs on, for the check of the authority's address: there
-are 144 bytes of stack to take, and the addresses that are hashed and compared (the authority
-account's, the drop's and the program's) are in none of them. Solana puts the stack at `0x200000000`
+are 144 bytes of stack to take below the 88 a drop of pictures' checks take, and the addresses that
+are hashed and compared (the authority account's, the drop's and the program's) and the bump are in
+none of them. Solana puts the stack at `0x200000000`
 and everything an instruction is given at `0x400000000`. -/
-structure AuthoritySetting (s : SvmState) (o : OpenArgs) (progId : Ptr) : Prop where
-  room : 144 ≤ s.stackSp.toNat
-  authority : OffStackOf s 144 (AccountView.keyPtr o.authority) 32
-  drop : OffStackOf s 144 (AccountView.keyPtr o.drop) 32
-  program : OffStackOf s 144 progId 32
+structure AuthoritySetting (s : SvmState) (o : OpenArgs) (progId ixPtr : Ptr) : Prop where
+  room : 232 ≤ s.stackSp.toNat
+  authority : OffStackOf s 232 (AccountView.keyPtr o.authority) 32
+  drop : OffStackOf s 232 (AccountView.keyPtr o.drop) 32
+  program : OffStackOf s 232 progId 32
+  bump : OffStackOf s 232 (ixPtr + 1) 1
 
 /-- **An opening checks what it made.** An opening that goes through at a state `s` passed its checks
 (`OpenChecked`), and:
@@ -423,38 +425,46 @@ structure AuthoritySetting (s : SvmState) (o : OpenArgs) (progId : Ptr) : Prop w
 `t` is the state right after the call to Core returned; `t0` is the one it was made in. Nothing is said
 here of how `t` relates to `s` beyond that: in particular not that the authority account's address in
 `t` is the one in `s`, which would be a statement about what the call to Core can write. -/
-theorem openDrop_checks_what_it_made (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64)
-    (s s' : SvmState) (h : openDrop a0 progId ixPtr ixLen s = .ok () s') :
+theorem openDrop_checks_what_it_made (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
+    (ixLen : UInt64) (s s' : SvmState) (h : openDrop a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ o : OpenArgs, OpenChecked s a0 progId ixPtr ixLen o ∧
-      (AuthoritySetting s o progId →
+      (AuthoritySetting s o progId ixPtr →
         s.readBytes (AccountView.keyPtr o.authority) 32 =
           Sha256.hash (authTag ++ s.readBytes (AccountView.keyPtr o.drop) 32 ++ [s.readU8 (ixPtr + 1)]
             ++ s.readBytes progId 32 ++ pdaMarker)) ∧
-      ∃ (t0 t : SvmState) (accs data dataLen : UInt64),
+      ∃ (s0 t0 t : SvmState) (accs data dataLen : UInt64),
         coreCreateCollectionSigned accs data dataLen (AccountView.keyPtr o.drop)
-          (s.readU8 (ixPtr + ixCollBump)) t0 = .ok () t ∧
+          (s0.readU8 (ixPtr + ixCollBump)) t0 = .ok () t ∧
         IsCore t (AccountView.ownerPtr o.collection) ∧
         (33 : UInt64) ≤ t.readU64 (o.collection + ABI.accDataLenOffset) ∧
         t.readU8 (AccountView.dataPtr o.collection) = coreKeyCollection ∧
         SameKey t (AccountView.dataPtr o.collection + 1) (AccountView.keyPtr o.authority) ∧
         (o.creators = 0 → Plain t o.collection) := by
-  obtain ⟨o, s1, s2, t0, t, accs, data, dataLen, ho, hauth, -, hcall, hcore, hlen, hkind, hsame, hplain,
-    -, -⟩ := openDrop_run a0 progId ixPtr ixLen s s' h
-  exact ⟨o, ho, fun hs => (isDropAuthority_run hauth hs.room).2 hs.authority hs.drop hs.program rfl,
-    t0, t, accs, data, dataLen, hcall, hcore, hlen, hkind, hsame, hplain⟩
+  obtain ⟨o, s0, s1, s2, t0, t, accs, data, dataLen, ho, hT0, -, hauth, -, hcall, hcore, hlen, hkind,
+    hsame, hplain, -⟩ := openDrop_run a0 n progId ixPtr ixLen s s' h
+  refine ⟨o, ho, fun hs => ?_, s0, t0, t, accs, data, dataLen, hcall, hcore, hlen, hkind, hsame, hplain⟩
+  have hroom := hs.room
+  have T := (hT0 (by omega)).took
+  have hsp0 := T.sp_ge
+  have k := (isDropAuthority_run hauth (by omega)).2 (VerifyAllowlist.OffStackOf.after (n := 88) hs.authority T)
+    (VerifyAllowlist.OffStackOf.after (n := 88) hs.drop T) (VerifyAllowlist.OffStackOf.after (n := 88) hs.program T) rfl
+  rwa [T.readBytes hs.authority (by omega), T.readBytes hs.drop (by omega),
+    T.readBytes hs.program (by omega), T.readU8 hs.bump (by omega)] at k
 
 /-! ## The collection an opening is given is the drop's own -/
 
 /-- What is assumed of the machine an opening runs on, for the check of the collection's address. It
-is made after the check of the authority's, which took 144 bytes of stack, and takes the 144 below
-them: so there are 288 bytes of stack to take, and the addresses that are hashed and compared (the
-collection account's, the drop's and the program's) are in none of them. Solana puts the stack at
+is made after a drop of pictures' checks, which take 88 bytes of stack, and the check of the
+authority's, which took 144, and takes the 144 below them: so there are 376 bytes of stack to take,
+and the addresses that are hashed and compared (the collection account's, the drop's and the
+program's) and the collection's bump are in none of them. Solana puts the stack at
 `0x200000000` and everything an instruction is given at `0x400000000`. -/
-structure CollectionSetting (s : SvmState) (o : OpenArgs) (progId : Ptr) : Prop where
-  room : 288 ≤ s.stackSp.toNat
-  collection : OffStackOf s 288 (AccountView.keyPtr o.collection) 32
-  drop : OffStackOf s 288 (AccountView.keyPtr o.drop) 32
-  program : OffStackOf s 288 progId 32
+structure CollectionSetting (s : SvmState) (o : OpenArgs) (progId ixPtr : Ptr) : Prop where
+  room : 376 ≤ s.stackSp.toNat
+  collection : OffStackOf s 376 (AccountView.keyPtr o.collection) 32
+  drop : OffStackOf s 376 (AccountView.keyPtr o.drop) 32
+  program : OffStackOf s 376 progId 32
+  bump : OffStackOf s 376 (ixPtr + ixCollBump) 1
 
 /-- **An opening checks its collection's address.** An opening that goes through at a state `s`
 passed its checks (`OpenChecked`), and the address of the collection account it was given, in `s`, is
@@ -474,29 +484,36 @@ This is about the collection account's address as it is in `s`, the state the op
 address the drop records as its collection's is copied after the call to Core
 (`LeanDrop.VerifyWrites.openDrop_records_collection`); that it is this one is
 `LeanDrop.VerifyAddress.openDrop_records_its_own_collection`. -/
-theorem openDrop_checks_its_collection (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64)
-    (s s' : SvmState) (h : openDrop a0 progId ixPtr ixLen s = .ok () s') :
+theorem openDrop_checks_its_collection (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
+    (ixLen : UInt64) (s s' : SvmState) (h : openDrop a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ o : OpenArgs, OpenChecked s a0 progId ixPtr ixLen o ∧
-      (CollectionSetting s o progId →
+      (CollectionSetting s o progId ixPtr →
         s.readBytes (AccountView.keyPtr o.collection) 32 =
           Sha256.hash (collTag ++ s.readBytes (AccountView.keyPtr o.drop) 32
             ++ [s.readU8 (ixPtr + ixCollBump)] ++ s.readBytes progId 32 ++ pdaMarker)) := by
-  obtain ⟨o, s1, s2, t0, t, accs, data, dataLen, ho, hauth, hcoll, -⟩ :=
-    openDrop_run a0 progId ixPtr ixLen s s' h
+  obtain ⟨o, s0, s1, s2, t0, t, accs, data, dataLen, ho, hT0, -, hauth, hcoll, -⟩ :=
+    openDrop_run a0 n progId ixPtr ixLen s s' h
   refine ⟨o, ho, fun hs => ?_⟩
   have hroom := hs.room
-  -- the check of the authority's address took the 144 bytes of stack above the ones this check takes
+  -- a drop of pictures' checks took 88 bytes of stack, and the check of the authority's address the
+  -- 144 below them, above the ones this check takes
+  have T := (hT0 (by omega)).took
+  have hsp0 := T.sp_ge
   obtain ⟨asp, -, afr⟩ := isDropAuthority_frame hauth (by omega)
-  have m : ∀ {p : Ptr}, OffStackOf s 288 p 32 →
-      OffStackOf s1 144 p 32 ∧ s1.readBytes p 32 = s.readBytes p 32 := by
-    intro p hp
-    obtain ⟨h1, h2⟩ := hp
-    exact ⟨⟨h1, by omega⟩, readBytes_eq_of_mem_eq h1 fun x x1 x2 => afr x (by omega)⟩
+  have m : ∀ {p : Ptr} {k : Nat}, OffStackOf s 376 p k →
+      OffStackOf s1 144 p k ∧ s1.readBytes p k = s.readBytes p k := by
+    intro p k hp
+    have h0 := VerifyAllowlist.OffStackOf.after (n := 88) (m := 288) hp T
+    obtain ⟨h1, h2⟩ := h0
+    exact ⟨⟨h1, by omega⟩, (readBytes_eq_of_mem_eq h1 fun x x1 x2 => afr x (by omega)).trans
+      (T.readBytes hp (by omega))⟩
   obtain ⟨ck, ce⟩ := m hs.collection
   obtain ⟨dk, de⟩ := m hs.drop
   obtain ⟨pk, pe⟩ := m hs.program
+  have be : s0.readU8 (ixPtr + ixCollBump) = s.readU8 (ixPtr + ixCollBump) :=
+    T.readU8 hs.bump (by omega)
   have k := (isDropAddress_run hcoll (by omega)).2 ck dk pk rfl
-  rw [u32Bytes_coll, ce, de, pe] at k
+  rw [u32Bytes_coll, ce, de, pe, be] at k
   exact k
 
 /-! ## The data of Core's `CreateCollectionV1` -/

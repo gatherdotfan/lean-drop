@@ -8,6 +8,9 @@ import LeanDrop.VerifyChecks
 import LeanDrop.VerifyReceipts
 import LeanDrop.VerifyWindow
 import LeanDrop.VerifyAllowlist
+import LeanDrop.VerifyPictures
+import LeanDrop.VerifyDraw
+import LeanDrop.VerifyAddPictures
 import LeanDrop.Bytes
 import LeanDrop.VerifyWrites
 import LeanDrop.VerifyCollection
@@ -27,3 +30,4 @@ import LeanDrop.VerifyLife
 import LeanDrop.Ready
 import LeanDrop.VerifyReady
 import LeanDrop.VerifyMany
+import LeanDrop.VerifyRandom
