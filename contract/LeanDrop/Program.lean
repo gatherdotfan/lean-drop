@@ -41,6 +41,19 @@ Drop account (560 bytes, owned by the program; created by whoever opens the drop
     [456..504] the second phase: when it starts (8), its price (8), its allowlist's root (32)
     [504..552] the third phase, the same
     [552]      how many phases (1 to 3); the first is the start, price and root above
+    [553]      how many pictures (0: none; 1 to 100: a drop of random pictures, below)
+
+Pictures account of a drop of pictures (64 + 48 × its number of pictures bytes, owned by the program;
+created by whoever opens the drop, at the address the system program derives from the drop's address,
+the seed "pictures" and this program, `create_with_seed`, which only the drop's keypair can sign for):
+
+    [0..8]     magic "LEANPICS"
+    [8..40]    who may add the pictures: the opening's payer
+    [40..48]   the sum of the supplies added so far
+    [48]       how many pictures (as the drop's [553])
+    [49]       how many have been added so far
+    [64 + 48 i ..] picture i: its supply u32 [0..4], how many of it are minted u32 [4..8],
+                   the length of its name [8] (1 to 32), its name [16..48]
 
     0 OpenDrop   [0, bump, nameLen u8, uriLen u8, cap u64, price u64, perWallet u32, start u64,
                   stop u64, collection bump u8, collection name length u8, collection URI length u8,
@@ -48,13 +61,16 @@ Drop account (560 bytes, owned by the program; created by whoever opens the drop
                   treasury (32 bytes), creator (32 bytes), allowlist root (32 bytes),
                   the second to fourth treasuries (32 bytes each), the four shares (u8 each),
                   how many treasuries (u8), 3 unused, the second and third phases (start u64,
-                  price u64, root 32 bytes, each), how many phases (u8), 7 unused,
-                  name…, uri…, collection name…, collection URI…, creators (address, percent u8)…]
+                  price u64, root 32 bytes, each), how many phases (u8), how many pictures (u8),
+                  6 unused, name…, uri…, collection name…, collection URI…,
+                  creators (address, percent u8)…]
                  drop (W,S), collection (W), authority, payer (W,S),
-                 system program, Metaplex Core program
+                 system program, Metaplex Core program,
+                 then, on a drop of pictures, its pictures account (W)
     1 Claim      [1], and on a drop with an allowlist [1, path u32, proof (32 bytes each)…]
                  buyer (W,S), drop (W), authority, treasury (W), collection (W), asset (W,S),
                  system program, Metaplex Core program,
+                 then, on a drop of pictures, its pictures account (W), SlotHashes, Instructions,
                  then, on a drop with a limit per wallet, the buyer's receipt (W),
                  then the drop's other treasuries, if it has more than one (W),
                  then up to four more new assets (W,S), for up to five NFTs in one claim.
@@ -62,6 +78,28 @@ Drop account (560 bytes, owned by the program; created by whoever opens the drop
     2 HandBack   [2]
                  creator (W,S), drop (W), authority, collection (W),
                  system program, Metaplex Core program
+    3 AddPictures [3, first u8, how many u8, then for each: name length u8, name, supply u32]
+                 who may add (S), drop, pictures account (W)
+
+## Random pictures
+
+A drop can be opened as a drop of up to 100 pictures, each with a supply, the supplies adding up to
+the cap. The opening names the drop's pictures account and records who may add the pictures; that
+wallet then adds them in order, in batches (AddPictures), and the last batch checks that the supplies
+add up to the cap. Until every picture is added, the drop refuses every claim (6009). After that,
+nothing about the pictures changes but how many of each have been minted. A drop whose pictures are
+never all added never takes a claim.
+
+Each NFT of a claim on such a drop is drawn at random among the pictures that have any left, weighted
+by how many each has left (`drawPicture`): the SHA-256 of the most recent slot hash (the SlotHashes
+sysvar's first entry), the drop's address and the count minted before that NFT, taken modulo the
+number left. Nothing the buyer chooses goes into it. The NFT is named after its picture, " #" and its
+number, and its URI is the URI prefix, the picture's index and ".json".
+
+Such a claim also refuses to share its transaction with any program but this one, the System program
+and Compute Budget, and refuses unless the instruction running is the transaction's own, of this
+program, which rules out a call from another program (`aloneRule`, 6010). Who sends a claim can still
+choose when to.
 
 A drop sells in one to three phases. The first is the drop's start, price and allowlist; each other
 phase starts later, with a price and an allowlist of its own (zeros: anyone), and runs until the next
@@ -192,6 +230,8 @@ abbrev offPhase2     : UInt64 := 456
 abbrev offPhase3     : UInt64 := 504
 /-- How many phases the drop has, 1 to 3. -/
 abbrev offPhases     : UInt64 := 552
+/-- How many pictures the drop has: 0 for none, 1 to 100 for a drop of random pictures. -/
+abbrev offPictures   : UInt64 := 553
 abbrev dropSize      : UInt64 := 560
 /-- A receipt: how many NFTs of a drop a wallet has claimed. -/
 abbrev receiptSize   : UInt64 := 8
@@ -232,6 +272,8 @@ bytes are copied as they are to the drop, at `offPhase2`. -/
 abbrev ixPhase2      : UInt64 := 248
 abbrev ixPhase3      : UInt64 := 296
 abbrev ixPhases      : UInt64 := 344
+/-- How many pictures the drop has: 0 for none. -/
+abbrev ixPictures    : UInt64 := 345
 /-- The length of an opening's data before its strings. -/
 abbrev ixHeader      : UInt64 := 352
 /-- The most treasuries a drop can split its price among. -/
@@ -260,6 +302,52 @@ abbrev errWalletLimit : UInt64 := 6002
 abbrev errNotText : UInt64 := 6007
 /-- A claim after which the NFT's account is not the NFT that was asked of Core: custom error 6008. -/
 abbrev errNotMinted : UInt64 := 6008
+/-- A claim on a drop of pictures not all of which have been added: custom error 6009. -/
+abbrev errNotLoaded : UInt64 := 6009
+/-- A claim on a drop of pictures whose transaction has a program in it other than this one, the
+System program and Compute Budget, or that is not the transaction's own instruction (a call from another
+program): custom error 6010. -/
+abbrev errNotAlone : UInt64 := 6010
+
+/-! A drop of pictures: its pictures account. -/
+
+/-- The most pictures a drop can have. -/
+abbrev maxPictures : UInt64 := 100
+/-- The longest name a picture can have. -/
+abbrev maxPicName : UInt64 := 32
+/-- "LEANPICS", little-endian. -/
+abbrev picsMagic : UInt64 := 0x534349504e41454c
+/-- "pictures", little-endian: the seed of a drop's pictures account. -/
+abbrev seedPictures : UInt64 := 0x7365727574636970
+abbrev picLoader : UInt64 := 8
+abbrev picSum    : UInt64 := 40
+abbrev picCount  : UInt64 := 48
+abbrev picLoaded : UInt64 := 49
+/-- Where the pictures begin, and how long each is. -/
+abbrev picHeader : UInt64 := 64
+abbrev picEntry  : UInt64 := 48
+/-- In a picture: its supply (u32), how many of it are minted (u32), its name's length, its name. -/
+abbrev entSupply  : UInt64 := 0
+abbrev entMinted  : UInt64 := 4
+abbrev entNameLen : UInt64 := 8
+abbrev entName    : UInt64 := 16
+
+/-- The SlotHashes sysvar (`SysvarS1otHashes111111111111111111111111111`) as 4 little-endian words. -/
+abbrev SLOT_HASHES_W0 : UInt64 := 0xaf0a2f1917d5a706
+abbrev SLOT_HASHES_W1 : UInt64 := 0x7acc77fbe365f2c6
+abbrev SLOT_HASHES_W2 : UInt64 := 0x133bbed029c582da
+abbrev SLOT_HASHES_W3 : UInt64 := 0x0000002055002d6e
+/-- The Instructions sysvar (`Sysvar1nstructions1111111111111111111111111`). -/
+abbrev INSTRUCTIONS_W0 : UInt64 := 0x66d17b1817d5a706
+abbrev INSTRUCTIONS_W1 : UInt64 := 0xc0c2fd5504d4da35
+abbrev INSTRUCTIONS_W2 : UInt64 := 0xa57556218fc624c1
+abbrev INSTRUCTIONS_W3 : UInt64 := 0x000000085fcbbadb
+/-- The Compute Budget program (`ComputeBudget111111111111111111111111111111`). -/
+abbrev COMPUTE_BUDGET_W0 : UInt64 := 0x321721e56f460603
+abbrev COMPUTE_BUDGET_W1 : UInt64 := 0xe79bc372baadecff
+abbrev COMPUTE_BUDGET_W2 : UInt64 := 0x6b12f7c5bbe58cbc
+abbrev COMPUTE_BUDGET_W3 : UInt64 := 0x000000403a9b432c
+
 /-- What Core keeps first in an asset's account: its kind, 1 for an asset. -/
 abbrev coreKeyAsset : UInt8 := 1
 /-- What Core keeps before an asset's update authority when that is its collection: 2. -/
@@ -405,6 +493,34 @@ program sign.) -/
 and `bump`? -/
 @[inline] def isDropAuthority (key dropKey progId : Ptr) (bump : UInt8) : SolanaM Bool :=
   isDropAddress tagAuth key dropKey progId bump
+
+/-- Is the address at `k` the one whose four little-endian words are `w0` to `w3`? -/
+@[noinline] def keyIs (k : Ptr) (w0 w1 w2 w3 : UInt64) : SolanaM Bool := do
+  let x0 ← loadU64 k 0
+  let x1 ← loadU64 k 8
+  let x2 ← loadU64 k 16
+  let x3 ← loadU64 k 24
+  return x0 == w0 && x1 == w1 && x2 == w2 && x3 == w3
+
+/-- Is the address at `key` the drop's pictures account: the one the system program derives from the
+drop's address at `dropKey`, the seed "pictures" and the program at `progId` (`create_with_seed`)? That
+address is the SHA-256 of the three, one after the other. Only the drop's own keypair can make an
+account there. -/
+@[noinline] def isPicturesKey (key dropKey progId : Ptr) : SolanaM Bool := do
+  -- the seed (8 bytes), the hash (32), and the three slices (48)
+  let buf ← stackAlloc 88
+  let hash := buf + 8
+  let slices := buf + 40
+  storeU64 buf 0 seedPictures
+  storeU64 slices 0  dropKey
+  storeU64 slices 8  32
+  storeU64 slices 16 buf
+  storeU64 slices 24 8
+  storeU64 slices 32 progId
+  storeU64 slices 40 32
+  let rc ← sha256 slices 3 hash
+  SolanaM.require (rc == 0) rc
+  pubkeyEq hash key
 
 /-! ## The arithmetic of each instruction
 
@@ -784,9 +900,37 @@ structure OpenArgs where
   collNameLen : UInt64
   collUriLen : UInt64
   creators : UInt64
+  /-- the drop's pictures account, on a drop of pictures (Core's program on one with none) -/
+  pics : AccountView
+  /-- how many pictures: 0 for none -/
+  count : UInt64
+
+/-- The pictures account of an opening of `count` pictures, given `n` accounts, Core's program being
+`coreProg`: on a drop with none, there is no seventh account, and Core's program stands for it. On a
+drop of pictures there are 1 to 100 of them and no more than its cap, since each has a supply of at
+least one and the supplies add up to the cap; and the seventh account is the drop's pictures account,
+writable, this program's, of the size for that many, not opened before, and at the address derived
+from the drop's (`isPicturesKey`). -/
+@[noinline] def openPictures (drop coreProg : AccountView) (n count cap : UInt64) (progId : Ptr) :
+    SolanaM AccountView := do
+  if count == 0 then
+    SolanaM.require (n == 6) Err.notEnoughAccountKeys
+    return coreProg
+  else
+    SolanaM.require (n == 7) Err.notEnoughAccountKeys
+    SolanaM.require (count <= maxPictures && count <= cap) Err.invalidArgument
+    let pics ← nextDistinct coreProg
+    SolanaM.require (← AccountView.isWritable pics) Err.invalidAccountData
+    SolanaM.require (← pubkeyEq (AccountView.ownerPtr pics) progId) Err.illegalOwner
+    SolanaM.require ((← AccountView.dataLen pics) == picHeader + picEntry * count) Err.invalidAccountData
+    SolanaM.require ((← loadU64 (AccountView.dataPtr pics) 0) == 0) Err.accountAlreadyInitialized
+    SolanaM.require (← isPicturesKey (AccountView.keyPtr pics) (AccountView.keyPtr drop) progId)
+      Err.invalidSeeds
+    return pics
 
 /-- The checks of an opening. They only read. -/
-@[noinline] def openChecks (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) : SolanaM OpenArgs := do
+@[noinline] def openChecks (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : UInt64) :
+    SolanaM OpenArgs := do
   SolanaM.require (ixLen >= ixHeader) Err.invalidInstructionData
   let drop := a0
   AccountView.requireNonDup drop
@@ -826,11 +970,14 @@ structure OpenArgs where
   openWindow start stop
   checkSplit ixPtr
   checkPhases ixPtr cap start stop
+  let count := (← loadU8 ixPtr ixPictures).toUInt64
+  let pics ← openPictures drop coreProg n count cap progId
   return ⟨drop, collection, authority, payer, sysProg, coreProg,
-    nameLen, uriLen, cap, price, limit, start, stop, collNameLen, collUriLen, creators⟩
+    nameLen, uriLen, cap, price, limit, start, stop, collNameLen, collUriLen, creators, pics, count⟩
 
-@[noinline] def openDrop (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) : SolanaM Unit := do
-  let o ← openChecks a0 progId ixPtr ixLen
+@[noinline] def openDrop (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : UInt64) :
+    SolanaM Unit := do
+  let o ← openChecks a0 n progId ixPtr ixLen
   let d := AccountView.dataPtr o.drop
   let bump ← loadU8 ixPtr 1
   let collBump ← loadU8 ixPtr ixCollBump
@@ -889,6 +1036,16 @@ structure OpenArgs where
   storeU32 d offLimit o.limit.toUInt32
   storeU64 d offStart o.start
   storeU64 d offStop o.stop
+  -- how many pictures, and on a drop of pictures its pictures account, with none added yet and the
+  -- payer as who may add them
+  storeU8 d offPictures o.count.toUInt8
+  if o.count != 0 then
+    let p := AccountView.dataPtr o.pics
+    storeU64 p 0 picsMagic
+    pubkeyCopy (p + picLoader) (AccountView.keyPtr o.payer)
+    storeU64 p picSum 0
+    storeU8 p picCount o.count.toUInt8
+    storeU8 p picLoaded 0
   -- the counts last: a drop opens with its cap and price, nothing minted and nothing collected
   storeU64 d offMagic magic
   storeU64 d offCap o.cap
@@ -1033,6 +1190,160 @@ structure ClaimAccounts where
   requireRecorded drop collection offCollection
   return ⟨buyer, drop, auth, treasury, collection, asset, sysProg, coreProg⟩
 
+/-! ## A drop of pictures -/
+
+/-- Is the address at `k` the System program's (all zeros)? -/
+@[noinline] def isSystemKey (k : Ptr) : SolanaM Bool := do
+  let w0 ← loadU64 k 0
+  let w1 ← loadU64 k 8
+  let w2 ← loadU64 k 16
+  let w3 ← loadU64 k 24
+  return (w0 ||| w1 ||| w2 ||| w3) == 0
+
+/-- The transaction's instructions from the `i`th, `fuel` of them, as the Instructions sysvar's data at
+`p` (`len` bytes) lists them: at `2 + 2 i` where instruction `i` is; there, how many accounts it has
+(u16), each account (a byte of flags and its address, 33 bytes), and then its program's address. Each
+program must be this program at `progId`, the System program or Compute Budget, and that of the
+instruction running, number `cur`, this program. -/
+def aloneLoop (p : Ptr) (len : UInt64) (progId : Ptr) (i cur fuel : UInt64) : SolanaM Unit := do
+  if h : fuel = 0 then
+    return ()
+  else
+    let off := (← loadU16 p (2 + 2 * i)).toUInt64
+    SolanaM.require (off + 2 <= len) errNotAlone
+    let accounts := (← loadU16 p off).toUInt64
+    let prog := off + 2 + 33 * accounts
+    SolanaM.require (prog + 32 <= len) errNotAlone
+    let ours ← pubkeyEq (p + prog) progId
+    if i == cur then
+      SolanaM.require ours errNotAlone
+    else
+      let sys ← isSystemKey (p + prog)
+      let budget ← keyIs (p + prog) COMPUTE_BUDGET_W0 COMPUTE_BUDGET_W1 COMPUTE_BUDGET_W2 COMPUTE_BUDGET_W3
+      SolanaM.require (ours || sys || budget) errNotAlone
+    aloneLoop p len progId (i + 1) cur (fuel - 1)
+termination_by fuel.toNat
+decreasing_by
+  have h1 : (1 : UInt64).toNat = 1 := rfl
+  have hpos : 0 < fuel.toNat := by
+    have hne : fuel.toNat ≠ 0 := fun hz => h (UInt64.toNat_inj.mp (by rw [hz]; rfl))
+    omega
+  change (fuel - 1).toNat < fuel.toNat
+  rw [UInt64.toNat_sub_of_le, h1]
+  · omega
+  · exact UInt64.le_iff_toNat_le.mpr (by rw [h1]; omega)
+
+/-- That the claim is alone in its transaction, but for this program's other instructions, the System
+program's and Compute Budget's; and that it is the transaction's own instruction, not a call from
+another program. The Instructions sysvar's data at `p`, `len` bytes, is how many instructions there are
+(u16), where each is (u16 each), the instructions, and last the number of the one running, which for a
+call from another program is the number of the instruction that called. -/
+@[noinline] def aloneRule (p : Ptr) (len : UInt64) (progId : Ptr) : SolanaM Unit := do
+  SolanaM.require (len >= 4) errNotAlone
+  let count := (← loadU16 p 0).toUInt64
+  let cur := (← loadU16 p (len - 2)).toUInt64
+  SolanaM.require (cur < count && 2 + 2 * count + 2 <= len) errNotAlone
+  aloneLoop p len progId 0 cur count
+
+/-- A claim's accounts for its pictures: on a drop of pictures, its pictures account, the SlotHashes
+sysvar and the Instructions sysvar; on a drop with none, Core's program in their place, and `count` 0. -/
+structure Pictures where
+  pics : AccountView
+  slotHashes : AccountView
+  ixs : AccountView
+  count : UInt64
+
+/-- The drop's rule on pictures, applied to a claim given `n` accounts on a drop of `count` pictures.
+On a drop with none there is nothing to find. On a drop of pictures, the three accounts after Core's
+program are: the drop's pictures account, writable, this program's, of the size for that many, at the
+address derived from the drop's (`isPicturesKey`), with every picture added (6009 until then); the
+SlotHashes sysvar, by its address, with at least one slot hash; and the Instructions sysvar, by its
+address, by which the claim is alone in its transaction (`aloneRule`). -/
+@[noinline] def pictureRule (c : ClaimAccounts) (n count : UInt64) (progId : Ptr) : SolanaM Pictures := do
+  if count == 0 then
+    return ⟨c.coreProg, c.coreProg, c.coreProg, 0⟩
+  else
+    SolanaM.require (n >= 11) Err.notEnoughAccountKeys
+    let pics ← nextDistinct c.coreProg
+    let slotHashes ← nextDistinct pics
+    let ixs ← nextDistinct slotHashes
+    SolanaM.require (← AccountView.isWritable pics) Err.invalidAccountData
+    SolanaM.require (← pubkeyEq (AccountView.ownerPtr pics) progId) Err.illegalOwner
+    SolanaM.require ((← AccountView.dataLen pics) == picHeader + picEntry * count) Err.invalidAccountData
+    SolanaM.require (← isPicturesKey (AccountView.keyPtr pics) (AccountView.keyPtr c.drop) progId)
+      Err.invalidSeeds
+    let p := AccountView.dataPtr pics
+    SolanaM.require ((← loadU64 p 0) == picsMagic) Err.uninitializedAccount
+    SolanaM.require ((← loadU8 p picLoaded).toUInt64 == count) errNotLoaded
+    SolanaM.require
+      (← keyIs (AccountView.keyPtr slotHashes) SLOT_HASHES_W0 SLOT_HASHES_W1 SLOT_HASHES_W2 SLOT_HASHES_W3)
+      Err.invalidArgument
+    SolanaM.require
+      (← keyIs (AccountView.keyPtr ixs) INSTRUCTIONS_W0 INSTRUCTIONS_W1 INSTRUCTIONS_W2 INSTRUCTIONS_W3)
+      Err.invalidArgument
+    -- SlotHashes: how many (u64), then each slot (u64) and its hash (32 bytes), the most recent first
+    SolanaM.require ((← AccountView.dataLen slotHashes) >= 48) Err.invalidArgument
+    SolanaM.require ((← loadU64 (AccountView.dataPtr slotHashes) 0) != 0) Err.invalidArgument
+    aloneRule (AccountView.dataPtr ixs) (← AccountView.dataLen ixs) progId
+    return ⟨pics, slotHashes, ixs, count⟩
+
+/-- Of the pictures from the one at `e` on, `fuel` of them, numbered from `i`: the first such that `r`
+is below what it has left, `r` going down by what each has left on the way. So with `r` below what
+they have left between them, the picture found has some left, and each picture is found for as many
+values of `r` as it has left. (With `r` at or past that, which a drop whose counts add up never gives
+it, there is none, and the claim is refused.) -/
+def pickLoop (e : Ptr) (r i fuel : UInt64) : SolanaM UInt64 := do
+  if h : fuel = 0 then
+    SolanaM.fail Err.invalidAccountData
+  else
+    let supply := (← loadU32 e entSupply).toUInt64
+    let made := (← loadU32 e entMinted).toUInt64
+    let left := if made < supply then supply - made else 0
+    if r < left then
+      return i
+    else
+      pickLoop (e + picEntry) (r - left) (i + 1) (fuel - 1)
+termination_by fuel.toNat
+decreasing_by
+  have h1 : (1 : UInt64).toNat = 1 := rfl
+  have hpos : 0 < fuel.toNat := by
+    have hne : fuel.toNat ≠ 0 := fun hz => h (UInt64.toNat_inj.mp (by rw [hz]; rfl))
+    omega
+  change (fuel - 1).toNat < fuel.toNat
+  rw [UInt64.toNat_sub_of_le, h1]
+  · omega
+  · exact UInt64.le_iff_toNat_le.mpr (by rw [h1]; omega)
+
+/-- The picture of the next NFT of a drop of pictures, whose account data is at `d` and whose pictures
+account's is at `p`, that has minted `minted`: drawn at random, weighted by how many each picture has
+left, and counted. The draw is the SHA-256 of the 32 bytes at `hash` (the most recent slot hash), the
+drop's address at `dropKey` and `minted` (8 bytes, little-endian), its first 8 bytes taken as a number
+modulo how many the drop has left, `cap - minted`, which is what its pictures have left between them;
+then the picture it falls in (`pickLoop`). Returns the picture's number, from 0. -/
+@[noinline] def drawPicture (p d dropKey hash : Ptr) (minted : UInt64) : SolanaM UInt64 := do
+  let cap ← loadU64 d offCap
+  SolanaM.require (minted < cap) errSoldOut
+  -- the count (8 bytes), the hash (32), and the three slices (48)
+  let buf ← stackAlloc 88
+  let out := buf + 8
+  let slices := buf + 40
+  storeU64 buf 0 minted
+  storeU64 slices 0  hash
+  storeU64 slices 8  32
+  storeU64 slices 16 dropKey
+  storeU64 slices 24 32
+  storeU64 slices 32 buf
+  storeU64 slices 40 8
+  let rc ← sha256 slices 3 out
+  SolanaM.require (rc == 0) rc
+  let r := (← loadU64 out 0) % (cap - minted)
+  let count := (← loadU8 d offPictures).toUInt64
+  let i ← pickLoop (p + picHeader) r 0 count
+  let e := p + picHeader + picEntry * i
+  let made ← loadU32 e entMinted
+  storeU32 e entMinted (made + 1)
+  return i
+
 /-- Core's `CreateV1` data for NFT `number` of the drop whose account data is at `d`, written at `data`,
 which has 224 bytes; returns its length. It is `[0, 0, name, uri, 0]`: CreateV1, kept in the account,
 the name and the URI each as a 32-bit length and its bytes, and no plugins. The name is the drop's name
@@ -1062,6 +1373,49 @@ prefix and the number in decimal; the URI its URI prefix, the number and ".json"
   storeU8 e 4 0x6e        -- "n"
   storeU8 e 5 0           -- no plugins
   return 6 + nameTotal + 4 + uriTotal + 1
+
+/-- Core's `CreateV1` data for NFT `number` of a drop of pictures whose account data is at `d`, of its
+picture number `index`, whose entry in the pictures account is at `e`; written at `data`, which has 224
+bytes; returns its length. As `createData`, but the name is the picture's name, " #" and the number in
+decimal, and the URI the drop's URI prefix, the picture's number in decimal and ".json". At most
+6 + (32 + 2 + 20) + 4 + (128 + 20 + 5) + 1 = 218 bytes. -/
+@[inline] def pictureData (data d e : Ptr) (index number : UInt64) : SolanaM UInt64 := do
+  let nameLen := (← loadU8 e entNameLen).toUInt64
+  let uriLen := (← loadU8 d offUriLen).toUInt64
+  -- the number and the picture's number, in decimal
+  let scratch ← stackAlloc 48
+  let first ← writeDigits scratch 20 number 20
+  let num := scratch + first
+  let digits := 20 - first
+  let firstIndex ← writeDigits (scratch + 24) 20 index 20
+  let idx := scratch + 24 + firstIndex
+  let idxDigits := 20 - firstIndex
+  storeU8 data 0 0
+  storeU8 data 1 0
+  let nameTotal := nameLen + 2 + digits
+  storeU32 data 2 nameTotal.toUInt32
+  memcpy (data + 6) (e + entName) nameLen
+  storeU16 data (6 + nameLen) 0x2320 -- " #"
+  memcpy (data + 8 + nameLen) num digits
+  let u := data + 6 + nameTotal
+  let uriTotal := uriLen + idxDigits + 5
+  storeU32 u 0 uriTotal.toUInt32
+  memcpy (u + 4) (d + offUri) uriLen
+  memcpy (u + 4 + uriLen) idx idxDigits
+  let t := u + 4 + uriLen + idxDigits
+  storeU32 t 0 0x6f736a2e -- ".jso"
+  storeU8 t 4 0x6e        -- "n"
+  storeU8 t 5 0           -- no plugins
+  return 6 + nameTotal + 4 + uriTotal + 1
+
+/-- The `CreateV1` data for NFT `number` of a drop of pictures, at `data`: its picture drawn and
+counted (`drawPicture`, on the count minted before it, `number - 1`), and the data for it
+(`pictureData`). -/
+@[noinline] def pictureCreateData (data d dropKey : Ptr) (pp : Pictures) (number : UInt64) :
+    SolanaM UInt64 := do
+  let p := AccountView.dataPtr pp.pics
+  let i ← drawPicture p d dropKey (AccountView.dataPtr pp.slotHashes + 16) (number - 1)
+  pictureData data d (p + picHeader + picEntry * i) i number
 
 /-- That the account at `asset` is now the NFT that was asked of Core with the `dataLen` bytes of
 `CreateV1` at `data`: Core's account, holding an asset (1), its owner the address of `buyer`, its update
@@ -1145,8 +1499,12 @@ decreasing_by
 Core will not make an asset at an address that holds lamports, and anyone can send lamports to an
 address. So whatever is at the new asset's address is first sent to the buyer, as an opening does for
 its collection's: the asset's keypair signs the claim, which is all the system program asks. Sending
-lamports there does not stop a claim; it gives them to the buyer. -/
-@[inline] def payAndMint (c : ClaimAccounts) (sp : Splits) (number price : UInt64) : SolanaM Unit := do
+lamports there does not stop a claim; it gives them to the buyer.
+
+On a drop of pictures (`pp`), the NFT's picture is drawn and counted before Core is called
+(`pictureCreateData`); the pictures account is handed to no other program. -/
+@[inline] def payAndMint (c : ClaimAccounts) (sp : Splits) (pp : Pictures) (number price : UInt64) :
+    SolanaM Unit := do
   let d := AccountView.dataPtr c.drop
   -- the price, split: each other treasury its share, the first what is left
   let a2 := shareOf price (← loadU8 d (offShares + 1)).toUInt64
@@ -1167,7 +1525,8 @@ lamports there does not stop a claim; it gives them to the buyer. -/
     systemTransfer c.sysProg c.asset c.buyer stray
   let bump ← loadU8 d offBump
   let data ← stackAlloc 224
-  let dataLen ← createData data d number
+  let dataLen ← if pp.count == 0 then createData data d number
+    else pictureCreateData data d (AccountView.keyPtr c.drop) pp number
   let accs ← stackAlloc 48
   storeU64 accs 0  c.coreProg
   storeU64 accs 8  c.asset
@@ -1279,17 +1638,18 @@ root (`merkleUp`); a leaf is the SHA-256 of a zero byte and the wallet's address
 
 /-- The drop's rule on how many one wallet may claim, applied to a claim given `n` accounts: where to
 write the wallet's new count, and that count. On a drop with no such rule the claim has its eight
-accounts and there is nothing to write, which is `0` for the place. On a drop with one, the ninth
-account is the buyer's receipt (`receiptCount`), and the count must be below the limit
-(`receiptStep`). -/
-@[inline] def walletRule (c : ClaimAccounts) (n : UInt64) (progId : Ptr) (limit others : UInt64) :
-    SolanaM (Ptr × UInt64 × AccountView) := do
+accounts and there is nothing to write, which is `0` for the place. On a drop with one, the account
+after `prev` (Core's program, or on a drop of pictures the Instructions sysvar) is the buyer's receipt
+(`receiptCount`), and the count must be below the limit (`receiptStep`). `others` is how many more
+accounts the claim has before its new assets past the first. -/
+@[inline] def walletRule (c : ClaimAccounts) (prev : AccountView) (n : UInt64) (progId : Ptr)
+    (limit others : UInt64) : SolanaM (Ptr × UInt64 × AccountView) := do
   if limit == 0 then
     SolanaM.require (n >= 8 + others && n <= 8 + others + (maxPerClaim - 1)) Err.notEnoughAccountKeys
-    return (0, 0, c.coreProg)
+    return (0, 0, prev)
   else
     SolanaM.require (n >= 9 + others && n <= 9 + others + (maxPerClaim - 1)) Err.notEnoughAccountKeys
-    let receipt ← nextDistinct c.coreProg
+    let receipt ← nextDistinct prev
     let count ← receiptCount receipt c.buyer c.drop progId
     let newCount ← receiptStep count limit
     return (AccountView.dataPtr receipt, newCount, receipt)
@@ -1299,8 +1659,8 @@ account is the buyer's receipt (`receiptCount`), and the count must be below the
 (`claimStep`, on the counts the drop holds now), it counts against the wallet's limit if the drop has
 one (`receiptStep`, on the count the receipt at `receiptData` holds now), its price is paid and the
 NFT minted as for the first (`payAndMint`), and the new counts are written, as for the first. -/
-@[noinline] def mintOneMore (c : ClaimAccounts) (sp : Splits) (asset : AccountView) (receiptData : Ptr)
-    (price cap limit : UInt64) : SolanaM Unit := do
+@[noinline] def mintOneMore (c : ClaimAccounts) (sp : Splits) (pp : Pictures) (asset : AccountView)
+    (receiptData : Ptr) (price cap limit : UInt64) : SolanaM Unit := do
   let d := AccountView.dataPtr c.drop
   let minted ← loadU64 d offMinted
   let collected ← loadU64 d offCollected
@@ -1309,7 +1669,7 @@ NFT minted as for the first (`payAndMint`), and the new counts are written, as f
     let count ← loadU64 receiptData 0
     let newCount ← receiptStep count limit
     storeU64 receiptData 0 newCount
-  payAndMint { c with asset := asset } sp number price
+  payAndMint { c with asset := asset } sp pp number price
   storeU64 d offMinted number
   storeU64 d offCollected newCollected
 
@@ -1352,6 +1712,11 @@ structure Extras where
 @[noinline] def claim (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : UInt64) : SolanaM Unit := do
   let c ← claimAccounts a0 progId
   let d := AccountView.dataPtr c.drop
+  -- on a drop of pictures, its pictures account and the two sysvars, after Core's program, and the
+  -- claim alone in its transaction (pictureRule)
+  let pp ← pictureRule c n (← loadU8 d offPictures).toUInt64 progId
+  let prev := if pp.count == 0 then c.coreProg else pp.ixs
+  let extra : UInt64 := if pp.count == 0 then 0 else 3
   let minted ← loadU64 d offMinted
   let cap ← loadU64 d offCap
   let collected ← loadU64 d offCollected
@@ -1368,45 +1733,125 @@ structure Extras where
   -- the wallet's own count, if the drop limits it (walletRule)
   let limit := (← loadU32 d offLimit).toUInt64
   let treasuries := (← loadU8 d offTreasuries).toUInt64
-  let (receiptData, newCount, last) ← walletRule c n progId limit (treasuries - 1)
+  let (receiptData, newCount, last) ← walletRule c prev n progId limit (extra + (treasuries - 1))
   -- the drop's other treasuries, if it has more than one
   let sp ← splitAccounts c last treasuries
   -- the claim's other new assets, one for each NFT past the first, after the treasuries; found
   -- before anything is minted (extraAssets)
-  let fixed := (if limit == 0 then 8 else 9) + (treasuries - 1)
+  let fixed := (if limit == 0 then 8 else 9) + extra + (treasuries - 1)
   let more := n - fixed
   let lastTreasury ← skipEntries last (treasuries - 1)
   let ex ← extraAssets c lastTreasury more
-  payAndMint c sp number price
+  payAndMint c sp pp number price
   if receiptData != 0 then
     storeU64 receiptData 0 newCount
   storeU64 d offMinted number
   storeU64 d offCollected newCollected
   -- and the claim's other NFTs (mintOneMore)
   if more >= 1 then
-    mintOneMore c sp ex.a2 receiptData price cap limit
+    mintOneMore c sp pp ex.a2 receiptData price cap limit
     if more >= 2 then
-      mintOneMore c sp ex.a3 receiptData price cap limit
+      mintOneMore c sp pp ex.a3 receiptData price cap limit
       if more >= 3 then
-        mintOneMore c sp ex.a4 receiptData price cap limit
+        mintOneMore c sp pp ex.a4 receiptData price cap limit
         if more >= 4 then
-          mintOneMore c sp ex.a5 receiptData price cap limit
+          mintOneMore c sp pp ex.a5 receiptData price cap limit
+
+/-- The pictures from number `i` on, `fuel` of them, as an AddPictures instruction's data at `ixPtr`
+(`ixLen` bytes) has them from `pos`: each a name's length (1 to 32), the name, which must be text, and
+a supply (u32, at least 1). Each is written to its place in the pictures account's data at `p`, none of
+it minted, and its supply added to the sum there. Returns where the data goes on after them. -/
+def addLoop (p ixPtr : Ptr) (pos ixLen i fuel : UInt64) : SolanaM UInt64 := do
+  if h : fuel = 0 then
+    return pos
+  else
+    SolanaM.require (pos + 1 <= ixLen) Err.invalidInstructionData
+    let len := (← loadU8 ixPtr pos).toUInt64
+    SolanaM.require (len >= 1 && len <= maxPicName) Err.invalidArgument
+    SolanaM.require (pos + 1 + len + 4 <= ixLen) Err.invalidInstructionData
+    utf8Loop (ixPtr + pos + 1) len len
+    let supply := (← loadU32 ixPtr (pos + 1 + len)).toUInt64
+    SolanaM.require (supply != 0) Err.invalidArgument
+    let e := p + picHeader + picEntry * i
+    storeU32 e entSupply supply.toUInt32
+    storeU32 e entMinted 0
+    storeU8 e entNameLen len.toUInt8
+    memcpy (e + entName) (ixPtr + pos + 1) len
+    let sum ← loadU64 p picSum
+    storeU64 p picSum (sum + supply)
+    addLoop p ixPtr (pos + 1 + len + 4) ixLen (i + 1) (fuel - 1)
+termination_by fuel.toNat
+decreasing_by
+  have h1 : (1 : UInt64).toNat = 1 := rfl
+  have hpos : 0 < fuel.toNat := by
+    have hne : fuel.toNat ≠ 0 := fun hz => h (UInt64.toNat_inj.mp (by rw [hz]; rfl))
+    omega
+  change (fuel - 1).toNat < fuel.toNat
+  rw [UInt64.toNat_sub_of_le, h1]
+  · omega
+  · exact UInt64.le_iff_toNat_le.mpr (by rw [h1]; omega)
+
+/-- Adds a batch of a drop's pictures: the next ones, in order. Only the wallet the opening recorded
+may, and it must sign. The batch begins at the first picture not yet added and goes no further than
+the drop's last; the supplies so far add up to no more than the cap, and once the last picture is in,
+to exactly the cap. After that no batch goes through: nothing about the pictures can change. -/
+@[noinline] def addPictures (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) : SolanaM Unit := do
+  let loader := a0
+  AccountView.requireNonDup loader
+  let drop ← nextDistinct loader
+  let pics ← nextDistinct drop
+  SolanaM.require (← AccountView.isSigner loader) Err.missingRequiredSignature
+  -- an open drop of this program's, of pictures
+  SolanaM.require (← pubkeyEq (AccountView.ownerPtr drop) progId) Err.illegalOwner
+  SolanaM.require ((← AccountView.dataLen drop) == dropSize) Err.invalidAccountData
+  let d := AccountView.dataPtr drop
+  SolanaM.require ((← loadU64 d offMagic) == magic) Err.uninitializedAccount
+  let count := (← loadU8 d offPictures).toUInt64
+  SolanaM.require (count != 0) Err.invalidArgument
+  -- its pictures account, and the wallet it says may add them
+  SolanaM.require (← AccountView.isWritable pics) Err.invalidAccountData
+  SolanaM.require (← pubkeyEq (AccountView.ownerPtr pics) progId) Err.illegalOwner
+  SolanaM.require ((← AccountView.dataLen pics) == picHeader + picEntry * count) Err.invalidAccountData
+  SolanaM.require (← isPicturesKey (AccountView.keyPtr pics) (AccountView.keyPtr drop) progId)
+    Err.invalidSeeds
+  let p := AccountView.dataPtr pics
+  SolanaM.require ((← loadU64 p 0) == picsMagic) Err.uninitializedAccount
+  SolanaM.require (← pubkeyEq (p + picLoader) (AccountView.keyPtr loader)) Err.invalidAccountData
+  -- the batch: from the first not yet added, and no further than the last
+  SolanaM.require (ixLen >= 3) Err.invalidInstructionData
+  let first := (← loadU8 ixPtr 1).toUInt64
+  let k := (← loadU8 ixPtr 2).toUInt64
+  let loaded := (← loadU8 p picLoaded).toUInt64
+  SolanaM.require (k >= 1 && first == loaded && first + k <= count) Err.invalidArgument
+  let after ← addLoop p ixPtr 3 ixLen first k
+  SolanaM.require (after == ixLen) Err.invalidInstructionData
+  -- the supplies: no more than the cap, and once every picture is in, the cap
+  let sum ← loadU64 p picSum
+  let cap ← loadU64 d offCap
+  SolanaM.require (sum <= cap && (first + k < count || sum == cap)) Err.invalidArgument
+  storeU8 p picLoaded (first + k).toUInt8
 
 def entrypoint (input : Ptr) : SolanaM Unit := do
   let (n, a0, ix, progId) ← Input.parseIxOnly input
   SolanaM.require (ix.len >= 1) Err.invalidInstructionData
   let op ← loadU8 ix.ptr 0
   if op == 0 then
-    SolanaM.require (n == 6) Err.notEnoughAccountKeys
-    openDrop a0 progId ix.ptr ix.len
+    -- six accounts, and a seventh on a drop of pictures (openPictures)
+    let pictures ← if ix.len >= ixHeader then loadU8 ix.ptr ixPictures else pure 0
+    SolanaM.require (n == (if pictures == 0 then 6 else 7)) Err.notEnoughAccountKeys
+    openDrop a0 n progId ix.ptr ix.len
   else if op == 1 then
-    -- eight accounts, a ninth with a receipt, one more for each treasury past the first, and one
-    -- more for each NFT past the first: how many is the drop's to say (walletRule)
-    SolanaM.require (n >= 8 && n <= 16) Err.notEnoughAccountKeys
+    -- eight accounts, three more on a drop of pictures, one more with a receipt, one more for each
+    -- treasury past the first, and one more for each NFT past the first: how many is the drop's to
+    -- say (pictureRule, walletRule)
+    SolanaM.require (n >= 8 && n <= 19) Err.notEnoughAccountKeys
     claim a0 n progId ix.ptr ix.len
   else if op == 2 then
     SolanaM.require (n == 6) Err.notEnoughAccountKeys
     handBack a0 progId
+  else if op == 3 then
+    SolanaM.require (n == 3) Err.notEnoughAccountKeys
+    addPictures a0 progId ix.ptr ix.len
   else
     SolanaM.fail Err.invalidInstructionData
 

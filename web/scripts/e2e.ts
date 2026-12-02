@@ -1,6 +1,7 @@
 /**
  * The client library against the program itself, end to end: open drops, claim from them, be
- * refused where the program refuses, hand a collection back, and read everything back.
+ * refused where the program refuses, hand a collection back, and read everything back; and a drop of
+ * random pictures, loaded in batches and claimed out.
  *
  *   npm run e2e:local    in LiteSVM, with ../contract/build/lean_drop.so beside the real Metaplex Core
  *                        (../contract/tests/fixtures/mpl_core.so): `make test` in contract/ makes both
@@ -25,19 +26,32 @@ import {
   DROP_SIZE,
   RECEIPT_SIZE,
   type Drop,
+  type PictureInput,
+  addPicturesInstruction,
+  addPicturesInstructions,
   claimInstructions,
   decodeAsset,
   decodeCollection,
   decodeDrop,
+  decodePictures,
   dropAddresses,
   handBackInstruction,
+  mostThatFit,
   openDropInstructions,
   programError,
   phaseAt,
+  pictureOf,
+  picturesAddress,
+  picturesSize,
   priceAt,
   receiptAddress,
   splitOf,
+  TRANSACTION_LIMIT,
+  transactionSize,
 } from '../lib/lean-drop';
+
+/** The SPL Memo program: on every cluster, and in LiteSVM. */
+const MEMO = 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr' as Address;
 
 const mode = process.argv[2];
 if (mode !== 'local' && mode !== 'devnet') {
@@ -424,6 +438,94 @@ async function main() {
     `${phasedGot} lamports`,
   );
 
+  // ---- a drop of three random pictures, 1, 2 and 3 of them: no claim until they are all added, which
+  // takes two batches; then claimed out in claims of one and of several, each NFT named after its picture
+  const colours: PictureInput[] = [{ name: 'Red', supply: 1 }, { name: 'Green', supply: 2 }, { name: 'Blue', supply: 3 }];
+  // the buyer's six NFTs more cost about 0.02 SOL
+  await client.sendTransaction([getTransferSolInstruction({ source: payer, destination: buyer.address, amount: lamports(25_000_000n) })]);
+  const randomKey = await generateKeyPairSigner();
+  await client.sendTransaction(
+    await openDropInstructions({
+      program,
+      drop: randomKey,
+      payer,
+      treasury: treasury.address,
+      cap: 6n,
+      price: 1_000n,
+      namePrefix: 'Colours #',
+      uriPrefix: 'https://example.com/colours/',
+      collectionName: 'Colours',
+      collectionUri: 'https://example.com/colours/collection.json',
+      dropRent,
+      pictureCount: 3,
+      picturesRent: BigInt(await client.getMinimumBalance(Number(picturesSize(3)))),
+    }),
+  );
+  const random = randomKey.address;
+  const picsAddress = await picturesAddress(program, random);
+  const readPictures = async () => {
+    const account = await data(picsAddress);
+    return account && account.owner === program ? decodePictures(account.data) : undefined;
+  };
+  let randomState = await readDrop(random);
+  let pics = await readPictures();
+  check(
+    'a drop of three pictures opens, with its pictures account empty and the payer as who adds them',
+    randomState.pictures === 3 && randomState.cap === 6n && pics?.count === 3 && pics.loaded === 0 && pics.sum === 0n && pics.loader === payer.address,
+    random,
+  );
+  const claimOn = async (k: number) => {
+    const assets = await Promise.all(Array.from({ length: k }, () => generateKeyPairSigner()));
+    return { assets, instructions: await claimInstructions({ program, drop: random, state: randomState, buyer, asset: assets[0]!, moreAssets: assets.slice(1) }) };
+  };
+  await refusedWith('a claim before its pictures are added is refused', 6009, (await claimOn(1)).instructions);
+  // the first batch by hand, of one picture; then the rest, as the library batches them
+  await client.sendTransaction([addPicturesInstruction(program, random, picsAddress, payer, 0, colours.slice(0, 1))]);
+  pics = await readPictures();
+  check('a first batch adds one picture', pics?.loaded === 1 && pics.added[0]?.name === 'Red' && pics.added[0]?.supply === 1 && pics.sum === 1n);
+  await refusedWith('a claim with one of the three added is refused', 6009, (await claimOn(1)).instructions);
+  const rest = await addPicturesInstructions({ program, drop: random, loader: payer, pictures: colours, from: pics?.loaded ?? 0 });
+  for (const batch of rest) await client.sendTransaction([batch]);
+  pics = await readPictures();
+  check(
+    'the second batch adds the other two: all three, 1, 2 and 3 of them',
+    rest.length === 1 && pics?.loaded === 3 && pics.sum === 6n && pics.added.map((p) => `${p.name} ${p.supply} ${p.minted}`).join() === 'Red 1 0,Green 2 0,Blue 3 0',
+  );
+  // claims of 1, 3 and 2: every NFT is one of the pictures, its name the picture's and its number
+  const names: string[] = [];
+  let named = true;
+  for (const k of [1, 3, 2]) {
+    randomState = await readDrop(random);
+    const before = randomState.minted;
+    const { assets, instructions } = await claimOn(k);
+    await client.sendTransaction(instructions);
+    for (const [j, asset] of assets.entries()) {
+      const nft = decodeAsset((await data(asset.address))!.data);
+      const i = nft ? pictureOf(randomState, nft.uri) : undefined;
+      named &&= nft !== undefined && i !== undefined && nft.name === `${colours[i]!.name} #${before + 1n + BigInt(j)}` && nft.owner === buyer.address;
+      names.push(nft?.name ?? '?');
+    }
+    if (k === 1) {
+      // a claim with another program's instruction in its transaction: a wallet that adds its own
+      randomState = await readDrop(random);
+      const memo: Instruction = { programAddress: MEMO, data: new TextEncoder().encode('a wallet’s own instruction') };
+      await refusedWith('a claim with a Memo instruction added to its transaction is refused', 6010, [...(await claimOn(1)).instructions, memo]);
+    }
+  }
+  randomState = await readDrop(random);
+  pics = await readPictures();
+  const count = (name: string) => names.filter((n) => n.startsWith(`${name} #`)).length;
+  check('claims of 1, 3 and 2 mint six NFTs, each named after a picture and numbered 1 to 6', named && names.length === 6 && randomState.minted === 6n, names.join(', '));
+  check(
+    'one Red, two Green and three Blue, by their names and by the pictures account',
+    count('Red') === 1 && count('Green') === 2 && count('Blue') === 3 && pics?.added.map((p) => p.minted).join() === '1,2,3',
+  );
+  await refusedWith('a seventh claim is refused: sold out', 6001, (await claimOn(1)).instructions);
+  // how many one claim may ask for: as many as fit in a transaction (all five, without an allowlist)
+  const fits = await mostThatFit(program, random, randomState, buyer, 5);
+  const five = await claimOn(5);
+  check('a claim of five on a drop of random pictures fits in one transaction', fits === 5 && transactionSize(buyer, five.instructions) <= TRANSACTION_LIMIT, `${transactionSize(buyer, five.instructions)} bytes of ${TRANSACTION_LIMIT}`);
+
   // on devnet, the test's own wallets hand back what they have left to the wallet that paid for them
   if (mode === 'devnet') {
     for (const wallet of [buyer, treasury, partner]) {
@@ -436,7 +538,7 @@ async function main() {
 
   console.log(`\n${passed} passed, ${failed} failed`);
   if (mode === 'devnet') {
-    console.log(`\nthe drops: ${drop} and ${limited}\nthe NFTs: ${asset1.address}, ${asset2.address}, ${first.address}`);
+    console.log(`\nthe drops: ${drop}, ${limited} and ${random}\nthe NFTs: ${asset1.address}, ${asset2.address}, ${first.address}`);
   }
   process.exit(failed === 0 ? 0 : 1);
 }

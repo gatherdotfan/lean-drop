@@ -121,17 +121,17 @@ assets' addresses, less what it paid the treasuries that are not itself for each
 they now hold; and the `i`th of them holding the cost of the NFT numbered `i + 1` past what the drop
 had minted in `u` (`nftCost`). By induction over the steps, each of which is
 `LeanDrop.VerifyReady.payAndMint_made_of`. -/
-theorem Kept.made {r : UInt64} {s : SvmState} {c : ClaimAccounts} {sp : Splits} {rd : Ptr}
+theorem Kept.made {r : UInt64} {s : SvmState} {c : ClaimAccounts} {sp : Splits} {pp : Pictures} {rd : Ptr}
     {price cap limit : UInt64} {xs : List AccountView}
     (hP : Placed s c sp rd limit xs) (hsm : SystemModelled s)
     (hsys : IsSystem s (AccountView.keyPtr c.sysProg))
     (hcore : IsCore s (AccountView.keyPtr c.coreProg))
-    (hkl : CallsKeepLengths s c) (hl : Lengths s (AccountView.dataPtr c.drop))
+    (hkl : CallsKeepLengths s c) (hl : Lengths s (AccountView.dataPtr c.drop)) (hpp : pp.count = 0)
     (hcm : CoreModelled r s)
     (hdist : ¬ SameKey s (AccountView.keyPtr c.auth) (AccountView.keyPtr c.buyer))
     (hfits : CollectionFits s c.collection) :
     ∀ (rest : List AccountView) (u u' : SvmState), rest <:+ xs → Kept s u c sp rest →
-      Mints c sp rd price cap limit rest u u' →
+      Mints c sp pp rd price cap limit rest u u' →
       (∀ x : UInt64, c.collection.toNat + 80 ≤ x.toNat →
         x.toNat < c.collection.toNat + 88 + lenOf s c.collection →
         (x.toNat < (collCounts s (AccountView.dataPtr c.collection)).toNat ∨
@@ -161,7 +161,7 @@ theorem Kept.made {r : UInt64} {s : SvmState} {c : ClaimAccounts} {sp : Splits} 
     | cons hstep hrest =>
       rename_i t1
       obtain ⟨hK', -, hnum', -, -, -, t, u1, number, newCollected, hpm, Lt, hroomT, hstkT, hlt, -,
-        hsysT, hhT, -, htu, hu', hnum⟩ := Kept.step hP hsuf hK (Or.inl hsm) hsys hcore hkl hl hstep
+        hsysT, hhT, -, htu, hu', hnum⟩ := Kept.step hP hsuf hK (Or.inl hsm) hsys hcore hkl hl hstep hpp
       have hax : a ∈ xs := hsuf.subset (List.mem_cons_self ..)
       obtain ⟨g1, g2, g3, g4, g5, -, -⟩ := hP.extras.after a hax
       have L1 := hP.layout
@@ -218,7 +218,7 @@ theorem Kept.made {r : UInt64} {s : SvmState} {c : ClaimAccounts} {sp : Splits} 
       obtain ⟨hfitsT, hccT⟩ := CollectionFits.of_frame (t := t) hfits (by omega) hcollT
       have hcw := hfits.counts_within (by omega)
       obtain ⟨-, -, -, F, hbuy, -, -, -, -, hm1, hh1, hlamA, -, -, -⟩ :=
-        payAndMint_made_of (r := r) hpm Lt hroomT hstkT hlt (hsm.of_handler hhT)
+        payAndMint_made_of (hpp := hpp) (r := r) hpm Lt hroomT hstkT hlt (hsm.of_handler hhT)
           (hcm.of_handler hhT) hsysT hcoreT hdistT hfitsT
       dsimp only at F hbuy hm1 hh1 hlamA
       rw [hccT] at F hm1 hh1
@@ -258,7 +258,7 @@ theorem Kept.made {r : UInt64} {s : SvmState} {c : ClaimAccounts} {sp : Splits} 
       have hpair : ∀ A ∈ rest, a.toNat + lenOf s a + 10336 ≤ A.toNat := by
         have hp := hP.extras.apart.sublist hsuf.sublist
         exact fun A hA => List.rel_of_pairwise_cons hp hA
-      obtain ⟨n1, -⟩ := VerifyNft.Kept.nfts hP (Or.inl hsm) hsys hcore hkl hl rest t1 u'
+      obtain ⟨n1, -⟩ := VerifyNft.Kept.nfts hP (Or.inl hsm) hsys hcore hkl hl hpp rest t1 u'
         (List.IsSuffix.trans (List.suffix_cons a rest) hsuf) hK' hrest
       have hlamA' : u'.readU64 (a + ABI.accLamportsOffset) = t1.readU64 (a + ABI.accLamportsOffset) :=
         lamports_congr (by omega) fun x h1 h2 =>
@@ -363,7 +363,7 @@ theorem _root_.LeanDrop.VerifyCore.claim_mints_where_the_authority_is_not_the_bu
     (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : UInt64) (s s' : SvmState)
     (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧ ∀ sp : Splits, SplitChecked s c sp →
-      (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) →
+      (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → NoPictures s c →
         (n = fixedOf s c ∨ (1 ≤ (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toNat ∧
           (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toNat ≤ 4)) →
         SystemModelled s → CoreModelled r s →
@@ -376,16 +376,17 @@ theorem _root_.LeanDrop.VerifyCore.claim_mints_where_the_authority_is_not_the_bu
   obtain rfl := claimChecked_unique hc hc1
   obtain ⟨c2, hc2, hmoves⟩ := VerifyPayment.claim_moves_the_lamports a0 n progId ixPtr ixLen s s' h
   obtain rfl := claimChecked_unique hc hc2
-  refine ⟨c, hc, fun sp hsp hs hl hmany hsm hcm hdist hfits => ?_⟩
+  refine ⟨c, hc, fun sp hsp hs hl hnp hmany hsm hcm hdist hfits => ?_⟩
   have hMS : ManySetting s c n := by
     by_cases h1 : n = fixedOf s c
     · exact Or.inl h1
     · rcases hmany with h2 | hsplit
       · exact absurd h2 h1
       · exact Or.inr ⟨hsplit.1, hsplit.2, hfits, callsKeepLengths_of_model hcm hdist⟩
-  obtain ⟨t, s3, s7, number, newCollected, xs, rd, hpm, Lt, hroomT, hstkT, hlt, wh, hup, -, -,
-    hstep, hm7, -, h7, -, -, hlen, hfew, hmints, hrcp, hmore⟩ := hrun sp hsp hs hl hMS (Or.inl hsm)
-  obtain ⟨ys, hys, -, hEC, hall⟩ := hnfts sp hsp hs hl hMS (Or.inl hsm)
+  obtain ⟨pp, t, s3, s7, number, newCollected, xs, rd, hpp0, hpm, Lt, hroomT, hstkT, hlt, wh, hup, -, -,
+    hstep, hm7, -, h7, -, -, hlen, hfew, hmints, hrcp, hmore⟩ := hrun sp hsp hs hl hnp hMS (Or.inl hsm)
+  have hpp := hpp0 hnp
+  obtain ⟨ys, hys, -, hEC, hall⟩ := hnfts sp hsp hs hl hnp hMS (Or.inl hsm)
   have hyx : ys = xs := by
     by_cases hx0 : xs = []
     · subst hx0
@@ -393,7 +394,7 @@ theorem _root_.LeanDrop.VerifyCore.claim_mints_where_the_authority_is_not_the_bu
     · exact (hEC fun hy => hx0 (List.length_eq_zero_iff.mp (by rw [hlen, ← hys, hy]; rfl))).unique
         (hmore hx0).1
   subst ys
-  have hmv := hmoves sp hsp hs hl hMS hsm
+  have hmv := hmoves sp hsp hs hl hnp hMS hsm
   dsimp only at hmv
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, T1, T2, T3, T4, -⟩ := hmv
   rw [← hlen] at T1 T2 T3 T4
@@ -425,7 +426,7 @@ theorem _root_.LeanDrop.VerifyCore.claim_mints_where_the_authority_is_not_the_bu
   obtain ⟨hfitsT, hccT⟩ := CollectionFits.of_frame (t := t) hfits (by omega)
     fun x h1 h2 _ => hup x (by omega)
   obtain ⟨-, -, -, -, hbuy, -, -, -, -, hm1, hh1, hlamA, hW, hC, wauth, F1⟩ :=
-    payAndMint_made_of (r := r) hpm Lt hroomT hstkT hlt (hsm.of_handler wh) (hcm.of_handler wh)
+    payAndMint_made_of (hpp := hpp) (r := r) hpm Lt hroomT hstkT hlt (hsm.of_handler wh) (hcm.of_handler wh)
       hsysT hcoreT hdistT hfitsT
   obtain ⟨wl, wsys⟩ := hW
   obtain ⟨wcore, wkind⟩ := hC
@@ -497,9 +498,9 @@ theorem _root_.LeanDrop.VerifyCore.claim_mints_where_the_authority_is_not_the_bu
       exact ⟨fun _ _ => rfl, fun _ _ _ => rfl, by simp, by simp, by simp,
         fun i hi => absurd hi (Nat.not_lt_zero _)⟩
     · obtain ⟨-, hP, hK, hkl, -, -⟩ := hmore hx0
-      obtain ⟨E, k2, k3, k4, k5⟩ := Kept.made hP hsm hc.system hc.core hkl hl hcm hdist hfits xs s7 s'
+      obtain ⟨E, k2, k3, k4, k5⟩ := Kept.made hP hsm hc.system hc.core hkl hl hpp hcm hdist hfits xs s7 s'
         (List.suffix_refl xs) hK hmints hcoll7
-      obtain ⟨A1, -⟩ := VerifyNft.Kept.nfts hP (Or.inl hsm) hc.system hc.core hkl hl xs s7 s'
+      obtain ⟨A1, -⟩ := VerifyNft.Kept.nfts hP (Or.inl hsm) hc.system hc.core hkl hl hpp xs s7 s'
         (List.suffix_refl xs) hK hmints
       have hsum : (xs.map fun A => (s7.readU64 (A + ABI.accLamportsOffset)).toNat)
           = (xs.map fun A => (s.readU64 (A + ABI.accLamportsOffset)).toNat) :=
@@ -625,7 +626,7 @@ theorem _root_.LeanDrop.VerifyCore.claim_mints (r : UInt64) (a0 : AccountView) (
     (progId ixPtr : Ptr) (ixLen : UInt64) (s s' : SvmState)
     (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧ ∀ sp : Splits, SplitChecked s c sp →
-      (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) →
+      (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → NoPictures s c →
         (n = fixedOf s c ∨ (1 ≤ (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toNat ∧
           (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toNat ≤ 4)) → SystemModelled s →
         CoreModelled r s → DistinctAccounts s a0 8 → CollectionFits s c.collection →
@@ -633,8 +634,8 @@ theorem _root_.LeanDrop.VerifyCore.claim_mints (r : UInt64) (a0 : AccountView) (
           (xs ≠ [] → ExtrasChecked s c n xs) ∧ Minted r s s' c sp xs) := by
   obtain ⟨c, hc, hmints⟩ :=
     claim_mints_where_the_authority_is_not_the_buyer r a0 n progId ixPtr ixLen s s' h
-  exact ⟨c, hc, fun sp hsp hs hl hmany hsys hcorem hdist hfits =>
-    hmints sp hsp hs hl hmany hsys hcorem (hc.authority_is_not_the_buyer hdist) hfits⟩
+  exact ⟨c, hc, fun sp hsp hs hl hnp hmany hsys hcorem hdist hfits =>
+    hmints sp hsp hs hl hnp hmany hsys hcorem (hc.authority_is_not_the_buyer hdist) hfits⟩
 
 /-- **A claim, end to end, with Core as modelled.** On the machine a claim runs on (`Setting`), on a
 drop whose lengths are a drop's (`Lengths`) and whose split is one it can pay (`DropSplit`), with the
@@ -684,15 +685,15 @@ theorem _root_.LeanDrop.VerifyCore.claim_makes_the_nft (r : UInt64) (a0 : Accoun
     (progId ixPtr : Ptr) (ixLen : UInt64) (s s' : SvmState)
     (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧ ∀ sp : Splits, SplitChecked s c sp →
-      (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → SystemModelled s →
+      (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → NoPictures s c → SystemModelled s →
         CoreModelled r s → DistinctAccounts s a0 8 →
         CollectionFits s c.collection → DropSplit s (AccountView.dataPtr c.drop) →
         NoneIsBuyer s c sp →
         ∃ xs : List AccountView, xs.length = (n - fixedOf s c).toNat ∧
           (xs ≠ [] → ExtrasChecked s c n xs) ∧ Claimed r s s' c sp xs) := by
   obtain ⟨c, hc, hmints⟩ := claim_mints r a0 n progId ixPtr ixLen s s' h
-  refine ⟨c, hc, fun sp hsp hs hl hsys hcorem hdist hfits hsplit hne => ?_⟩
-  obtain ⟨xs, hlen, hEC, M⟩ := hmints sp hsp hs hl (Or.inr ⟨hsplit.split.1, hsplit.split.2.1⟩) hsys hcorem
+  refine ⟨c, hc, fun sp hsp hs hl hnp hsys hcorem hdist hfits hsplit hne => ?_⟩
+  obtain ⟨xs, hlen, hEC, M⟩ := hmints sp hsp hs hl hnp (Or.inr ⟨hsplit.split.1, hsplit.split.2.1⟩) hsys hcorem
     hdist hfits
   exact ⟨xs, hlen, hEC, M.claimed hsplit hsp hne⟩
 
@@ -719,7 +720,7 @@ theorem _root_.LeanDrop.VerifyCore.claim_mints_and_pays_the_split (r : UInt64) (
     (n : UInt64) (progId ixPtr : Ptr) (ixLen : UInt64) (s s' : SvmState)
     (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧ ∀ sp : Splits, SplitChecked s c sp →
-      (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → SystemModelled s →
+      (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → NoPictures s c → SystemModelled s →
         CoreModelled r s → DistinctAccounts s a0 8 → CollectionFits s c.collection →
         DropSplit s (AccountView.dataPtr c.drop) →
         let d := AccountView.dataPtr c.drop
@@ -763,14 +764,14 @@ theorem _root_.LeanDrop.VerifyCore.claim_mints_and_pays_the_split (r : UInt64) (
   obtain ⟨c, hc, hmints⟩ := claim_mints r a0 n progId ixPtr ixLen s s' h
   obtain ⟨c', hc', hcounts⟩ := claim_is_k_steps a0 n progId ixPtr ixLen s s' h
   obtain rfl := claimChecked_unique hc hc'
-  refine ⟨c, hc, fun sp hsp hs hl hsys hcorem hdist hfits hsplit => ?_⟩
-  obtain ⟨xs, hlen, hEC, M⟩ := hmints sp hsp hs hl (Or.inr ⟨hsplit.split.1, hsplit.split.2.1⟩) hsys hcorem
+  refine ⟨c, hc, fun sp hsp hs hl hnp hsys hcorem hdist hfits hsplit => ?_⟩
+  obtain ⟨xs, hlen, hEC, M⟩ := hmints sp hsp hs hl hnp (Or.inr ⟨hsplit.split.1, hsplit.split.2.1⟩) hsys hcorem
     hdist hfits
   obtain ⟨a1, a2, a3, a4, asum, u2, u3, u4⟩ := hsplit.amounts
     (VerifyWindow.priceNow s (AccountView.dataPtr c.drop))
   have hMS := manySetting_of_model (n := n) (Or.inr ⟨hsplit.split.1, hsplit.split.2.1⟩) hcorem
     (hc.authority_is_not_the_buyer hdist) hfits
-  obtain ⟨-, -, -, -, -, hcol⟩ := hcounts sp hsp hs hl hMS (Or.inl hsys)
+  obtain ⟨-, -, -, -, -, hcol⟩ := hcounts sp hsp hs hl hnp hMS (Or.inl hsys)
   obtain ⟨o2, o3, o4⟩ := M.others_lamports
   rw [← hlen] at hcol ⊢
   exact ⟨a1, a2, a3, a4, asum, u2, u3, u4, M.treasury_lamports, fun _ => o2, fun _ => o3,
@@ -796,7 +797,7 @@ theorem _root_.LeanDrop.VerifyCore.claim_counts_with_the_collection (r : UInt64)
     (n : UInt64) (progId ixPtr : Ptr) (ixLen : UInt64) (s s' : SvmState)
     (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧ ∀ sp : Splits, SplitChecked s c sp →
-      (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) →
+      (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → NoPictures s c →
         (n = fixedOf s c ∨ (1 ≤ (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toNat ∧
           (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toNat ≤ 4)) → SystemModelled s →
         CoreModelled r s → DistinctAccounts s a0 8 →
@@ -816,8 +817,8 @@ theorem _root_.LeanDrop.VerifyCore.claim_counts_with_the_collection (r : UInt64)
   obtain ⟨c, hc, hmade⟩ := claim_mints r a0 n progId ixPtr ixLen s s' h
   obtain ⟨c', hc', hcounts⟩ := claim_is_k_steps a0 n progId ixPtr ixLen s s' h
   obtain rfl := claimChecked_unique hc hc'
-  refine ⟨c, hc, fun sp hsp hs hl hmany hsys hcm hdist hfits => ?_⟩
-  obtain ⟨xs, hlen, -, M⟩ := hmade sp hsp hs hl hmany hsys hcm hdist hfits
+  refine ⟨c, hc, fun sp hsp hs hl hnp hmany hsys hcm hdist hfits => ?_⟩
+  obtain ⟨xs, hlen, -, M⟩ := hmade sp hsp hs hl hnp hmany hsys hcm hdist hfits
   have L := layout hc hsp hs
   have l2 := L.auth
   have l5 := L.asset
@@ -825,7 +826,7 @@ theorem _root_.LeanDrop.VerifyCore.claim_counts_with_the_collection (r : UInt64)
   have hlt' := c.asset.toNat_lt
   have hd := dataPtr_toNat (A := c.drop) (by omega)
   have hMS := manySetting_of_model hmany hcm (hc.authority_is_not_the_buyer hdist) hfits
-  obtain ⟨-, -, -, hmint, -, -⟩ := hcounts sp hsp hs hl hMS (Or.inl hsys)
+  obtain ⟨-, -, -, hmint, -, -⟩ := hcounts sp hsp hs hl hnp hMS (Or.inl hsys)
   obtain ⟨hfits', hcnt'⟩ := CollectionFits.of_frame (t := s') hfits (by omega)
     fun x h1 h2 h3 => M.collection_rest x (by omega) h2 h3
   have hm := M.minted
@@ -849,15 +850,16 @@ drop's two counts. This is `LeanDrop.VerifyReady.claim_goes_through` and
 theorem _root_.LeanDrop.VerifyReady.good_claim_mints (r : UInt64) (s : SvmState) (a0 : AccountView)
     (n : UInt64) (progId ixPtr : Ptr) (ixLen : UInt64)
     (hsys : SystemModelled s) (hcore : CoreModelled r s)
-    (hready : Ready.claimReady r s a0 n progId ixPtr ixLen = true) :
+    (hready : Ready.claimReady r s a0 n progId ixPtr ixLen = true)
+    (hnp : ∀ c : ClaimAccounts, ClaimChecked s a0 progId c → NoPictures s c) :
     ∃ (s' : SvmState) (c : ClaimAccounts) (sp : Splits) (xs : List AccountView),
       claim a0 n progId ixPtr ixLen s = .ok () s' ∧
       ClaimChecked s a0 progId c ∧ SplitChecked s c sp ∧ xs.length = (n - fixedOf s c).toNat ∧
       Minted r s s' c sp xs := by
-  obtain ⟨s', h⟩ := claim_goes_through r s a0 n progId ixPtr ixLen hsys hcore hready
+  obtain ⟨s', h⟩ := claim_goes_through r s a0 n progId ixPtr ixLen hsys hcore hready hnp
   obtain ⟨c, hc, hm⟩ := claim_mints r a0 n progId ixPtr ixLen s s' h
-  obtain ⟨c', sp, _, _, _, _, _, _, _, _, ys, _, hc', _, _, _, _, _, _, _, _, _, _, hsp, hs, hl, W,
-    g7, _, _, _, _, _, _, _, _, _, hdisR, _, _, _, _, hfn, _⟩ := ready_parts hready
+  obtain ⟨c', sp, _, _, _, _, _, _, _, _, ys, _, hc', _, _, _, _, _, _, _, _, _, _, _, hsp, hs, hl, W,
+    g7, _, _, _, _, _, _, _, _, _, hdisR, _, _, _, _, hfn, _⟩ := ready_parts hready hnp
   obtain rfl := claimChecked_unique hc hc'
   have hdis := ready_distinct hc hs hdisR
   have hmany : n = fixedOf s c ∨ (1 ≤ (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toNat ∧
@@ -873,7 +875,7 @@ theorem _root_.LeanDrop.VerifyReady.good_claim_mints (r : UInt64) (s : SvmState)
       rcases g7 with h0 | h0
       · exact absurd h0 hx0
       · exact ⟨h0.1, h0.2⟩
-  obtain ⟨xs, hlen, -, M⟩ := hm sp hsp hs hl hmany hsys hcore hdis W.fits
+  obtain ⟨xs, hlen, -, M⟩ := hm sp hsp hs hl (hnp c hc) hmany hsys hcore hdis W.fits
   exact ⟨s', c, sp, xs, h, hc, hsp, hlen, M⟩
 
 /-- **And it leaves the NFT**: the claim on the written-out state of `LeanDrop.VerifyReady`, a claim of
@@ -885,6 +887,7 @@ theorem _root_.LeanDrop.VerifyReady.a_claim_mints :
   obtain ⟨s', c, sp, xs, h, hc, hsp, hlen, hm⟩ := good_claim_mints 6960 goodMachine 17179869192 8
     17179952505 17179952504 1 (modelled_with_handler 6960 goodMachine).1
     (modelled_with_handler 6960 goodMachine).2 the_good_claim_is_ready
+    (noPics_of_drop (d := 17179879528) rfl (by decide +kernel))
   -- a claim of one NFT: the drop, the second entry, has no limit per wallet and one treasury
   have hf : Follows goodMachine 17179869192 17179879528 := rfl
   have hdrop : c.drop = 17179879528 := (hc.buyer.1 ▸ hc.drop.1).unique hf

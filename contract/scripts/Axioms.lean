@@ -9,6 +9,9 @@ import LeanDrop.VerifyNames
 import LeanDrop.VerifyReceipts
 import LeanDrop.VerifyWindow
 import LeanDrop.VerifyAllowlist
+import LeanDrop.VerifyPictures
+import LeanDrop.VerifyDraw
+import LeanDrop.VerifyAddPictures
 import LeanDrop.VerifyFrame
 import LeanDrop.VerifyPayment
 import LeanDrop.VerifyHandBack
@@ -24,6 +27,8 @@ import LeanDrop.VerifyNft
 import LeanDrop.VerifyLife
 import LeanDrop.VerifyReady
 import LeanDrop.VerifyMany
+import LeanDrop.VerifyRandom
+import LeanDrop.VerifyPictureMint
 -- What each theorem rests on: Lean's own axioms at most, and no `sorryAx` anywhere.
 -- The model (LeanDrop.Math): any sequence of claims on a drop
 #print axioms LeanDrop.Math.claim_sound
@@ -513,7 +518,7 @@ import LeanDrop.VerifyMany
 #print axioms LeanDrop.VerifyText.text_uri
 #print axioms LeanDrop.VerifyText.nftName_text
 #print axioms LeanDrop.VerifyText.nftUri_text
-#print axioms LeanDrop.VerifyText.openChecked_unique
+#print axioms LeanDrop.VerifyChecks.openChecked_unique
 #print axioms LeanDrop.VerifyText.openDrop_records_prefixes
 #print axioms LeanDrop.VerifyText.coreCreateCollectionSigned_keeps
 #print axioms LeanDrop.VerifyText.openDrop_keeps_its_data
@@ -897,3 +902,81 @@ import LeanDrop.VerifyMany
 #print axioms LeanDrop.VerifyWrites.claim_of_parts
 #print axioms LeanDrop.VerifyWrites.openDrop_records_phases
 #print axioms LeanDrop.VerifyWrites.whenP_ok
+-- Drops of pictures: the checks, the draw, adding pictures, and a claim on such a drop
+#print axioms LeanDrop.VerifyAddPictures.addLoop_ok
+#print axioms LeanDrop.VerifyAddPictures.addLoop_step
+#print axioms LeanDrop.VerifyAddPictures.addLoop_zero
+#print axioms LeanDrop.VerifyAddPictures.addPictures_after_all
+#print axioms LeanDrop.VerifyAddPictures.addPictures_keeps_the_drop
+#print axioms LeanDrop.VerifyAddPictures.addPictures_keeps_the_sum
+#print axioms LeanDrop.VerifyAddPictures.addPictures_ok
+#print axioms LeanDrop.VerifyAddPictures.added_congr
+#print axioms LeanDrop.VerifyAddPictures.memcpyLoop_handler'
+#print axioms LeanDrop.VerifyAddPictures.memcpy_handler'
+#print axioms LeanDrop.VerifyAddPictures.sameKey_congr'
+#print axioms LeanDrop.VerifyAddPictures.supplySum_append
+#print axioms LeanDrop.VerifyAddPictures.supplySum_congr
+#print axioms LeanDrop.VerifyAllowlist.Took.mono
+#print axioms LeanDrop.VerifyChecks.Follows.eq_nextOf
+#print axioms LeanDrop.VerifyChecks.follows_nextOf
+#print axioms LeanDrop.VerifyChecks.openChecked_unique
+#print axioms LeanDrop.VerifyChecks.openPictures_checks
+#print axioms LeanDrop.VerifyCore.OpenCallSetting.pics_after
+#print axioms LeanDrop.VerifyDraw.drawPicture_ok
+#print axioms LeanDrop.VerifyDraw.drawPicture_one_fewer
+#print axioms LeanDrop.VerifyDraw.entry_succ
+#print axioms LeanDrop.VerifyDraw.entry_toNat
+#print axioms LeanDrop.VerifyDraw.entry_zero
+#print axioms LeanDrop.VerifyDraw.leftSum_congr
+#print axioms LeanDrop.VerifyDraw.leftSum_one_fewer
+#print axioms LeanDrop.VerifyDraw.left_toNat
+#print axioms LeanDrop.VerifyDraw.pickLoop_ok
+#print axioms LeanDrop.VerifyDraw.pickLoop_step
+#print axioms LeanDrop.VerifyDraw.pickLoop_zero
+#print axioms LeanDrop.VerifyFrame.fixedEntry_bounds
+#print axioms LeanDrop.VerifyPictures.TookC.mono
+#print axioms LeanDrop.VerifyPictures.TookC.refl
+#print axioms LeanDrop.VerifyPictures.TookC.trans
+#print axioms LeanDrop.VerifyPictures.aloneLoop_ok
+#print axioms LeanDrop.VerifyPictures.aloneLoop_step
+#print axioms LeanDrop.VerifyPictures.aloneRule_ok
+#print axioms LeanDrop.VerifyPictures.isPicturesKey_frame
+#print axioms LeanDrop.VerifyPictures.isSystemKey_ok
+#print axioms LeanDrop.VerifyPictures.isSystemKey_true
+#print axioms LeanDrop.VerifyPictures.keyIs_ok
+#print axioms LeanDrop.VerifyPictures.keyIs_true
+#print axioms LeanDrop.VerifyPictures.openChecks_took
+#print axioms LeanDrop.VerifyPictures.openPictures_ok
+#print axioms LeanDrop.VerifyPictures.pictureRule_frame
+#print axioms LeanDrop.VerifyPictures.pictureRule_run
+#print axioms LeanDrop.VerifyPictures.priceNow_of_took
+#print axioms LeanDrop.VerifyPictures.sha256_clock
+#print axioms LeanDrop.VerifyPictures.storeU32_clock
+#print axioms LeanDrop.VerifyPictures.storeU64_clock
+#print axioms LeanDrop.VerifyPictures.storeU8_clock
+#print axioms LeanDrop.VerifyPictures.writeBytes_clock
+#print axioms LeanDrop.VerifyPictures.writeU32_clock
+#print axioms LeanDrop.VerifyPictures.writeU64_clock
+#print axioms LeanDrop.VerifyPictures.writeU8_clock
+#print axioms LeanDrop.VerifyRandom.claim_checks_its_pictures
+#print axioms LeanDrop.VerifyRandom.claim_waits_for_every_picture
+#print axioms LeanDrop.VerifyReady.draws_noPics
+#print axioms LeanDrop.VerifyReady.noPics_of_drop
+#print axioms LeanDrop.VerifyText.openEnd_apart
+#print axioms LeanDrop.VerifyText.openEnd_apart_ix
+#print axioms LeanDrop.VerifyText.openEnd_facts
+#print axioms LeanDrop.VerifyWrites.openDrop_records_pictures
+#print axioms LeanDrop.VerifyWrites.picsHeader_touch
+#print axioms LeanDrop.VerifyWrites.pictureRule_prev
+#print axioms LeanDrop.VerifyWrites.pictureRule_reads
+#print axioms LeanDrop.VerifyWrites.when5_ok
+#print axioms LeanDrop.VerifyAddPictures.leftSum_of_added
+#print axioms LeanDrop.VerifyAddPictures.addPictures_sets_what_is_left
+-- A claim on a drop of pictures: its NFT's data, its draw, and the count of its picture
+#print axioms LeanDrop.VerifyFrame.PicturesFound.none
+#print axioms LeanDrop.VerifyPictureMint.claim_counts_its_picture
+#print axioms LeanDrop.VerifyPictureMint.claim_keeps_what_is_left
+#print axioms LeanDrop.VerifyPictureMint.claim_names_its_picture
+#print axioms LeanDrop.VerifyPictureMint.mint_keeps_pics
+#print axioms LeanDrop.VerifyPictureMint.mint_run_pics
+#print axioms LeanDrop.VerifyPictureMint.payAndMint_call_pics

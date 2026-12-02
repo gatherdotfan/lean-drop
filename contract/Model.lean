@@ -85,7 +85,7 @@ def run (input : ByteArray) (now rentPerByte : Nat) (regions : Array (Nat × Nat
   -- such a claim goes through under the two models; the test asks the real chain)
   let ready := match Input.parseIxOnly inputBase s with
     | .ok (n, a0, ix, progId) _ =>
-      ix.len >= 1 && s.readU8 ix.ptr == 1 && n >= 8 && n <= 16 &&
+      ix.len >= 1 && s.readU8 ix.ptr == 1 && n >= 8 && n <= 19 &&
         LeanDrop.Ready.claimReady rentPerByte.toUInt64 s a0 n progId ix.ptr ix.len
     | .err _ _ => false
   let (rc, s') := SolanaM.runEntry (LeanDrop.entrypoint inputBase) s

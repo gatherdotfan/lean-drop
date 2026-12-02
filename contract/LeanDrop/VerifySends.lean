@@ -1044,6 +1044,7 @@ structure BeforeCore (s : SvmState) (o : OpenArgs) (mem : UInt64 → UInt8) : Pr
     mem x = s.mem x
   swept : SystemModelled s → Swept s o mem
 
+set_option maxHeartbeats 4000000 in
 /-- **An opening, up to its call to Metaplex Core and after it**, with nothing assumed of any program:
 `LeanDrop.VerifyCore.openDrop_around_its_call` without its model of the System program. On the machine
 an opening runs on (`OpenSetting`), with the instruction's data after the whole of the payer's entry
@@ -1058,15 +1059,15 @@ call to Core (`coreCreateCollectionSigned`, from `t` to `t'`) with
 * the memory `BeforeCore`.
 
 And from `t'` to the end it wrote only the 560 bytes of the drop's data. -/
-theorem openDrop_to_its_call (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64)
-    (s s' : SvmState) (h : openDrop a0 progId ixPtr ixLen s = .ok () s') :
+theorem openDrop_to_its_call (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : UInt64)
+    (s s' : SvmState) (h : openDrop a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ o : OpenArgs, OpenChecked s a0 progId ixPtr ixLen o ∧
       (OpenSetting s o ixPtr → o.payer.toNat + 88 + lenOf s o.payer + 10240 ≤ ixPtr.toNat →
         ∃ (t t' : SvmState) (accs data dataLen : UInt64),
           coreCreateCollectionSigned accs data dataLen (AccountView.keyPtr o.drop)
             (s.readU8 (ixPtr + ixCollBump)) t = .ok () t' ∧
           t.cpiHandler = s.cpiHandler ∧
-          (s.stackSp.toNat ≤ t.stackSp.toNat + 952 ∧ t.stackSp.toNat + 40 = data.toNat ∧
+          (s.stackSp.toNat ≤ t.stackSp.toNat + 1040 ∧ t.stackSp.toNat + 40 = data.toNat ∧
             data.toNat + 352 ≤ s.stackSp.toNat) ∧
           (t.readU64 (accs + 0) = o.coreProg ∧ t.readU64 (accs + 8) = o.collection ∧
             t.readU64 (accs + 16) = o.authority ∧ t.readU64 (accs + 24) = o.payer ∧
@@ -1076,10 +1077,13 @@ theorem openDrop_to_its_call (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UI
           dataLen.toNat ≤ 349 ∧
           BeforeCore s o t.mem ∧
           (∀ x : UInt64, (x.toNat < (AccountView.dataPtr o.drop).toNat ∨
-            (AccountView.dataPtr o.drop).toNat + 560 ≤ x.toNat) → s'.mem x = t'.mem x)) := by
+            (AccountView.dataPtr o.drop).toNat + 560 ≤ x.toNat) →
+            (o.count = 0 ∨ ((AccountView.dataPtr o.pics).toNat + 64 ≤ 2 ^ 64 ∧
+              (x.toNat < (AccountView.dataPtr o.pics).toNat ∨
+                (AccountView.dataPtr o.pics).toNat + 64 ≤ x.toNat))) → s'.mem x = t'.mem x)) := by
   unfold openDrop at h
-  obtain ⟨o, s1, h1, h⟩ := bind_ok h
-  obtain ⟨rfl, ho⟩ := openChecks_ok _ _ _ _ _ _ _ h1
+  obtain ⟨o, s0, hch, h⟩ := bind_ok h
+  obtain ⟨-, ho⟩ := openChecks_ok _ _ _ _ _ _ _ _ hch
   obtain ⟨bump, s1, h1, h⟩ := bind_ok h
   obtain ⟨rfl, rfl⟩ := loadU8_ok h1
   obtain ⟨collBump, s1, h1, h⟩ := bind_ok h
@@ -1147,6 +1151,8 @@ theorem openDrop_to_its_call (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UI
   obtain ⟨_, d1, hL, h⟩ := bind_ok h
   obtain ⟨_, d2, hA, h⟩ := bind_ok h
   obtain ⟨_, d3, hB, h⟩ := bind_ok h
+  obtain ⟨_, sp8, hP8, h⟩ := bind_ok h
+  obtain ⟨sb, hpics, h⟩ := VerifyWrites.when5_ok h
   obtain ⟨_, d4, h3, h⟩ := bind_ok h
   obtain ⟨_, d5, h4, h⟩ := bind_ok h
   obtain ⟨_, d6, h5, h⟩ := bind_ok h
@@ -1157,7 +1163,10 @@ theorem openDrop_to_its_call (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UI
   have hul := ho.uri_fits
   -- from the call to the end, only the drop's 560 bytes are written
   have hafter : ∀ x : UInt64, (x.toNat < (AccountView.dataPtr o.drop).toNat ∨
-      (AccountView.dataPtr o.drop).toNat + 560 ≤ x.toNat) → s'.mem x = t.mem x := by
+      (AccountView.dataPtr o.drop).toNat + 560 ≤ x.toNat) →
+      (o.count = 0 ∨ ((AccountView.dataPtr o.pics).toNat + 64 ≤ 2 ^ 64 ∧
+        (x.toNat < (AccountView.dataPtr o.pics).toNat ∨
+          (AccountView.dataPtr o.pics).toNat + 64 ≤ x.toNat))) → s'.mem x = t.mem x := by
     have hdn := dataPtr_toNat (A := o.drop) (by omega)
     clear hcall hauth hcoll hsweep ha hcd ha2 w0 w1 w2 w3 w4
     generalize AccountView.dataPtr o.drop = d at *
@@ -1205,7 +1214,9 @@ theorem openDrop_to_its_call (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UI
           (by omega))).trans
         (storeU64_touch hB (by show _ ≤ (d + 280).toNat; aw) (by show (d + 280).toNat + 8 ≤ _; aw)
           (by omega))
-    have S2 : Touch d3 s' d.toNat (d.toNat + 560) :=
+    have S8 : Touch d3 sp8 d.toNat (d.toNat + 560) :=
+      storeU8_touch hP8 (by show _ ≤ (d + 553).toNat; aw) (by show (d + 553).toNat + 1 ≤ _; aw)
+    have S2 : Touch sb s' d.toNat (d.toNat + 560) :=
       ((((storeU64_touch h3 (by show _ ≤ (d + 0).toNat; aw) (by show (d + 0).toNat + 8 ≤ _; aw)
           (by omega)).trans
         (storeU64_touch h4 (by show _ ≤ (d + 16).toNat; aw) (by show (d + 16).toNat + 8 ≤ _; aw)
@@ -1216,7 +1227,18 @@ theorem openDrop_to_its_call (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UI
           (by omega))).trans
         (storeU64_touch h (by show _ ≤ (d + 40).toNat; aw) (by show (d + 40).toNat + 8 ≤ _; aw)
           (by omega))
-    exact ((W.trans S1).trans S2).frame
+    intro x hx hpx
+    have hP : sb.mem x = sp8.mem x := by
+      by_cases hc : (o.count != 0) = true
+      · rw [if_pos hc] at hpics
+        rcases hpx with h0 | ⟨hp64, hpx⟩
+        · exact absurd h0 (by simpa using hc)
+        · exact (VerifyWrites.picsHeader_touch hpics hp64).frame x hpx
+      · rw [if_neg hc] at hpics
+        obtain ⟨-, rfl⟩ := pure_ok' hpics
+        rfl
+    exact (S2.frame x hx).trans <| hP.trans <| (S8.frame x hx).trans <| (S1.frame x hx).trans
+      (W.frame x hx)
   clear hc1 hc2 hcr hc3 hm1 hm2 hb1 hb2 hb3 hL hA hB h3 h4 h5 h6 h
   -- where the accounts are: one after another, each ending before the next begins
   have z1 := hs.sizes o.collection (by simp)
@@ -1230,7 +1252,13 @@ theorem openDrop_to_its_call (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UI
   have b3 := follows_bounds ho.payer.1 ho.authority.2 (by omega)
   have b4 := follows_bounds ho.sysProg.1 ho.payer.2 (by omega)
   -- the checks of the authority's address and of the collection's write only to the stack
+  have TC0 := (VerifyPictures.openChecks_took hch (by omega)).1.took
+  have T0sp := TC0.sp_le
+  have T0sp' := TC0.sp_ge
   obtain ⟨asp, ah, afr⟩ := VerifyCollection.isDropAddress_twice_frame hauth hcoll (by omega)
+  replace ah := ah.trans TC0.handler
+  replace afr : ∀ x : UInt64, (x.toNat < s0.stackSp.toNat - 288 ∨ s.stackSp.toNat ≤ x.toNat) →
+      s1.mem x = s.mem x := fun x hx => (afr x (by omega)).trans (TC0.frame x (by omega))
   have hlam1 : ∀ A : UInt64, s.stackSp.toNat ≤ A.toNat → A.toNat + 80 ≤ 2 ^ 64 →
       s1.readU64 (A + ABI.accLamportsOffset) = s.readU64 (A + ABI.accLamportsOffset) :=
     fun A h1 h2 => lamports_congr h2 fun y hy _ => afr y (by omega)
@@ -1238,7 +1266,7 @@ theorem openDrop_to_its_call (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UI
       s1.readU64 (A + ABI.accDataLenOffset) = s.readU64 (A + ABI.accDataLenOffset) :=
     fun A h1 h2 => readU64_congr (a := A + 80) (by aw) fun y hy _ => afr y (by revert hy; aw)
   -- the sweep, if there is anything to sweep
-  have P : s2.stackSp.toNat ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ s2.stackSp.toNat + 560 ∧
+  have P : s2.stackSp.toNat ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ s2.stackSp.toNat + 648 ∧
       s2.cpiHandler = s.cpiHandler ∧ BeforeCore s o s2.mem := by
     have ec := hlam1 o.collection (by omega) (by omega)
     have ep := hlam1 o.payer (by omega) (by omega)
@@ -1326,6 +1354,17 @@ theorem openDrop_to_its_call (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UI
   have hlamT : ∀ A : UInt64, s.stackSp.toNat ≤ A.toNat → A.toNat + 80 ≤ 2 ^ 64 →
       t0.readU64 (A + ABI.accLamportsOffset) = s2.readU64 (A + ABI.accLamportsOffset) :=
     fun A h1 h2 => lamports_congr h2 fun y hy _ => hup y (by omega)
+  have eb : s0.readU8 (ixPtr + ixCollBump) = s.readU8 (ixPtr + ixCollBump) :=
+    TC0.readU8 (n := 88) ⟨by show (ixPtr + 40).toNat + 1 ≤ _; aw,
+      Or.inr (by show _ ≤ (ixPtr + 40).toNat; aw)⟩ (Nat.le_refl _)
+  rw [eb] at hcall
+  have er : s0.readU16 (ixPtr + ixRoyalty) = s.readU16 (ixPtr + ixRoyalty) := by
+    have e44 : (ixPtr + ixRoyalty).toNat = ixPtr.toNat + 44 := by show (ixPtr + 44).toNat = _; aw
+    have e45 : (ixPtr + ixRoyalty + 1).toNat = ixPtr.toNat + 45 := by
+      show (ixPtr + 44 + 1).toNat = _; aw
+    unfold SvmState.readU16
+    rw [TC0.frame (ixPtr + ixRoyalty) (by omega), TC0.frame (ixPtr + ixRoyalty + 1) (by omega)]
+  rw [er] at hbytes
   refine ⟨t0, t, accs, data, dataLen, hcall, ?_, ⟨?_, ?_, by omega⟩, ⟨r0, r1, r2, r3, r4⟩,
     hbt.trans hbytes, hlen349, ⟨fun x hx g1 g2 => ?_, fun hmodel => ?_⟩, hafter⟩
   · rw [T0.handler, hh5, hh4, hh3, hh2]
@@ -1366,15 +1405,18 @@ call asks (`asked`) is exactly:
 The addresses are the accounts' own, and the opening's data is its own, as they were in `s`.
 `openDrop_asks_for_its_authority` says what address the second account's is, and
 `openDrop_asks_for_its_collection` what address the first's is. -/
-theorem openDrop_sends (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (s s' : SvmState)
-    (h : openDrop a0 progId ixPtr ixLen s = .ok () s') :
+theorem openDrop_sends (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : UInt64) (s s' : SvmState)
+    (h : openDrop a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ o : OpenArgs, OpenChecked s a0 progId ixPtr ixLen o ∧
       (OpenSetting s o ixPtr → OpenCallSetting s o ixPtr →
         ∃ (mem mem' : UInt64 → UInt8) (inv : CpiInvocation),
           BeforeCore s o mem ∧
           Called s.cpiHandler mem inv mem' ∧
           (∀ x : UInt64, (x.toNat < (AccountView.dataPtr o.drop).toNat ∨
-            (AccountView.dataPtr o.drop).toNat + 560 ≤ x.toNat) → s'.mem x = mem' x) ∧
+            (AccountView.dataPtr o.drop).toNat + 560 ≤ x.toNat) →
+            (o.count = 0 ∨ ((AccountView.dataPtr o.pics).toNat + 64 ≤ 2 ^ 64 ∧
+              (x.toNat < (AccountView.dataPtr o.pics).toNat ∨
+                (AccountView.dataPtr o.pics).toNat + 64 ≤ x.toNat))) → s'.mem x = mem' x) ∧
           asked mem inv =
             { program := coreAddress
               metas := [(s.readBytes (AccountView.keyPtr o.collection) 32, true, true),
@@ -1385,7 +1427,7 @@ theorem openDrop_sends (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) 
                 (s.readU16 (ixPtr + ixRoyalty)).toNat (collCreators s o ixPtr)
               seeds := [[collTag, s.readBytes (AccountView.keyPtr o.drop) 32,
                          [s.readU8 (ixPtr + ixCollBump)]]] }) := by
-  obtain ⟨o, ho, hrun⟩ := openDrop_to_its_call a0 progId ixPtr ixLen s s' h
+  obtain ⟨o, ho, hrun⟩ := openDrop_to_its_call a0 n progId ixPtr ixLen s s' h
   refine ⟨o, ho, fun hs hcs => ?_⟩
   -- where the accounts are: one after another, each ending before the next begins
   have z1 := hs.sizes o.collection (by simp)
@@ -1493,15 +1535,18 @@ the opening checked it to be (`LeanDrop.VerifyCollection.openDrop_checks_what_it
 of "auth", the drop's address, the bump in the instruction's data, the program's address and
 "ProgramDerivedAddress", which is the address Solana derives for the program from the seeds "auth",
 the drop's address and that bump. `AuthoritySetting` is what that check assumes of where things are. -/
-theorem openDrop_asks_for_its_authority (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64)
-    (s s' : SvmState) (h : openDrop a0 progId ixPtr ixLen s = .ok () s') :
+theorem openDrop_asks_for_its_authority (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : UInt64)
+    (s s' : SvmState) (h : openDrop a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ o : OpenArgs, OpenChecked s a0 progId ixPtr ixLen o ∧
-      (OpenSetting s o ixPtr → OpenCallSetting s o ixPtr → AuthoritySetting s o progId →
+      (OpenSetting s o ixPtr → OpenCallSetting s o ixPtr → AuthoritySetting s o progId ixPtr →
         ∃ (mem mem' : UInt64 → UInt8) (inv : CpiInvocation),
           BeforeCore s o mem ∧
           Called s.cpiHandler mem inv mem' ∧
           (∀ x : UInt64, (x.toNat < (AccountView.dataPtr o.drop).toNat ∨
-            (AccountView.dataPtr o.drop).toNat + 560 ≤ x.toNat) → s'.mem x = mem' x) ∧
+            (AccountView.dataPtr o.drop).toNat + 560 ≤ x.toNat) →
+            (o.count = 0 ∨ ((AccountView.dataPtr o.pics).toNat + 64 ≤ 2 ^ 64 ∧
+              (x.toNat < (AccountView.dataPtr o.pics).toNat ∨
+                (AccountView.dataPtr o.pics).toNat + 64 ≤ x.toNat))) → s'.mem x = mem' x) ∧
           asked mem inv =
             { program := coreAddress
               metas := [(s.readBytes (AccountView.keyPtr o.collection) 32, true, true),
@@ -1514,10 +1559,10 @@ theorem openDrop_asks_for_its_authority (a0 : AccountView) (progId ixPtr : Ptr) 
                 (s.readU16 (ixPtr + ixRoyalty)).toNat (collCreators s o ixPtr)
               seeds := [[collTag, s.readBytes (AccountView.keyPtr o.drop) 32,
                          [s.readU8 (ixPtr + ixCollBump)]]] }) := by
-  obtain ⟨o, ho, k⟩ := openDrop_sends a0 progId ixPtr ixLen s s' h
+  obtain ⟨o, ho, k⟩ := openDrop_sends a0 n progId ixPtr ixLen s s' h
   obtain ⟨o', ho', hauth, -⟩ :=
-    VerifyCollection.openDrop_checks_what_it_made a0 progId ixPtr ixLen s s' h
-  cases VerifyText.openChecked_unique ho ho'
+    VerifyCollection.openDrop_checks_what_it_made a0 n progId ixPtr ixLen s s' h
+  cases VerifyChecks.openChecked_unique ho ho'
   refine ⟨o, ho, fun hs hcs ha => ?_⟩
   obtain ⟨mem, mem', inv, hsw, hc, hafter, hask⟩ := k hs hcs
   rw [hauth ha] at hask
@@ -1538,15 +1583,18 @@ transaction and passed on by the program: it is at the address Solana derives fo
 the seeds it signs with. (That the program, and no key, can sign for such an address is Solana's rule
 for addresses off its curve. lean-svm models neither the curve nor the runtime's check of who
 signed; what is proven is which address it is.) -/
-theorem openDrop_asks_for_its_collection (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64)
-    (s s' : SvmState) (h : openDrop a0 progId ixPtr ixLen s = .ok () s') :
+theorem openDrop_asks_for_its_collection (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : UInt64)
+    (s s' : SvmState) (h : openDrop a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ o : OpenArgs, OpenChecked s a0 progId ixPtr ixLen o ∧
-      (OpenSetting s o ixPtr → OpenCallSetting s o ixPtr → CollectionSetting s o progId →
+      (OpenSetting s o ixPtr → OpenCallSetting s o ixPtr → CollectionSetting s o progId ixPtr →
         ∃ (mem mem' : UInt64 → UInt8) (inv : CpiInvocation),
           BeforeCore s o mem ∧
           Called s.cpiHandler mem inv mem' ∧
           (∀ x : UInt64, (x.toNat < (AccountView.dataPtr o.drop).toNat ∨
-            (AccountView.dataPtr o.drop).toNat + 560 ≤ x.toNat) → s'.mem x = mem' x) ∧
+            (AccountView.dataPtr o.drop).toNat + 560 ≤ x.toNat) →
+            (o.count = 0 ∨ ((AccountView.dataPtr o.pics).toNat + 64 ≤ 2 ^ 64 ∧
+              (x.toNat < (AccountView.dataPtr o.pics).toNat ∨
+                (AccountView.dataPtr o.pics).toNat + 64 ≤ x.toNat))) → s'.mem x = mem' x) ∧
           asked mem inv =
             { program := coreAddress
               metas := [(Sha256.hash (collTag ++ s.readBytes (AccountView.keyPtr o.drop) 32
@@ -1559,10 +1607,10 @@ theorem openDrop_asks_for_its_collection (a0 : AccountView) (progId ixPtr : Ptr)
                 (s.readU16 (ixPtr + ixRoyalty)).toNat (collCreators s o ixPtr)
               seeds := [[collTag, s.readBytes (AccountView.keyPtr o.drop) 32,
                          [s.readU8 (ixPtr + ixCollBump)]]] }) := by
-  obtain ⟨o, ho, k⟩ := openDrop_sends a0 progId ixPtr ixLen s s' h
+  obtain ⟨o, ho, k⟩ := openDrop_sends a0 n progId ixPtr ixLen s s' h
   obtain ⟨o', ho', hcoll⟩ :=
-    VerifyCollection.openDrop_checks_its_collection a0 progId ixPtr ixLen s s' h
-  cases VerifyText.openChecked_unique ho ho'
+    VerifyCollection.openDrop_checks_its_collection a0 n progId ixPtr ixLen s s' h
+  cases VerifyChecks.openChecked_unique ho ho'
   refine ⟨o, ho, fun hs hcs hc => ?_⟩
   obtain ⟨mem, mem', inv, hsw, hcalled, hafter, hask⟩ := k hs hcs
   rw [hcoll hc] at hask
@@ -1640,10 +1688,10 @@ theorem openDrop_needs_core {a0 : AccountView} {progId ixPtr : Ptr} {ixLen : UIn
     (hcs : OpenCallSetting s o ixPtr)
     (hno : ∀ (mem : UInt64 → UInt8) (inv : CpiInvocation),
       (asked mem inv).program = coreAddress → (s.cpiHandler mem inv).1 ≠ 0) (s' : SvmState) :
-    openDrop a0 progId ixPtr ixLen s ≠ .ok () s' := by
+    openDrop a0 n progId ixPtr ixLen s ≠ .ok () s' := by
   intro h
-  obtain ⟨o', ho', k⟩ := openDrop_sends a0 progId ixPtr ixLen s s' h
-  cases VerifyText.openChecked_unique ho ho'
+  obtain ⟨o', ho', k⟩ := openDrop_sends a0 n progId ixPtr ixLen s s' h
+  cases VerifyChecks.openChecked_unique ho ho'
   obtain ⟨mem, mem', inv, -, hc, -, hask⟩ := k hs hcs
   exact hno mem inv (by rw [hask]) hc.answered
 

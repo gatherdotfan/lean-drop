@@ -3418,6 +3418,7 @@ def collCreators (s : SvmState) (o : OpenArgs) (ixPtr : Ptr) : List UInt8 :=
   s.readBytes (ixPtr + ixHeader + o.nameLen + o.uriLen + o.collNameLen + o.collUriLen)
     (o.creators.toNat * 33)
 
+set_option maxHeartbeats 4000000 in
 /-- **An opening, around its call to Metaplex Core.** Nothing is assumed of Core here. On the machine
 an opening runs on (`OpenSetting`), with the System program as lean-svm models it, and with the
 instruction's data after the payer's lamports (Solana puts it after all the accounts): an opening that
@@ -3436,15 +3437,15 @@ goes through passed its checks, and made its call to Core (`coreCreateCollection
 In `t'`, the state the call left, it found the collection Core's, with the authority account's
 address where a collection keeps its update authority, and, if no royalty creators were asked for,
 `Plain`. And from `t'` to the end it wrote only the 560 bytes of the drop's data. -/
-theorem openDrop_around_its_call (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64)
-    (s s' : SvmState) (h : openDrop a0 progId ixPtr ixLen s = .ok () s') :
+theorem openDrop_around_its_call (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : UInt64)
+    (s s' : SvmState) (h : openDrop a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ o : OpenArgs, OpenChecked s a0 progId ixPtr ixLen o ∧
       (OpenSetting s o ixPtr → SystemModelled s → o.payer.toNat + 80 ≤ ixPtr.toNat →
         ∃ (t t' : SvmState) (accs data dataLen : UInt64),
           coreCreateCollectionSigned accs data dataLen (AccountView.keyPtr o.drop)
             (s.readU8 (ixPtr + ixCollBump)) t = .ok () t' ∧
           t.cpiHandler = s.cpiHandler ∧
-          (s.stackSp.toNat ≤ t.stackSp.toNat + 952 ∧ t.stackSp.toNat + 40 = data.toNat ∧
+          (s.stackSp.toNat ≤ t.stackSp.toNat + 1040 ∧ t.stackSp.toNat + 40 = data.toNat ∧
             data.toNat + 352 ≤ s.stackSp.toNat) ∧
           (t.readU64 (accs + 0) = o.coreProg ∧ t.readU64 (accs + 8) = o.collection ∧
             t.readU64 (accs + 16) = o.authority ∧ t.readU64 (accs + 24) = o.payer ∧
@@ -3463,10 +3464,13 @@ theorem openDrop_around_its_call (a0 : AccountView) (progId ixPtr : Ptr) (ixLen 
           SameKey t' (AccountView.dataPtr o.collection + 1) (AccountView.keyPtr o.authority) ∧
           (o.creators = 0 → Plain t' o.collection) ∧
           (∀ x : UInt64, (x.toNat < (AccountView.dataPtr o.drop).toNat ∨
-            (AccountView.dataPtr o.drop).toNat + 560 ≤ x.toNat) → s'.mem x = t'.mem x)) := by
+            (AccountView.dataPtr o.drop).toNat + 560 ≤ x.toNat) →
+            (o.count = 0 ∨ ((AccountView.dataPtr o.pics).toNat + 64 ≤ 2 ^ 64 ∧
+              (x.toNat < (AccountView.dataPtr o.pics).toNat ∨
+                (AccountView.dataPtr o.pics).toNat + 64 ≤ x.toNat))) → s'.mem x = t'.mem x)) := by
   unfold openDrop at h
-  obtain ⟨o, s1, h1, h⟩ := bind_ok h
-  obtain ⟨rfl, ho⟩ := openChecks_ok _ _ _ _ _ _ _ h1
+  obtain ⟨o, s0, hch, h⟩ := bind_ok h
+  obtain ⟨-, ho⟩ := openChecks_ok _ _ _ _ _ _ _ _ hch
   obtain ⟨bump, s1, h1, h⟩ := bind_ok h
   obtain ⟨rfl, rfl⟩ := loadU8_ok h1
   obtain ⟨collBump, s1, h1, h⟩ := bind_ok h
@@ -3539,6 +3543,8 @@ theorem openDrop_around_its_call (a0 : AccountView) (progId ixPtr : Ptr) (ixLen 
   obtain ⟨_, d1, hL, h⟩ := bind_ok h
   obtain ⟨_, d2, hA, h⟩ := bind_ok h
   obtain ⟨_, d3, hB, h⟩ := bind_ok h
+  obtain ⟨_, sp8, hP8, h⟩ := bind_ok h
+  obtain ⟨sb, hpics, h⟩ := when5_ok h
   obtain ⟨_, d4, h3, h⟩ := bind_ok h
   obtain ⟨_, d5, h4, h⟩ := bind_ok h
   obtain ⟨_, d6, h5, h⟩ := bind_ok h
@@ -3549,7 +3555,10 @@ theorem openDrop_around_its_call (a0 : AccountView) (progId ixPtr : Ptr) (ixLen 
   have hul := ho.uri_fits
   -- from the call to the end, only the drop's 560 bytes are written
   have hafter : ∀ x : UInt64, (x.toNat < (AccountView.dataPtr o.drop).toNat ∨
-      (AccountView.dataPtr o.drop).toNat + 560 ≤ x.toNat) → s'.mem x = t.mem x := by
+      (AccountView.dataPtr o.drop).toNat + 560 ≤ x.toNat) →
+      (o.count = 0 ∨ ((AccountView.dataPtr o.pics).toNat + 64 ≤ 2 ^ 64 ∧
+        (x.toNat < (AccountView.dataPtr o.pics).toNat ∨
+          (AccountView.dataPtr o.pics).toNat + 64 ≤ x.toNat))) → s'.mem x = t.mem x := by
     have hdn := dataPtr_toNat (A := o.drop) (by omega)
     clear hcall hsame hpl hck hcb hsb hauth hcoll hsweep ha hcd ha2 w0 w1 w2 w3 w4
     generalize AccountView.dataPtr o.drop = d at *
@@ -3597,7 +3606,9 @@ theorem openDrop_around_its_call (a0 : AccountView) (progId ixPtr : Ptr) (ixLen 
           (by omega))).trans
         (storeU64_touch hB (by show _ ≤ (d + 280).toNat; aw) (by show (d + 280).toNat + 8 ≤ _; aw)
           (by omega))
-    have S2 : Touch d3 s' d.toNat (d.toNat + 560) :=
+    have S8 : Touch d3 sp8 d.toNat (d.toNat + 560) :=
+      storeU8_touch hP8 (by show _ ≤ (d + 553).toNat; aw) (by show (d + 553).toNat + 1 ≤ _; aw)
+    have S2 : Touch sb s' d.toNat (d.toNat + 560) :=
       ((((storeU64_touch h3 (by show _ ≤ (d + 0).toNat; aw) (by show (d + 0).toNat + 8 ≤ _; aw)
           (by omega)).trans
         (storeU64_touch h4 (by show _ ≤ (d + 16).toNat; aw) (by show (d + 16).toNat + 8 ≤ _; aw)
@@ -3608,7 +3619,18 @@ theorem openDrop_around_its_call (a0 : AccountView) (progId ixPtr : Ptr) (ixLen 
           (by omega))).trans
         (storeU64_touch h (by show _ ≤ (d + 40).toNat; aw) (by show (d + 40).toNat + 8 ≤ _; aw)
           (by omega))
-    exact ((W.trans S1).trans S2).frame
+    intro x hx hpx
+    have hP : sb.mem x = sp8.mem x := by
+      by_cases hc : (o.count != 0) = true
+      · rw [if_pos hc] at hpics
+        rcases hpx with h0 | ⟨hp64, hpx⟩
+        · exact absurd h0 (by simpa using hc)
+        · exact (picsHeader_touch hpics hp64).frame x hpx
+      · rw [if_neg hc] at hpics
+        obtain ⟨-, rfl⟩ := pure_ok' hpics
+        rfl
+    exact (S2.frame x hx).trans <| hP.trans <| (S8.frame x hx).trans <| (S1.frame x hx).trans
+      (W.frame x hx)
   clear hc1 hc2 hcr hc3 hm1 hm2 hb1 hb2 hb3 hL hA hB h3 h4 h5 h6 h
   -- where the accounts are: one after another, each ending before the next begins
   have z1 := hs.sizes o.collection (by simp)
@@ -3622,12 +3644,18 @@ theorem openDrop_around_its_call (a0 : AccountView) (progId ixPtr : Ptr) (ixLen 
   have b3 := follows_bounds ho.payer.1 ho.authority.2 (by omega)
   have b4 := follows_bounds ho.sysProg.1 ho.payer.2 (by omega)
   -- the checks of the authority's address and of the collection's write only to the stack
+  have TC0 := (VerifyPictures.openChecks_took hch (by omega)).1.took
+  have T0sp := TC0.sp_le
+  have T0sp' := TC0.sp_ge
   obtain ⟨asp, ah, afr⟩ := VerifyCollection.isDropAddress_twice_frame hauth hcoll (by omega)
+  replace ah := ah.trans TC0.handler
+  replace afr : ∀ x : UInt64, (x.toNat < s0.stackSp.toNat - 288 ∨ s.stackSp.toNat ≤ x.toNat) →
+      s1.mem x = s.mem x := fun x hx => (afr x (by omega)).trans (TC0.frame x (by omega))
   have hlam1 : ∀ A : UInt64, s.stackSp.toNat ≤ A.toNat → A.toNat + 80 ≤ 2 ^ 64 →
       s1.readU64 (A + ABI.accLamportsOffset) = s.readU64 (A + ABI.accLamportsOffset) :=
     fun A h1 h2 => lamports_congr h2 fun y hy _ => afr y (by omega)
   -- the sweep, if there is anything to sweep
-  have P : s2.stackSp.toNat ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ s2.stackSp.toNat + 560 ∧
+  have P : s2.stackSp.toNat ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ s2.stackSp.toNat + 648 ∧
       s2.cpiHandler = s.cpiHandler ∧
       s2.readU64 (o.collection + ABI.accLamportsOffset) = 0 ∧
       (s2.readU64 (o.payer + ABI.accLamportsOffset)).toNat
@@ -3713,6 +3741,19 @@ theorem openDrop_around_its_call (a0 : AccountView) (progId ixPtr : Ptr) (ixLen 
   have hbt : t0.readBytes data dataLen.toNat = s4.readBytes data dataLen.toNat :=
     VerifyNames.readBytes_eq_of_mem_eq (by omega) fun x g1 _ => by
       rw [T0.frame x (by omega), hmem5]
+  have hdl := hs.data_low
+  have hda := hs.data_above
+  have eb : s0.readU8 (ixPtr + ixCollBump) = s.readU8 (ixPtr + ixCollBump) :=
+    TC0.readU8 (n := 88) ⟨by show (ixPtr + 40).toNat + 1 ≤ _; aw,
+      Or.inr (by show _ ≤ (ixPtr + 40).toNat; aw)⟩ (Nat.le_refl _)
+  rw [eb] at hcall
+  have er : s0.readU16 (ixPtr + ixRoyalty) = s.readU16 (ixPtr + ixRoyalty) := by
+    have e44 : (ixPtr + ixRoyalty).toNat = ixPtr.toNat + 44 := by show (ixPtr + 44).toNat = _; aw
+    have e45 : (ixPtr + ixRoyalty + 1).toNat = ixPtr.toNat + 45 := by
+      show (ixPtr + 44 + 1).toNat = _; aw
+    unfold SvmState.readU16
+    rw [TC0.frame (ixPtr + ixRoyalty) (by omega), TC0.frame (ixPtr + ixRoyalty + 1) (by omega)]
+  rw [er] at hbytes
   refine ⟨t0, t, accs, data, dataLen, hcall, ?_, ⟨?_, ?_, by omega⟩, ⟨r0, r1, r2, r3, r4⟩,
     hbt.trans hbytes, hlen349, ?_, ?_, fun x hx h1 h2 => ?_, hck hcb, hsame hsb, hpl, hafter⟩
   · rw [T0.handler, hh5, hh4, hh3, hh2]
@@ -3854,14 +3895,16 @@ structure Opened (r : UInt64) (s s' : SvmState) (o : OpenArgs) (made : List UInt
     (x.toNat < o.collection.toNat + 40 ∨ o.collection.toNat + 88 + made.length ≤ x.toNat) →
     (x.toNat < o.payer.toNat + 72 ∨ o.payer.toNat + 80 ≤ x.toNat) →
     (x.toNat < (AccountView.dataPtr o.drop).toNat ∨
-      (AccountView.dataPtr o.drop).toNat + 560 ≤ x.toNat) → s'.mem x = s.mem x
+      (AccountView.dataPtr o.drop).toNat + 560 ≤ x.toNat) →
+    (o.count = 0 ∨ x.toNat < (AccountView.dataPtr o.pics).toNat ∨
+      (AccountView.dataPtr o.pics).toNat + 64 ≤ x.toNat) → s'.mem x = s.mem x
 
 /-- What is assumed of the machine an opening runs on, beside `OpenSetting`, to follow it through its
 call to Metaplex Core. These are about the machine, not about Core. -/
 structure OpenCallSetting (s : SvmState) (o : OpenArgs) (ixPtr : Ptr) : Prop where
-  /-- room on the stack for the 456 bytes the call to Metaplex Core takes, after the 952 an opening
+  /-- room on the stack for the 456 bytes the call to Metaplex Core takes, after the 1040 an opening
   takes before it (`OpenSetting.room`) -/
-  room : 1408 ≤ s.stackSp.toNat
+  room : 1496 ≤ s.stackSp.toNat
   /-- the System program's account has no more data than Solana allows (`OpenSetting.sizes` says so
   of the three accounts before it), so that the entry of Core's program, which comes after it, is
   where it should be and does not wrap around `2^64` -/
@@ -3869,6 +3912,33 @@ structure OpenCallSetting (s : SvmState) (o : OpenArgs) (ixPtr : Ptr) : Prop whe
   /-- the instruction's data is after its accounts, as Solana lays the input out: so the collection's
   name and URI are not where the sweep of the collection's address writes -/
   data_after : o.coreProg.toNat ≤ ixPtr.toNat
+  /-- and Core's program's account has no more data than Solana allows either, so that the entry
+  after it, a drop of pictures' pictures account, is where it should be -/
+  core_size : lenOf s o.coreProg ≤ 10485760
+
+/-- **A drop of pictures' pictures account comes after all six of an opening's other accounts**: its
+entry follows Core's program's, past all of it. So the first 64 bytes of its data are after every byte
+of the six entries. -/
+theorem OpenCallSetting.pics_after {s : SvmState} {a0 : AccountView} {progId ixPtr : Ptr}
+    {ixLen : UInt64} {o : OpenArgs} (hs : OpenSetting s o ixPtr) (hcs : OpenCallSetting s o ixPtr)
+    (ho : OpenChecked s a0 progId ixPtr ixLen o) (h0 : o.count ≠ 0) :
+    o.coreProg.toNat + lenOf s o.coreProg + 10336 ≤ o.pics.toNat ∧
+    o.pics.toNat ≤ o.coreProg.toNat + lenOf s o.coreProg + 10343 := by
+  have z1 := hs.sizes o.collection (by simp)
+  have z2 := hs.sizes o.authority (by simp)
+  have z3 := hs.sizes o.payer (by simp)
+  have z4 := hcs.sys_size
+  have z5 := hcs.core_size
+  have z0 : lenOf s o.drop = 560 := by rw [ho.size]; rfl
+  have hlow := hs.low
+  have b1 := follows_bounds ho.collection.1 ho.drop.2 (by omega)
+  have b2 := follows_bounds ho.authority.1 ho.collection.2 (by omega)
+  have b3 := follows_bounds ho.payer.1 ho.authority.2 (by omega)
+  have b4 := follows_bounds ho.sysProg.1 ho.payer.2 (by omega)
+  have b5 := follows_bounds ho.coreProg.1 ho.sysProg.2 (by omega)
+  rcases ho.pics with ⟨h0', -⟩ | ⟨-, -, -, hf, -⟩
+  · exact absurd h0' h0
+  · exact follows_bounds hf ho.coreProg.2 (by omega)
 
 /-- `openDrop_makes`, taking of the input only the one case of `DistinctAccounts` its proof uses: that
 the authority account's address is not the payer's. The model, as Core does, finds the payer among
@@ -3876,9 +3946,9 @@ the accounts it was given by its address, and the authority's entry is given to 
 payer's: if it held the payer's address the model would take the collection's rent from it.
 `openDrop_makes` is this with that case had from the general assumption
 (`LeanDrop.VerifyChecks.OpenChecked.authority_is_not_the_payer`). -/
-theorem openDrop_makes_where_the_authority_is_not_the_payer (r : UInt64) (a0 : AccountView)
+theorem openDrop_makes_where_the_authority_is_not_the_payer (r : UInt64) (a0 : AccountView) (n : UInt64)
     (progId ixPtr : Ptr) (ixLen : UInt64)
-    (s s' : SvmState) (h : openDrop a0 progId ixPtr ixLen s = .ok () s') :
+    (s s' : SvmState) (h : openDrop a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ o : OpenArgs, OpenChecked s a0 progId ixPtr ixLen o ∧
       (OpenSetting s o ixPtr → OpenCallSetting s o ixPtr → SystemModelled s → CoreModelled r s →
         ¬ SameKey s (AccountView.keyPtr o.authority) (AccountView.keyPtr o.payer) →
@@ -3889,7 +3959,7 @@ theorem openDrop_makes_where_the_authority_is_not_the_payer (r : UInt64) (a0 : A
           collData t.mem inv payer
             = [5] ++ CoreModel.bytes t.mem (collAuth t.mem inv payer) 32 ++ tail) →
         Opened r s s' o ([5] ++ s.readBytes (AccountView.keyPtr o.authority) 32 ++ tail)) := by
-  obtain ⟨o, ho, hrun⟩ := openDrop_around_its_call a0 progId ixPtr ixLen s s' h
+  obtain ⟨o, ho, hrun⟩ := openDrop_around_its_call a0 n progId ixPtr ixLen s s' h
   refine ⟨o, ho, fun hs hcs hsys hcm hdist tail htl htail => ?_⟩
   have z1 := hs.sizes o.collection (by simp)
   have z2 := hs.sizes o.authority (by simp)
@@ -3960,8 +4030,20 @@ theorem openDrop_makes_where_the_authority_is_not_the_payer (r : UInt64) (a0 : A
         (hfr x (by revert h1; aw) (by revert h1 h2; aw) (by revert h1 h2; aw))
   subst hauthS
   -- from the call to the end of the opening, nothing of these changes
+  have hpics : o.count = 0 ∨ ((AccountView.dataPtr o.pics).toNat + 64 ≤ 2 ^ 64 ∧
+      o.coreProg.toNat + 10336 + 88 ≤ (AccountView.dataPtr o.pics).toNat) := by
+    by_cases h0 : o.count = 0
+    · exact Or.inl h0
+    · obtain ⟨p1, p2⟩ := hcs.pics_after hs ho h0
+      have z5 := hcs.core_size
+      have hp := dataPtr_toNat (A := o.pics) (by omega)
+      exact Or.inr ⟨by omega, by omega⟩
   have hend : ∀ x : UInt64, (x.toNat < o.drop.toNat + 88 ∨ o.drop.toNat + 648 ≤ x.toNat) →
-      s'.mem x = t'.mem x := fun x hx => hafter x (by omega)
+      x.toNat < o.coreProg.toNat + 10336 + 88 → s'.mem x = t'.mem x := fun x hx hx2 =>
+    hafter x (by omega) (by
+      rcases hpics with h0 | ⟨hp1, hp2⟩
+      · exact Or.inl h0
+      · exact Or.inr ⟨hp1, Or.inl (by omega)⟩)
   refine ⟨⟨?_, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · rw [← wlen]
     exact (readU64_congr (by aw) fun x h1 h2 =>
@@ -3969,28 +4051,34 @@ theorem openDrop_makes_where_the_authority_is_not_the_payer (r : UInt64) (a0 : A
   · exact isSystem_congr (s := s) (t := t) (p := o.collection + 40) (by aw)
       (fun x h1 h2 => hfr x (by revert h1; aw) (by revert h1 h2; aw) (by revert h1 h2; aw)) wsys
   · exact isCore_of_bytes (s := s') (t := t') (p := o.collection + 40) (q := o.collection + 40)
-      (fun i hi => hend _ (by rw [VerifyNames.toNat_add_ofNat _ _ (by aw)]; aw)) mowner
+      (fun i hi => hend _ (by rw [VerifyNames.toNat_add_ofNat _ _ (by aw)]; aw)
+        (by rw [VerifyNames.toNat_add_ofNat _ _ (by aw)]; aw)) mowner
   · have e : s'.readU64 (o.collection + ABI.accDataLenOffset)
         = t'.readU64 (o.collection + ABI.accDataLenOffset) :=
-      readU64_congr (by aw) fun x h1 h2 => hend x (by revert h1 h2; aw)
+      readU64_congr (by aw) fun x h1 h2 => hend x (by revert h1 h2; aw) (by revert h1 h2; aw)
     rw [e, mlen, hmlen]
     show (UInt64.ofNat _).toNat = _
     rw [UInt64.toNat_ofNat']
     omega
   · refine Eq.trans (VerifyNames.readBytes_eq_of_mem_eq (a := o.collection + 88) ?_
-      fun x h1 h2 => hend x (by revert h1; aw)) mdata
+      fun x h1 h2 => hend x (by revert h1; aw) (by revert h1 h2; aw)) mdata
     rw [hmlen]
     aw
   · rw [← mlam]
-    exact lamports_congr (by omega) fun x h1 h2 => hend x (by omega)
+    exact lamports_congr (by omega) fun x h1 h2 => hend x (by omega) (by omega)
   · have e1 : s'.readU64 (o.payer + ABI.accLamportsOffset)
         = t'.readU64 (o.payer + ABI.accLamportsOffset) :=
-      lamports_congr (by omega) fun x h1 h2 => hend x (by omega)
+      lamports_congr (by omega) fun x h1 h2 => hend x (by omega) (by omega)
     have e2 := UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr wpaid)
     rw [e1, mpayer, e2]
     omega
-  · intro x hx h1 h2 h3
-    exact (hafter x h3).trans ((mframe x (by omega) h1 h2).trans (hfr x hx (by omega) h2))
+  · intro x hx h1 h2 h3 h4
+    refine (hafter x h3 ?_).trans ((mframe x (by omega) h1 h2).trans (hfr x hx (by omega) h2))
+    rcases hpics with h0 | ⟨hp1, -⟩
+    · exact Or.inl h0
+    · rcases h4 with h0 | h4
+      · exact Or.inl h0
+      · exact Or.inr ⟨hp1, h4⟩
 
 /-- **An opening, end to end, with Core as modelled, for any data the model makes.** `tail` is what
 the model's `createCollection` puts after `5` and the update authority's address when the
@@ -4002,8 +4090,8 @@ no royalty creators.
 Of the input it assumes `DistinctAccounts`, of the opening's six accounts: that no two full entries
 hold the same address, which is so of every input Solana gives a program and which lean-svm's memory
 does not enforce (`LeanDrop.VerifyChecks.DistinctAccounts`). -/
-theorem openDrop_makes (r : UInt64) (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64)
-    (s s' : SvmState) (h : openDrop a0 progId ixPtr ixLen s = .ok () s') :
+theorem openDrop_makes (r : UInt64) (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : UInt64)
+    (s s' : SvmState) (h : openDrop a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ o : OpenArgs, OpenChecked s a0 progId ixPtr ixLen o ∧
       (OpenSetting s o ixPtr → OpenCallSetting s o ixPtr → SystemModelled s → CoreModelled r s →
         DistinctAccounts s a0 6 →
@@ -4015,7 +4103,7 @@ theorem openDrop_makes (r : UInt64) (a0 : AccountView) (progId ixPtr : Ptr) (ixL
             = [5] ++ CoreModel.bytes t.mem (collAuth t.mem inv payer) 32 ++ tail) →
         Opened r s s' o ([5] ++ s.readBytes (AccountView.keyPtr o.authority) 32 ++ tail)) := by
   obtain ⟨o, ho, hmk⟩ :=
-    openDrop_makes_where_the_authority_is_not_the_payer r a0 progId ixPtr ixLen s s' h
+    openDrop_makes_where_the_authority_is_not_the_payer r a0 n progId ixPtr ixLen s s' h
   exact ⟨o, ho, fun hs hcs hsys hcm hdist =>
     hmk hs hcs hsys hcm (ho.authority_is_not_the_payer hdist)⟩
 
@@ -4054,15 +4142,15 @@ authority is the authority account's address, so the 32 bytes are that address e
 
 This is about Core *as modelled*, and about an opening that goes through: it says what such an
 opening left, not that an opening goes through. -/
-theorem openDrop_makes_the_collection (r : UInt64) (a0 : AccountView) (progId ixPtr : Ptr)
-    (ixLen : UInt64) (s s' : SvmState) (h : openDrop a0 progId ixPtr ixLen s = .ok () s') :
+theorem openDrop_makes_the_collection (r : UInt64) (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
+    (ixLen : UInt64) (s s' : SvmState) (h : openDrop a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ o : OpenArgs, OpenChecked s a0 progId ixPtr ixLen o ∧
       (OpenSetting s o ixPtr → OpenCallSetting s o ixPtr → SystemModelled s → CoreModelled r s →
         DistinctAccounts s a0 6 →
         o.creators = 0 →
         Opened r s s' o (collectionV1 (s.readBytes (AccountView.keyPtr o.authority) 32)
           (collName s o ixPtr) (collUri s o ixPtr))) := by
-  obtain ⟨o, ho, hmk⟩ := openDrop_makes r a0 progId ixPtr ixLen s s' h
+  obtain ⟨o, ho, hmk⟩ := openDrop_makes r a0 n progId ixPtr ixLen s s' h
   refine ⟨o, ho, fun hs hcs hsys hcm hdist hz => ?_⟩
   have hcr : collCreators s o ixPtr = [] := by
     unfold collCreators
@@ -4314,9 +4402,9 @@ The offsets are written as the model writes them, with `LeanDrop.CoreModel.le64`
 This is about Core *as modelled*, and about an opening that goes through. The model goes through
 only for creators Core accepts (shares that add up to 100, no creator twice, at most 100% in all);
 nothing here says what those are of the opening's creators beyond their bytes. -/
-theorem openDrop_makes_the_collection_with_royalties (r : UInt64) (a0 : AccountView)
+theorem openDrop_makes_the_collection_with_royalties (r : UInt64) (a0 : AccountView) (n : UInt64)
     (progId ixPtr : Ptr) (ixLen : UInt64) (s s' : SvmState)
-    (h : openDrop a0 progId ixPtr ixLen s = .ok () s') :
+    (h : openDrop a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ o : OpenArgs, OpenChecked s a0 progId ixPtr ixLen o ∧
       (OpenSetting s o ixPtr → OpenCallSetting s o ixPtr → SystemModelled s → CoreModelled r s →
         DistinctAccounts s a0 6 →
@@ -4324,7 +4412,7 @@ theorem openDrop_makes_the_collection_with_royalties (r : UInt64) (a0 : AccountV
         Opened r s s' o (collectionWithRoyalties (s.readBytes (AccountView.keyPtr o.authority) 32)
           (collName s o ixPtr) (collUri s o ixPtr) (s.readU16 (ixPtr + ixRoyalty)).toNat
           (collCreators s o ixPtr))) := by
-  obtain ⟨o, ho, hmk⟩ := openDrop_makes r a0 progId ixPtr ixLen s s' h
+  obtain ⟨o, ho, hmk⟩ := openDrop_makes r a0 n progId ixPtr ixLen s s' h
   refine ⟨o, ho, fun hs hcs hsys hcm hdist hz => ?_⟩
   have hcl : (collCreators s o ixPtr).length = o.creators.toNat * 33 :=
     VerifyNames.readBytes_length ..
@@ -4487,13 +4575,13 @@ theorem Opened.fits_with_royalties {r : UInt64} {s s' : SvmState} {o : OpenArgs}
 `openDrop_makes_the_collection` assumes, and with Core as modelled: an opening with no royalty
 creators that goes through leaves `CollectionFits` of its collection. The lengths of the name and
 the URI are the ones the opening checked (`OpenChecked`: at most 32 and 128). -/
-theorem openDrop_leaves_room_for_the_counts (r : UInt64) (a0 : AccountView) (progId ixPtr : Ptr)
-    (ixLen : UInt64) (s s' : SvmState) (h : openDrop a0 progId ixPtr ixLen s = .ok () s') :
+theorem openDrop_leaves_room_for_the_counts (r : UInt64) (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
+    (ixLen : UInt64) (s s' : SvmState) (h : openDrop a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ o : OpenArgs, OpenChecked s a0 progId ixPtr ixLen o ∧
       (OpenSetting s o ixPtr → OpenCallSetting s o ixPtr → SystemModelled s → CoreModelled r s →
         DistinctAccounts s a0 6 →
         o.creators = 0 → CollectionFits s' o.collection) := by
-  obtain ⟨o, ho, hmk⟩ := openDrop_makes_the_collection r a0 progId ixPtr ixLen s s' h
+  obtain ⟨o, ho, hmk⟩ := openDrop_makes_the_collection r a0 n progId ixPtr ixLen s s' h
   refine ⟨o, ho, fun hs hcs hsys hcm hdist hz => ?_⟩
   have hn := ho.coll_name_fits
   have hu := ho.coll_uri_fits
@@ -4503,14 +4591,14 @@ theorem openDrop_leaves_room_for_the_counts (r : UInt64) (a0 : AccountView) (pro
 
 /-- **And so does an opening with royalties.** Under what
 `openDrop_makes_the_collection_with_royalties` assumes, and with Core as modelled. -/
-theorem openDrop_with_royalties_leaves_room_for_the_counts (r : UInt64) (a0 : AccountView)
+theorem openDrop_with_royalties_leaves_room_for_the_counts (r : UInt64) (a0 : AccountView) (n : UInt64)
     (progId ixPtr : Ptr) (ixLen : UInt64) (s s' : SvmState)
-    (h : openDrop a0 progId ixPtr ixLen s = .ok () s') :
+    (h : openDrop a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ o : OpenArgs, OpenChecked s a0 progId ixPtr ixLen o ∧
       (OpenSetting s o ixPtr → OpenCallSetting s o ixPtr → SystemModelled s → CoreModelled r s →
         DistinctAccounts s a0 6 →
         o.creators ≠ 0 → CollectionFits s' o.collection) := by
-  obtain ⟨o, ho, hmk⟩ := openDrop_makes_the_collection_with_royalties r a0 progId ixPtr ixLen s s' h
+  obtain ⟨o, ho, hmk⟩ := openDrop_makes_the_collection_with_royalties r a0 n progId ixPtr ixLen s s' h
   refine ⟨o, ho, fun hs hcs hsys hcm hdist hz => ?_⟩
   have hn := ho.coll_name_fits
   have hu := ho.coll_uri_fits

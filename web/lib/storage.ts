@@ -1,8 +1,8 @@
 /**
- * Storing a drop's picture and metadata on Arweave, for good and for free.
+ * Storing a drop's pictures and metadata on Arweave, for good and for free.
  *
  * The files go through Turbo (ar.io / ArDrive), which stores any file of up to 105 KiB without
- * charge. Each upload is a signed data item, built and signed here with nothing but the browser's
+ * charge, up to 10 MiB in all for one key (and, it says, for one network address). Each upload is a signed data item, built and signed here with nothing but the browser's
  * own cryptography; the key that signs it is made for this one drop and thrown away after, so the
  * creator's wallet is never asked about uploads. The key owns nothing: it only says who uploaded
  * the file.
@@ -16,12 +16,24 @@ import { GATEWAY } from './config';
 const UPLOAD_URL = 'https://upload.ardrive.io/v1/tx/solana';
 /** The most bytes of data Turbo stores for free in one item, less room for the item's own header. */
 export const FREE_ITEM_BYTES = 105 * 1024 - 1024;
+/** The most bytes Turbo stores for free for one key, in all its items (`freeTier.lifetimeBytes` at
+ * upload.ardrive.io/v1/info, 2026-12-02). Each drop's files are signed by a key of their own; Turbo
+ * also counts the same 10 MiB for one network address, which the app cannot check before. */
+export const FREE_KEY_BYTES = 10 * 1024 * 1024;
+/** What a data item adds to its data: its signature type, signature, owner, target, anchor, the two
+ * tag counts and the two tags. A little more than it is, to be safe. */
+export const ITEM_OVERHEAD = 256;
+/** The content type Arweave's gateways read a path manifest by. */
+export const MANIFEST_TYPE = 'application/x.arweave-manifest+json';
 
 export type Stored = { id: string; url: string };
 
 export type Uploader = {
   store: (data: Blob | string, contentType: string) => Promise<Stored>;
 };
+
+/** What storing `data` counts against the free tier: the data and its item's header. */
+export const itemBytes = (data: Blob | string) => (typeof data === 'string' ? new TextEncoder().encode(data).length : data.size) + ITEM_OVERHEAD;
 
 const utf8 = (s: string) => new TextEncoder().encode(s);
 
@@ -114,6 +126,12 @@ export async function makeUploader(): Promise<Uploader> {
         headers: { 'content-type': 'application/octet-stream' },
         body: item as BodyInit,
       });
+      if (response.status === 402) {
+        throw new Error(
+          'Arweave’s free tier would not take this file: it stores about 10 MB in all for free from one network ' +
+            'address, and this one may have used it up. Try again from another network, or with fewer or smaller pictures.',
+        );
+      }
       if (!response.ok) {
         throw new Error(`The file could not be stored (${response.status}): ${(await response.text()).slice(0, 160)}`);
       }
@@ -143,6 +161,50 @@ export function dropMetadata(name: string, description: string, image: Stored, i
 /** The drop's URI prefix for a stored metadata file: NFT number 7 is then at `…?n=7.json`, which
  * a gateway answers with the same file whatever the number, since it does not look past the `?`. */
 export const uriPrefixFor = (metadata: Stored) => `${metadata.url}?n=`;
+
+// ---------------------------------------------------------------- a drop of random pictures
+
+/** One picture of a drop of random pictures, as its collection's metadata lists it. */
+export type ListedPicture = { name: string; supply: number; image: string; metadata: string };
+
+export type CollectionMetadata = DropMetadata & { pictures: ListedPicture[] };
+
+/** The collection of a drop of random pictures: its name and description, its first picture, and
+ * every picture with its supply, where its picture and its metadata are stored. That list is what the
+ * creator's wallet loads into the drop after it opens; a creator who left part way finishes from it. */
+export function collectionMetadata(name: string, description: string, first: Stored, firstType: string, pictures: ListedPicture[]): CollectionMetadata {
+  return { ...dropMetadata(name, description, first, firstType), pictures };
+}
+
+/** An Arweave path manifest that answers `0.json` … `<N-1>.json` with the metadata of picture 0 to
+ * N - 1. Stored, its address and a slash are the drop's URI prefix: an NFT of picture 3 is at
+ * `https://arweave.net/<manifest>/3.json`. */
+export function pathManifest(metadata: Stored[]): string {
+  const paths: Record<string, { id: string }> = {};
+  metadata.forEach((m, i) => (paths[`${i}.json`] = { id: m.id }));
+  return JSON.stringify({ manifest: 'arweave/paths', version: '0.2.0', paths });
+}
+
+/** The URI prefix of a drop of random pictures, for its stored path manifest. */
+export const manifestPrefix = (manifest: Stored) => `${manifest.url}/`;
+
+/** The pictures a collection's metadata lists, read from its URI. Undefined while Arweave has not got
+ * it yet, or if it lists none. */
+export async function fetchListedPictures(uri: string, signal?: AbortSignal): Promise<ListedPicture[] | undefined> {
+  try {
+    if (!uri.startsWith(`${GATEWAY}/`)) return undefined;
+    const response = await fetch(uri, { signal });
+    if (!response.ok) return undefined;
+    const json = (await response.json()) as { pictures?: unknown };
+    if (!Array.isArray(json.pictures)) return undefined;
+    const list = json.pictures.filter(
+      (p): p is ListedPicture => !!p && typeof p.name === 'string' && Number.isInteger(p.supply) && typeof p.image === 'string' && typeof p.metadata === 'string',
+    );
+    return list.length === json.pictures.length && list.length > 0 ? list : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /** Reads the metadata an NFT's URI points at. Undefined while Arweave has not got it yet. */
 export async function fetchMetadata(uri: string, signal?: AbortSignal): Promise<Partial<DropMetadata> | undefined> {

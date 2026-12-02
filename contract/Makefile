@@ -34,7 +34,14 @@ build/core_stand_in.so: LeanDrop/StandIn.lean lakefile.toml lean-toolchain
 	mkdir -p build
 	$(LAKE) exe lean-svm build LeanDrop.StandIn LeanDrop.StandIn.entrypoint -o build/core_stand_in.so
 
-test: build/lean_drop.so build/core_stand_in.so tests/fixtures/mpl_core.so
+# A program that calls the drop's (LeanDrop/Relay.lean): for the test that a claim on a drop of pictures
+# refuses to be called by another program. Never deployed.
+build/relay.so: LeanDrop/Relay.lean lakefile.toml lean-toolchain
+	$(LAKE) build LeanDrop.Relay
+	mkdir -p build
+	$(LAKE) exe lean-svm build LeanDrop.Relay LeanDrop.Relay.entrypoint -o build/relay.so
+
+test: build/lean_drop.so build/core_stand_in.so build/relay.so tests/fixtures/mpl_core.so
 	cargo run --release --manifest-path tests/Cargo.toml
 
 audit:
@@ -48,7 +55,7 @@ proofs:
 	python3 scripts/axioms.py build/axioms.txt
 
 # The program run as Lean (Model.lean), and the same instructions given to it and to build/lean_drop.so
-diff: build/lean_drop.so build/core_stand_in.so tests/fixtures/mpl_core.so
+diff: build/lean_drop.so build/core_stand_in.so build/relay.so tests/fixtures/mpl_core.so
 	$(LAKE) build drop-model
 	cargo run --release --manifest-path tests/Cargo.toml -- diff $(or $(N),3000)
 

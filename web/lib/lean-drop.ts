@@ -1,6 +1,6 @@
 /**
- * The Lean Drop contract, from the client's side: its three instructions, the addresses that go
- * with a drop, and how to read a drop, an NFT and a collection back.
+ * The Lean Drop contract, from the client's side: its four instructions, the addresses that go
+ * with a drop, and how to read a drop, its pictures, an NFT and a collection back.
  *
  * Everything here is written from the layout in `contract/LeanDrop/Program.lean` (the header of
  * that file), and is checked against the program itself by `scripts/e2e.ts`. It depends on
@@ -15,16 +15,29 @@ import {
   type ReadonlyUint8Array,
   type TransactionSigner,
   address,
+  appendTransactionMessageInstructions,
   createAddressWithSeed,
+  createTransactionMessage,
+  fillTransactionMessageProvisoryResourceLimits,
+  generateKeyPairSigner,
   getAddressDecoder,
   getAddressEncoder,
   getProgramDerivedAddress,
+  getTransactionMessageSize,
+  pipe,
+  setTransactionMessageFeePayerSigner,
+  setTransactionMessageLifetimeUsingBlockhash,
+  type Blockhash,
 } from '@solana/kit';
 import { getCreateAccountInstruction, getCreateAccountWithSeedInstruction } from '@solana-program/system';
 
 /** Metaplex Core, at the same address on every cluster. */
 export const CORE = address('CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d');
 export const SYSTEM = address('11111111111111111111111111111111');
+/** The two sysvars a claim on a drop of random pictures names: the recent slot hashes, which its draw
+ * is made from, and the transaction's instructions, by which it checks it is alone in its transaction. */
+export const SLOT_HASHES = address('SysvarS1otHashes111111111111111111111111111');
+export const INSTRUCTIONS = address('Sysvar1nstructions1111111111111111111111111');
 /** The contract on devnet (see contract/README.md, "On devnet"). */
 export const DEVNET_PROGRAM = address('WuQm7Zeh8VFtiW8YDbhhx4Tf4nbeZuAaDcQP4Ss6qVk');
 
@@ -45,6 +58,16 @@ export const MAX_COLLECTION_NAME = 32;
 export const MAX_COLLECTION_URI = 128;
 /** The most NFTs a drop can be opened for: Metaplex Core counts a collection's in 32 bits. */
 export const MAX_CAP = 4294967295n;
+/** The most pictures a drop of random pictures has, and the longest name of one, in bytes of UTF-8. */
+export const MAX_PICTURES = 100;
+export const MAX_PICTURE_NAME = 32;
+/** The most any one picture's supply can be: it is kept in 32 bits. */
+export const MAX_PICTURE_SUPPLY = 4294967295;
+/** The most bytes a transaction takes, over the wire. */
+export const TRANSACTION_LIMIT = 1232;
+
+/** The pictures account of a drop of `n` pictures: 64 bytes, then 48 for each picture. */
+export const picturesSize = (n: number): bigint => 64n + 48n * BigInt(n);
 
 /** The program's own errors, by their number. */
 export const ERRORS: Record<number, string> = {
@@ -56,6 +79,10 @@ export const ERRORS: Record<number, string> = {
   6006: 'This wallet is not on the drop’s allowlist.',
   6007: 'The name or the URI prefix is not valid text (UTF-8).',
   6008: 'Metaplex Core did not make the NFT that was asked for.',
+  6009: 'This drop’s pictures are still being loaded. It takes no claims until every one of them is in.',
+  6010:
+    'The transaction had an instruction of another program in it, and a drop of random pictures takes a claim only ' +
+    'when it is alone in its transaction, so that nobody can choose their picture. Nothing was minted or paid.',
 };
 
 type Meta = AccountMeta | AccountSignerMeta;
@@ -99,7 +126,32 @@ export function receiptAddress(program: Address, drop: Address, buyer: Address):
   return createAddressWithSeed({ baseAddress: buyer, programAddress: program, seed: receiptSeed(drop) });
 }
 
+/** Where a drop of random pictures keeps its pictures: the address the System program derives from
+ * the drop's address, the seed "pictures" and the program. Only the drop's own keypair can create it,
+ * which it does in the opening. */
+export function picturesAddress(program: Address, drop: Address): Promise<Address> {
+  return createAddressWithSeed({ baseAddress: drop, programAddress: program, seed: 'pictures' });
+}
+
 // ---------------------------------------------------------------- opening a drop
+
+/** One picture of a drop of random pictures: its name (1 to 32 bytes of UTF-8), which its NFTs are
+ * named with, and how many of it the drop mints. */
+export type PictureInput = { name: string; supply: number };
+
+/** What is wrong with a drop's pictures, or undefined: 1 to 100 of them, each with a name of 1 to 32
+ * bytes and a supply of at least 1, the supplies adding up to `cap` if it is given. */
+export function picturesProblem(pictures: PictureInput[], cap?: bigint): string | undefined {
+  if (pictures.length < 1 || pictures.length > MAX_PICTURES) return `a drop has 1 to ${MAX_PICTURES} pictures`;
+  for (const [i, p] of pictures.entries()) {
+    const len = utf8(p.name).length;
+    if (len < 1 || len > MAX_PICTURE_NAME) return `picture ${i + 1}'s name is ${len} bytes, and it takes 1 to ${MAX_PICTURE_NAME}`;
+    if (!Number.isInteger(p.supply) || p.supply < 1 || p.supply > MAX_PICTURE_SUPPLY) return `picture ${i + 1}'s supply is not a whole number from 1 to 4,294,967,295`;
+  }
+  const sum = pictures.reduce((n, p) => n + BigInt(p.supply), 0n);
+  if (cap !== undefined && sum !== cap) return `the pictures' supplies add up to ${sum}, and the drop's cap is ${cap}`;
+  return undefined;
+}
 
 export type OpenDropInput = {
   program: Address;
@@ -133,12 +185,19 @@ export type OpenDropInput = {
   collectionUri: string;
   /** Lamports for the drop's account: the rent-exempt minimum for 560 bytes. */
   dropRent: bigint;
+  /** On a drop of random pictures, how many pictures it has (1 to 100; their names and supplies are
+   * added after, with `addPicturesInstructions`), and the rent-exempt minimum for its pictures
+   * account (`picturesSize`). Left out: a drop of one picture, its NFTs numbered. */
+  pictureCount?: number;
+  picturesRent?: bigint;
 };
 
 const ZERO_ADDRESS = new Uint8Array(32);
 
-/** The two instructions that open a drop, to go in one transaction: the System program's creation of
- * the drop's account, and the program's OpenDrop. No allowlist and no royalties. */
+/** The instructions that open a drop, to go in one transaction: the System program's creation of the
+ * drop's account, on a drop of random pictures its creation of the pictures account (from the drop's
+ * address, which the drop's keypair signs for), and the program's OpenDrop. No allowlist and no
+ * royalties. The payer is who may then add the pictures. */
 export async function openDropInstructions(input: OpenDropInput): Promise<Instruction[]> {
   const name = utf8(input.namePrefix);
   const uri = utf8(input.uriPrefix);
@@ -169,6 +228,10 @@ export async function openDropInstructions(input: OpenDropInput): Promise<Instru
   }
   const all = [input.treasury, ...others.map((o) => o.address)];
   if (new Set(all).size !== all.length) throw new Error('a wallet can be named once in a split');
+  const count = input.pictureCount ?? 0;
+  if (!Number.isInteger(count) || count < 0 || count > MAX_PICTURES) throw new Error(`a drop has at most ${MAX_PICTURES} pictures`);
+  if (BigInt(count) > input.cap) throw new Error('a drop of pictures mints at least one of each');
+  if (count > 0 && input.picturesRent === undefined) throw new Error('the rent for the pictures account is needed to make it');
 
   const a = await dropAddresses(input.program, input.drop.address);
   // the 352 bytes with a fixed place, then the four strings
@@ -202,6 +265,7 @@ export async function openDropInstructions(input: OpenDropInput): Promise<Instru
     view.setBigUint64(256 + 48 * i, phase.price, true);
   });
   data[344] = 1 + phases.length;
+  data[345] = count; // how many pictures: 0 for none
   let at = 352;
   for (const part of [name, uri, collName, collUri]) {
     data.set(part, at);
@@ -223,7 +287,91 @@ export async function openDropInstructions(input: OpenDropInput): Promise<Instru
       { address: SYSTEM, role: AccountRole.READONLY },
       { address: CORE, role: AccountRole.READONLY },
   ];
-  return [create, { programAddress: input.program, accounts, data }];
+  if (count === 0) return [create, { programAddress: input.program, accounts, data }];
+  // a drop of pictures: its pictures account, made at the address only the drop's keypair can sign for
+  const pictures = await picturesAddress(input.program, input.drop.address);
+  const createPictures = getCreateAccountWithSeedInstruction({
+    payer: input.payer,
+    newAccount: pictures,
+    baseAccount: input.drop,
+    base: input.drop.address,
+    seed: 'pictures',
+    amount: input.picturesRent!,
+    space: picturesSize(count),
+    programAddress: input.program,
+  });
+  accounts.push({ address: pictures, role: AccountRole.WRITABLE });
+  return [create, createPictures, { programAddress: input.program, accounts, data }];
+}
+
+// ---------------------------------------------------------------- adding the pictures
+
+export type AddPicturesInput = {
+  program: Address;
+  drop: Address;
+  /** Who opened the drop (its payer), who alone may add its pictures. It signs and pays for each batch. */
+  loader: TransactionSigner;
+  /** All the drop's pictures, in order. */
+  pictures: PictureInput[];
+  /** How many the pictures account holds already (its count added so far): the batches begin there. */
+  from?: number;
+};
+
+/** AddPictures for the pictures from `first` on: `[3, first, how many, then each: name length, name,
+ * supply u32]`. */
+export function addPicturesInstruction(program: Address, drop: Address, pictures: Address, loader: TransactionSigner, first: number, batch: PictureInput[]): Instruction {
+  const names = batch.map((p) => utf8(p.name));
+  const data = new Uint8Array(3 + names.reduce((n, name) => n + 1 + name.length + 4, 0));
+  const view = new DataView(data.buffer);
+  data[0] = 3; // AddPictures
+  data[1] = first;
+  data[2] = batch.length;
+  let at = 3;
+  batch.forEach((p, i) => {
+    const name = names[i]!;
+    data[at] = name.length;
+    data.set(name, at + 1);
+    view.setUint32(at + 1 + name.length, p.supply, true);
+    at += 1 + name.length + 4;
+  });
+  const accounts: Meta[] = [
+    { address: loader.address, role: AccountRole.READONLY_SIGNER, signer: loader },
+    { address: drop, role: AccountRole.READONLY },
+    { address: pictures, role: AccountRole.WRITABLE },
+  ];
+  return { programAddress: program, accounts, data };
+}
+
+/** The size of a transaction of `instructions` paid for by `payer`, as it goes over the wire, with the
+ * Compute Budget instructions the app's client adds to every transaction. */
+export function transactionSize(payer: TransactionSigner, instructions: Instruction[]): number {
+  const message = pipe(
+    createTransactionMessage({ version: 0 }),
+    (m) => setTransactionMessageFeePayerSigner(payer, m),
+    (m) => setTransactionMessageLifetimeUsingBlockhash({ blockhash: '11111111111111111111111111111111' as Blockhash, lastValidBlockHeight: 0n }, m),
+    (m) => appendTransactionMessageInstructions(instructions, m),
+    (m) => fillTransactionMessageProvisoryResourceLimits(m),
+  );
+  return getTransactionMessageSize(message);
+}
+
+/** The batches that add a drop's pictures, from the first not yet added: one AddPictures each, as many
+ * pictures in each as fit in one transaction, each to go in a transaction of its own, in order. The last
+ * batch is accepted only if the supplies of all the pictures add up to the drop's cap. */
+export async function addPicturesInstructions(input: AddPicturesInput): Promise<Instruction[]> {
+  const problem = picturesProblem(input.pictures);
+  if (problem) throw new Error(problem);
+  const pictures = await picturesAddress(input.program, input.drop);
+  const batches: Instruction[] = [];
+  let first = input.from ?? 0;
+  while (first < input.pictures.length) {
+    let k = 1;
+    const make = (n: number) => addPicturesInstruction(input.program, input.drop, pictures, input.loader, first, input.pictures.slice(first, first + n));
+    while (first + k < input.pictures.length && transactionSize(input.loader, [make(k + 1)]) <= TRANSACTION_LIMIT) k += 1;
+    batches.push(make(k));
+    first += k;
+  }
+  return batches;
 }
 
 // ---------------------------------------------------------------- claiming
@@ -245,7 +393,8 @@ export type ClaimInput = {
 };
 
 /** The instructions of a claim, to go in one transaction: on a drop with a limit per wallet the
- * creation of the buyer's receipt if it is not there yet, and then the program's Claim. */
+ * creation of the buyer's receipt if it is not there yet, and then the program's Claim. On a drop of
+ * random pictures the transaction must hold nothing but these and Compute Budget's (6010). */
 export async function claimInstructions(input: ClaimInput): Promise<Instruction[]> {
   const { program, drop, state, buyer, asset } = input;
   const a = await dropAddresses(program, drop);
@@ -260,6 +409,14 @@ export async function claimInstructions(input: ClaimInput): Promise<Instruction[
     { address: SYSTEM, role: AccountRole.READONLY },
     { address: CORE, role: AccountRole.READONLY },
   ];
+  // on a drop of random pictures: its pictures account, and the two sysvars the draw needs
+  if (state.pictures > 0) {
+    accounts.push(
+      { address: await picturesAddress(program, drop), role: AccountRole.WRITABLE },
+      { address: SLOT_HASHES, role: AccountRole.READONLY },
+      { address: INSTRUCTIONS, role: AccountRole.READONLY },
+    );
+  }
   if (state.perWallet > 0) {
     const receipt = await receiptAddress(program, drop, buyer.address);
     if (!input.receiptExists) {
@@ -293,6 +450,18 @@ export async function claimInstructions(input: ClaimInput): Promise<Instruction[
   for (const extra of more) accounts.push({ address: extra.address, role: AccountRole.WRITABLE_SIGNER, signer: extra });
   instructions.push({ programAddress: program, accounts, data: new Uint8Array([1]) });
   return instructions;
+}
+
+/** The most NFTs, from 1 to `most`, that one claim on a drop can mint in a transaction that fits: on
+ * a drop with a limit per wallet and the receipt still to make, or with many treasuries, five may not.
+ * Worked out with stand-in keypairs, which take the room real ones do. */
+export async function mostThatFit(program: Address, drop: Address, state: Drop, buyer: TransactionSigner, most: number, receiptExists = false): Promise<number> {
+  const assets = await Promise.all(Array.from({ length: Math.max(1, most) }, () => generateKeyPairSigner()));
+  for (let k = Math.max(1, most); k > 1; k--) {
+    const instructions = await claimInstructions({ program, drop, state, buyer, asset: assets[0]!, moreAssets: assets.slice(1, k), receiptExists, receiptRent: 1n });
+    if (transactionSize(buyer, instructions) <= TRANSACTION_LIMIT) return k;
+  }
+  return 1;
 }
 
 // ---------------------------------------------------------------- handing the collection back
@@ -346,6 +515,9 @@ export type Drop = {
   hasAllowlist: boolean;
   namePrefix: string;
   uriPrefix: string;
+  /** How many pictures its NFTs are drawn among: 0 for a drop of one picture, its NFTs numbered; 1 to
+   * 100 for a drop of random pictures, whose NFTs are named after the picture each one drew. */
+  pictures: number;
 };
 
 const MAGIC = utf8('LEANDROP');
@@ -392,7 +564,61 @@ export function decodeDrop(data: ReadonlyUint8Array): Drop | undefined {
     stop: view.getBigUint64(280, true),
     creator: creator.some((b) => b !== 0) ? key(288) : undefined,
     hasAllowlist: root.some((b) => b !== 0),
+    pictures: bytes[553] ?? 0,
   };
+}
+
+export type Pictures = {
+  /** Who may add the pictures: the wallet that opened the drop. */
+  loader: Address;
+  /** How many the drop has, and how many of them have been added; it takes claims once they are equal. */
+  count: number;
+  loaded: number;
+  /** The sum of the supplies added so far. */
+  sum: bigint;
+  /** The pictures added so far, in order: each one's name, supply, and how many of it are minted. */
+  added: { name: string; supply: number; minted: number }[];
+};
+
+const PICS_MAGIC = utf8('LEANPICS');
+
+/** A drop's pictures account, read. Returns undefined for anything that is not an opened one. The
+ * account's owner and address are for the caller to check: the program's, at `picturesAddress`. */
+export function decodePictures(data: ReadonlyUint8Array): Pictures | undefined {
+  const bytes = new Uint8Array(data);
+  if (bytes.length < 64 || !PICS_MAGIC.every((b, i) => bytes[i] === b)) return undefined;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const count = bytes[48] ?? 0;
+  const loaded = bytes[49] ?? 0;
+  if (count < 1 || count > MAX_PICTURES || loaded > count || bytes.length !== Number(picturesSize(count))) return undefined;
+  const added = Array.from({ length: loaded }, (_, i) => {
+    const at = 64 + 48 * i;
+    const len = Math.min(bytes[at + 8] ?? 0, MAX_PICTURE_NAME);
+    return { supply: view.getUint32(at, true), minted: view.getUint32(at + 4, true), name: text(bytes.subarray(at + 16, at + 16 + len)) };
+  });
+  return {
+    loader: getAddressDecoder().decode(bytes.subarray(8, 40)),
+    sum: view.getBigUint64(40, true),
+    count,
+    loaded,
+    added,
+  };
+}
+
+/** The chance that the next NFT of a drop of random pictures is each picture: what it has left over
+ * what they all have left. All zeros once every one is minted. */
+export function oddsOf(pictures: Pictures): number[] {
+  const left = pictures.added.map((p) => Math.max(0, p.supply - p.minted));
+  const total = left.reduce((n, l) => n + l, 0);
+  return left.map((l) => (total === 0 ? 0 : l / total));
+}
+
+/** Which picture of a drop of random pictures an NFT drew, from its URI: the URI prefix, the picture's
+ * number from 0, and ".json". Undefined if the URI is not of that form. */
+export function pictureOf(drop: Drop, uri: string): number | undefined {
+  if (!uri.startsWith(drop.uriPrefix) || !uri.endsWith('.json')) return undefined;
+  const middle = uri.slice(drop.uriPrefix.length, -'.json'.length);
+  return /^(0|[1-9]\d?)$/.test(middle) && Number(middle) < drop.pictures ? Number(middle) : undefined;
 }
 
 /** A share of a price in whole percent, rounded down, as the program works it out. */
@@ -424,9 +650,10 @@ export function priceAt(drop: Drop, now: bigint): bigint {
 }
 
 /** Whether a claim of `count` NFTs can go through at `now` (seconds since 1970), by the drop's own
- * rules. */
-export function claimable(drop: Drop, now: bigint, count = 1): { ok: true } | { ok: false; why: string } {
+ * rules; on a drop of random pictures, given what its pictures account holds. */
+export function claimable(drop: Drop, now: bigint, count = 1, pictures?: Pictures): { ok: true } | { ok: false; why: string } {
   if (drop.minted >= drop.cap) return { ok: false, why: ERRORS[6001]! };
+  if (pictures && pictures.loaded < pictures.count) return { ok: false, why: ERRORS[6009]! };
   if (drop.minted + BigInt(count) > drop.cap) return { ok: false, why: `Only ${drop.cap - drop.minted} left.` };
   if (drop.start !== 0n && now < drop.start) return { ok: false, why: ERRORS[6003]! };
   if (drop.stop !== 0n && now >= drop.stop) return { ok: false, why: ERRORS[6004]! };

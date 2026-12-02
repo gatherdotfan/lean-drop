@@ -121,7 +121,7 @@ The name is the drop's name prefix and `number` in decimal, the URI its URI pref
 the collection's as they are in `t`. (The two together are no more than 205 bytes.) Nothing is assumed
 of the program called: this is for every `cpiHandler`. -/
 theorem mint_leaves_the_nft {c : ClaimAccounts} {number : UInt64} {t s' : SvmState}
-    {name uri : List UInt8} {sp : Splits} (h : mint c number t = .ok () s') (L : Layout t c sp)
+    {name uri : List UInt8} {sp : Splits} {pp : Pictures} (h : mint c pp number t = .ok () s') (hpp : pp.count = 0) (L : Layout t c sp)
     (hroom : 880 ≤ t.stackSp.toNat) (hstack : t.stackSp.toNat ≤ c.buyer.toNat)
     (hl : Lengths t (AccountView.dataPtr c.drop))
     (hname : name = t.readBytes (AccountView.dataPtr c.drop + offName)
@@ -141,7 +141,7 @@ theorem mint_leaves_the_nft {c : ClaimAccounts} {number : UInt64} {t s' : SvmSta
   have hd := dataPtr_toNat (A := c.drop) (by omega)
   -- up to the call: the instruction's data and the six accounts, on the stack
   obtain ⟨u, v, accs, data, dataLen, hcall, hchk, hspu, haccs, hupu, r0, r1, r2, r3, r4, r5, hbytes,
-    -, hdatapos, hdl⟩ := mint_run h hl (by omega) (by omega)
+    -, hdatapos, hdl⟩ := mint_run h hpp hl (by omega) (by omega)
   rw [← hname, ← huri] at hbytes
   have hlen11 : dataLen.toNat = 11 + name.length + uri.length := by
     have := congrArg List.length hbytes
@@ -253,9 +253,9 @@ are a drop's, and either the System program is as lean-svm models it or the NFT 
 at the asset's address: in the state it ends in, the asset holds the NFT numbered `number`, with the
 buyer's and the collection's addresses and the drop's two prefixes as they are in `t` (the name and
 the URI together no more than 205 bytes); and the collection's address is as it was. -/
-theorem payAndMint_leaves_the_nft {c : ClaimAccounts} {sp : Splits} {number price : UInt64}
+theorem payAndMint_leaves_the_nft {c : ClaimAccounts} {sp : Splits} {pp : Pictures} {number price : UInt64}
     {t u : SvmState}
-    (h : payAndMint c sp number price t = .ok () u) (L : Layout t c sp)
+    (h : payAndMint c sp pp number price t = .ok () u) (hpp : pp.count = 0) (L : Layout t c sp)
     (hroom : 1880 ≤ t.stackSp.toNat) (hstack : t.stackSp.toNat ≤ c.buyer.toNat)
     (hl : Lengths t (AccountView.dataPtr c.drop))
     (hm : (IsSystem t (AccountView.keyPtr c.sysProg) ∧ SystemModelled t) ∨
@@ -282,7 +282,7 @@ theorem payAndMint_leaves_the_nft {c : ClaimAccounts} {sp : Splits} {number pric
   have m4 := L.t4
   have hlt := c.auth.toNat_lt
   have hd := dataPtr_toNat (A := c.drop) (by omega)
-  obtain ⟨t0, hmint, hsp1, hsp2, hpre⟩ : ∃ t0 : SvmState, mint c number t0 = .ok () u ∧
+  obtain ⟨t0, hmint, hsp1, hsp2, hpre⟩ : ∃ t0 : SvmState, mint c pp number t0 = .ok () u ∧
       t0.stackSp.toNat ≤ t.stackSp.toNat ∧ t.stackSp.toNat ≤ t0.stackSp.toNat + 1000 ∧
       ∀ x : UInt64, c.buyer.toNat ≤ x.toNat →
         (x.toNat < c.buyer.toNat + 72 ∨ c.buyer.toNat + 80 ≤ x.toNat) →
@@ -341,7 +341,7 @@ theorem payAndMint_leaves_the_nft {c : ClaimAccounts} {sp : Splits} {number pric
       fun x h1 h2 => hkeep x (by omega) (by omega) (by omega) (by omega)]
     rfl
   obtain ⟨mown, mlen, mdata, mshort⟩ :=
-    mint_leaves_the_nft hmint Lt0 (by omega) (by omega) (hl.of_frame r9 r10) hname huri
+    mint_leaves_the_nft hmint hpp Lt0 (by omega) (by omega) (hl.of_frame r9 r10) hname huri
   have kb : t0.readBytes (AccountView.keyPtr c.buyer) 32
       = t.readBytes (AccountView.keyPtr c.buyer) 32 :=
     readBytes_eq_of_mem_eq (a := c.buyer + 8) (by aw) fun x h1 h2 =>
@@ -352,7 +352,7 @@ theorem payAndMint_leaves_the_nft {c : ClaimAccounts} {sp : Splits} {number pric
       hkeep x (by revert h1; aw) (by revert h2; aw) (by revert h1; aw) (by revert h1; aw)
   rw [kb, kc] at mdata
   refine ⟨⟨mown, mlen, mdata⟩, mshort, fun x h1 h2 => ?_⟩
-  refine payAndMint_keeps_of_layout h L hroom hstack hl hm x (by omega) (by omega) ?_ ?_ ?_ ?_
+  refine payAndMint_keeps_of_layout h hpp L hroom hstack hl hm x (by omega) (by omega) ?_ ?_ ?_ ?_
     (by omega) ?_
   · rcases l3 with e | ⟨e1, e2⟩ <;> omega
   · rcases m2 with e | ⟨e1, e2⟩ <;> omega
@@ -382,7 +382,7 @@ set_option maxHeartbeats 4000000 in
 new asset `a` holds the NFT numbered one more than the drop had minted, with the buyer's address and
 the drop's prefixes as the claim found them and the collection's as it was before this NFT; and no
 byte `Away` from the accounts this NFT's calls are given changed. -/
-theorem Kept.step_nft {s u u' : SvmState} {c : ClaimAccounts} {sp : Splits} {rd : Ptr}
+theorem Kept.step_nft {s u u' : SvmState} {c : ClaimAccounts} {sp : Splits} {pp : Pictures} {rd : Ptr}
     {price cap limit : UInt64} {xs : List AccountView} {a : AccountView} {rest : List AccountView}
     (hP : Placed s c sp rd limit xs) (hsuf : (a :: rest) <:+ xs)
     (hK : Kept s u c sp (a :: rest))
@@ -390,7 +390,7 @@ theorem Kept.step_nft {s u u' : SvmState} {c : ClaimAccounts} {sp : Splits} {rd 
     (hsys : IsSystem s (AccountView.keyPtr c.sysProg))
     (hcore : IsCore s (AccountView.keyPtr c.coreProg))
     (hkl : CallsKeepLengths s c) (hl : Lengths s (AccountView.dataPtr c.drop))
-    (h : mintOneMore c sp a rd price cap limit u = .ok () u') :
+    (h : mintOneMore c sp pp a rd price cap limit u = .ok () u') (hpp : pp.count = 0) :
     HasNft u' a (s.readBytes (AccountView.keyPtr c.buyer) 32)
         (u.readBytes (AccountView.keyPtr c.collection) 32)
         (nameOf s (AccountView.dataPtr c.drop)
@@ -403,7 +403,7 @@ theorem Kept.step_nft {s u u' : SvmState} {c : ClaimAccounts} {sp : Splits} {rd 
           ((u.readU64 (AccountView.dataPtr c.drop + offMinted)).toNat + 1)).length ≤ 205 ∧
       (∀ x : UInt64, Away s c xs (a :: rest) x → u'.mem x = u.mem x) := by
   obtain ⟨-, -, -, -, -, -, t, u1, number, newCollected, hpm, Lt, hroomT, hstkT, hlt, hmt, -, -,
-    -, htu, hu', hnum⟩ := Kept.step hP hsuf hK hm hsys hcore hkl hl h
+    -, htu, hu', hnum⟩ := Kept.step hP hsuf hK hm hsys hcore hkl hl h hpp
   have hax : a ∈ xs := hsuf.subset (List.mem_cons_self ..)
   obtain ⟨g1, g2, g3, g4, g5, -, -⟩ := hP.extras.after a hax
   have L1 := hP.layout
@@ -459,7 +459,7 @@ theorem Kept.step_nft {s u u' : SvmState} {c : ClaimAccounts} {sp : Splits} {rd 
   have eB := eL c.buyer (by simp) (by omega) fun y _ h2 => hrdF y (by omega)
   have eS := eL c.sysProg (by simp) (by omega) fun y _ h2 => hrdF y (by omega)
   -- the NFT, as `payAndMint` left it
-  obtain ⟨hnft, hshort, -⟩ := payAndMint_leaves_the_nft hpm Lt hroomT hstkT hlt hmt
+  obtain ⟨hnft, hshort, -⟩ := payAndMint_leaves_the_nft hpm hpp Lt hroomT hstkT hlt hmt
   dsimp only at hnft hshort
   have kb : t.readBytes (AccountView.keyPtr c.buyer) 32
       = s.readBytes (AccountView.keyPtr c.buyer) 32 :=
@@ -523,7 +523,7 @@ theorem Kept.step_nft {s u u' : SvmState} {c : ClaimAccounts} {sp : Splits} {rd 
       (limit = 0 ∨ x.toNat < rd.toNat ∨ rd.toNat + 8 ≤ x.toNat) → u'.mem x = u.mem x := by
     intro x h1 h2 h3 h4 k2 k3 k4 hr
     rw [hu1 x (by omega)]
-    refine (payAndMint_keeps_of_layout hpm Lt hroomT hstkT hlt hmt x (by omega)
+    refine (payAndMint_keeps_of_layout hpm hpp Lt hroomT hstkT hlt hmt x (by omega)
       (by dsimp only; omega) (by dsimp only; rcases l3 with e | ⟨e1, e2⟩ <;> omega) k2 k3 k4
       (by dsimp only; omega) ?_).trans (htu x hr)
     intro X hX
@@ -555,15 +555,15 @@ assets `rest` still to mint, the `mintOneMore`s at them leave each holding its N
 than the drop had minted, and on, in order, with the buyer's address and the drop's prefixes as the
 claim found them and the collection's as it was before them; and they change no byte `Away` from
 them. -/
-theorem Kept.nfts {s : SvmState} {c : ClaimAccounts} {sp : Splits} {rd : Ptr}
+theorem Kept.nfts {s : SvmState} {c : ClaimAccounts} {sp : Splits} {pp : Pictures} {rd : Ptr}
     {price cap limit : UInt64} {xs : List AccountView}
     (hP : Placed s c sp rd limit xs)
     (hm : SystemModelled s ∨ (price = 0 ∧ ∀ A ∈ xs, s.readU64 (A + ABI.accLamportsOffset) = 0))
     (hsys : IsSystem s (AccountView.keyPtr c.sysProg))
     (hcore : IsCore s (AccountView.keyPtr c.coreProg))
-    (hkl : CallsKeepLengths s c) (hl : Lengths s (AccountView.dataPtr c.drop)) :
+    (hkl : CallsKeepLengths s c) (hl : Lengths s (AccountView.dataPtr c.drop)) (hpp : pp.count = 0) :
     ∀ (rest : List AccountView) (u u' : SvmState), rest <:+ xs → Kept s u c sp rest →
-      Mints c sp rd price cap limit rest u u' →
+      Mints c sp pp rd price cap limit rest u u' →
       (∀ x : UInt64, Away s c xs rest x → u'.mem x = u.mem x) ∧
       ∀ (i : Nat) (hi : i < rest.length),
         HasNft u' (rest[i]'hi) (s.readBytes (AccountView.keyPtr c.buyer) 32)
@@ -587,8 +587,8 @@ theorem Kept.nfts {s : SvmState} {c : ClaimAccounts} {sp : Splits} {rd : Ptr}
     cases hm' with
     | cons hstep hrest =>
       rename_i t
-      obtain ⟨hK', -, hnum, -⟩ := Kept.step hP hsuf hK hm hsys hcore hkl hl hstep
-      obtain ⟨hnft, hshort, hfr⟩ := Kept.step_nft hP hsuf hK hm hsys hcore hkl hl hstep
+      obtain ⟨hK', -, hnum, -⟩ := Kept.step hP hsuf hK hm hsys hcore hkl hl hstep hpp
+      obtain ⟨hnft, hshort, hfr⟩ := Kept.step_nft hP hsuf hK hm hsys hcore hkl hl hstep hpp
       obtain ⟨k1, k2⟩ := ih t u' (List.IsSuffix.trans (List.suffix_cons a rest) hsuf) hK' hrest
       have hax : a ∈ xs := hsuf.subset (List.mem_cons_self ..)
       obtain ⟨g1, -, -, -, g5, -, -⟩ := hP.extras.after a hax
@@ -646,7 +646,7 @@ collection's, and the name and the URI of the drop's NFT numbered `minted + 1 + 
 theorem claim_leaves_the_nfts (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
     (ixLen : UInt64) (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧ ∀ sp : Splits, SplitChecked s c sp →
-      Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → ManySetting s c n →
+      Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → NoPictures s c → ManySetting s c n →
       (SystemModelled s ∨ (VerifyWindow.priceNow s (AccountView.dataPtr c.drop) = 0 ∧ NoSweep s c n)) →
       ∃ xs : List AccountView, xs.length = (n - fixedOf s c).toNat ∧ xs.length ≤ 4 ∧
         (xs ≠ [] → ExtrasChecked s c n xs) ∧
@@ -659,9 +659,10 @@ theorem claim_leaves_the_nfts (a0 : AccountView) (n : UInt64) (progId ixPtr : Pt
             (uriOf s (AccountView.dataPtr c.drop)
               ((s.readU64 (AccountView.dataPtr c.drop + offMinted)).toNat + 1 + i)) := by
   obtain ⟨c, hc, hrun⟩ := claim_parts a0 n progId ixPtr ixLen s s' h
-  refine ⟨c, hc, fun sp hsp hs hl hmany hmod => ?_⟩
-  obtain ⟨t, s3, s7, number, newCollected, xs, rd, hpm, Lt, hroomT, hstkT, hlt, wh, hup, -, -,
-    hstep, hm7, -, h7, -, -, hlen, hfew, hmints, hrcp, hmore⟩ := hrun sp hsp hs hl hmany hmod
+  refine ⟨c, hc, fun sp hsp hs hl hnp hmany hmod => ?_⟩
+  obtain ⟨pp, t, s3, s7, number, newCollected, xs, rd, hpp0, hpm, Lt, hroomT, hstkT, hlt, wh, hup, -, -,
+    hstep, hm7, -, h7, -, -, hlen, hfew, hmints, hrcp, hmore⟩ := hrun sp hsp hs hl hnp hmany hmod
+  have hpp := hpp0 hnp
   obtain ⟨L, hlo, hfirst⟩ := layout_low hc hsp hs
   have hnum := (claimStep_ok _ _ _ _ _ _ _ _ hstep).2.1
   have l1 := L.drop
@@ -683,7 +684,7 @@ theorem claim_leaves_the_nfts (a0 : AccountView) (n : UInt64) (progId ixPtr : Pt
       rw [← hz]
       exact readU64_congr (by show (c.asset + 72).toNat + 8 ≤ _; aw) fun y hy _ =>
         hup y (by revert hy; show (c.asset + 72).toNat ≤ _ → _; aw)
-  obtain ⟨hnft, hshort, hcollT⟩ := payAndMint_leaves_the_nft hpm Lt hroomT hstkT hlt hmt
+  obtain ⟨hnft, hshort, hcollT⟩ := payAndMint_leaves_the_nft hpm hpp Lt hroomT hstkT hlt hmt
   -- `t` is `s` above the buyer
   have kb : t.readBytes (AccountView.keyPtr c.buyer) 32
       = s.readBytes (AccountView.keyPtr c.buyer) 32 :=
@@ -744,7 +745,7 @@ theorem claim_leaves_the_nfts (a0 : AccountView) (n : UInt64) (progId ixPtr : Pt
     subst hi0
     simpa using hfst
   · obtain ⟨-, hP, hK, hkl, -, hm''⟩ := hmore hx0
-    obtain ⟨k1, k2⟩ := Kept.nfts hP hm'' hc.system hc.core hkl hl xs s7 s' (List.suffix_refl xs) hK
+    obtain ⟨k1, k2⟩ := Kept.nfts hP hm'' hc.system hc.core hkl hl hpp xs s7 s' (List.suffix_refl xs) hK
       hmints
     cases i with
     | zero =>
@@ -775,7 +776,7 @@ theorem claim_leaves_nfts_of_the_drop (a0 : AccountView) (n : UInt64) (progId ix
     (ixLen : UInt64) (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧ c.buyer = a0 ∧ Signed s c.buyer ∧
       ∀ sp : Splits, SplitChecked s c sp →
-      Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → ManySetting s c n →
+      Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → NoPictures s c → ManySetting s c n →
       (SystemModelled s ∨ (VerifyWindow.priceNow s (AccountView.dataPtr c.drop) = 0 ∧ NoSweep s c n)) →
       ∃ xs : List AccountView, xs.length = (n - fixedOf s c).toNat ∧ xs.length ≤ 4 ∧
         (xs ≠ [] → ExtrasChecked s c n xs) ∧
@@ -788,9 +789,9 @@ theorem claim_leaves_nfts_of_the_drop (a0 : AccountView) (n : UInt64) (progId ix
             (uriOf s (AccountView.dataPtr c.drop)
               ((s.readU64 (AccountView.dataPtr c.drop + offMinted)).toNat + 1 + i)) := by
   obtain ⟨c, hc, k⟩ := claim_leaves_the_nfts a0 n progId ixPtr ixLen s s' h
-  refine ⟨c, hc, hc.buyer.1, hc.signed, fun sp hsp hs hl hmany hm => ?_⟩
+  refine ⟨c, hc, hc.buyer.1, hc.signed, fun sp hsp hs hl hnp hmany hm => ?_⟩
   rw [sameKey_bytes hc.collection_recorded]
-  exact k sp hsp hs hl hmany hm
+  exact k sp hsp hs hl hnp hmany hm
 
 /-- **The NFT a claim leaves, whatever Metaplex Core does.** On the machine a claim runs on
 (`Setting`, and `ManySetting` for a claim of more than one NFT), on a drop whose lengths are a
@@ -822,7 +823,7 @@ machine. -/
 theorem claim_leaves_the_nft (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : UInt64)
     (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧ ∀ sp : Splits, SplitChecked s c sp →
-      (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → ManySetting s c n →
+      (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → NoPictures s c → ManySetting s c n →
         (SystemModelled s ∨ (n = fixedOf s c ∧ NoTransfer s c sp) ∨
           (VerifyWindow.priceNow s (AccountView.dataPtr c.drop) = 0 ∧ NoSweep s c n)) →
         IsCore s' (AccountView.ownerPtr c.asset) ∧
@@ -838,7 +839,7 @@ theorem claim_leaves_the_nft (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr
   obtain ⟨c, hc, hrun⟩ := claim_one a0 n progId ixPtr ixLen s s' h
   obtain ⟨c', hc', hmany⟩ := claim_leaves_the_nfts a0 n progId ixPtr ixLen s s' h
   obtain rfl := claimChecked_unique hc hc'
-  refine ⟨c, hc, fun sp hsp hs hl hms hm3 => ?_⟩
+  refine ⟨c, hc, fun sp hsp hs hl hnp hms hm3 => ?_⟩
   rcases (Classical.em (n = fixedOf s c)).symm with hone | hone
   · have hm' : SystemModelled s ∨
         (VerifyWindow.priceNow s (AccountView.dataPtr c.drop) = 0 ∧ NoSweep s c n) := by
@@ -846,7 +847,7 @@ theorem claim_leaves_the_nft (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr
       · exact Or.inl hm
       · exact absurd hn hone
       · exact Or.inr hm
-    obtain ⟨xs, -, -, -, hall⟩ := hmany sp hsp hs hl hms hm'
+    obtain ⟨xs, -, -, -, hall⟩ := hmany sp hsp hs hl hnp hms hm'
     have k := hall 0 (by omega)
     simp only [List.getElem_cons_zero, Nat.add_zero] at k
     obtain ⟨k1, k2, k3⟩ := k
@@ -856,8 +857,9 @@ theorem claim_leaves_the_nft (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr
     · exact Or.inl hm
     · exact Or.inr hm
     · exact Or.inr ⟨by rw [hp0]; exact paidAll_free s c sp, hz⟩
-  obtain ⟨t, s3, number, hpm, hnum, Lt, hroom, hstack, hlt', wh, hup, -, hafter, -⟩ :=
+  obtain ⟨pp, t, s3, number, hpp0, hpm, hnum, Lt, hroom, hstack, hlt', wh, hup, -, hafter, -⟩ :=
     hrun sp hsp hs hl hone
+  have hpp := hpp0 hnp
   have L := layout hc hsp hs
   have l1 := L.drop
   have l2 := L.auth
@@ -870,7 +872,7 @@ theorem claim_leaves_the_nft (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr
   have hlt := c.auth.toNat_lt
   have hd := dataPtr_toNat (A := c.drop) (by omega)
   -- the payments and the sweep, if there are any, change only the lamports of six accounts
-  obtain ⟨t0, hmint, hsp1, hsp2, hpre⟩ : ∃ t0 : SvmState, mint c number t0 = .ok () s3 ∧
+  obtain ⟨t0, hmint, hsp1, hsp2, hpre⟩ : ∃ t0 : SvmState, mint c pp number t0 = .ok () s3 ∧
       t0.stackSp.toNat ≤ t.stackSp.toNat ∧ t.stackSp.toNat ≤ t0.stackSp.toNat + 1000 ∧
       ∀ x : UInt64, c.buyer.toNat ≤ x.toNat →
         (x.toNat < c.buyer.toNat + 72 ∨ c.buyer.toNat + 80 ≤ x.toNat) →
@@ -947,7 +949,7 @@ theorem claim_leaves_the_nft (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr
     rfl
   -- the minting, with its check
   obtain ⟨mown, mlen, mdata, mshort⟩ :=
-    mint_leaves_the_nft hmint Lt0 (by omega) (by omega) (hl.of_frame r9 r10) hname huri
+    mint_leaves_the_nft hmint hpp Lt0 (by omega) (by omega) (hl.of_frame r9 r10) hname huri
   -- the two addresses the check read are the ones the claim began with
   have kb : t0.readBytes (AccountView.keyPtr c.buyer) 32
       = s.readBytes (AccountView.keyPtr c.buyer) 32 :=
@@ -987,7 +989,7 @@ number. -/
 theorem claim_leaves_an_nft_of_the_drop (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
     (ixLen : UInt64) (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧ c.buyer = a0 ∧ Signed s c.buyer ∧
-      ∀ sp : Splits, SplitChecked s c sp → (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) →
+      ∀ sp : Splits, SplitChecked s c sp → (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → NoPictures s c →
         ManySetting s c n →
         (SystemModelled s ∨ (n = fixedOf s c ∧ NoTransfer s c sp) ∨
           (VerifyWindow.priceNow s (AccountView.dataPtr c.drop) = 0 ∧ NoSweep s c n)) →
@@ -1002,8 +1004,8 @@ theorem claim_leaves_an_nft_of_the_drop (a0 : AccountView) (n : UInt64) (progId 
               (s.readBytes (AccountView.dataPtr c.drop + offCollection) 32)
               (nftName s (AccountView.dataPtr c.drop)) (nftUri s (AccountView.dataPtr c.drop))) := by
   obtain ⟨c, hc, k⟩ := claim_leaves_the_nft a0 n progId ixPtr ixLen s s' h
-  refine ⟨c, hc, hc.buyer.1, hc.signed, fun sp hsp hs hl hms hm => ?_⟩
+  refine ⟨c, hc, hc.buyer.1, hc.signed, fun sp hsp hs hl hnp hms hm => ?_⟩
   rw [sameKey_bytes hc.collection_recorded]
-  exact k sp hsp hs hl hms hm
+  exact k sp hsp hs hl hnp hms hm
 
 end LeanDrop.VerifyNft

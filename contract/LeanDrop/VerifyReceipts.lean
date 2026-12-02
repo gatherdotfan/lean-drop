@@ -802,11 +802,11 @@ nothing changed, and the treasuries' entries to follow Core's. On a drop with on
 each of the others, and up to four more, the ninth a full entry that `receiptCount` passes, its count
 below the limit, to be written to its data that count and one more, and the treasuries' entries to
 follow the receipt's. -/
-theorem walletRule_run {c : ClaimAccounts} {n limit others : UInt64} {progId : Ptr}
+theorem walletRule_run {c : ClaimAccounts} {prev : AccountView} {n limit others : UInt64} {progId : Ptr}
     {r : Ptr × UInt64 × AccountView}
-    {s s' : SvmState} (h : walletRule c n progId limit others s = .ok r s') :
-    (limit = 0 ∧ (8 + others ≤ n ∧ n ≤ 8 + others + 4) ∧ r = (0, 0, c.coreProg) ∧ s' = s) ∨
-    (∃ receipt count, limit ≠ 0 ∧ (9 + others ≤ n ∧ n ≤ 9 + others + 4) ∧ Follows s c.coreProg receipt ∧
+    {s s' : SvmState} (h : walletRule c prev n progId limit others s = .ok r s') :
+    (limit = 0 ∧ (8 + others ≤ n ∧ n ≤ 8 + others + 4) ∧ r = (0, 0, prev) ∧ s' = s) ∨
+    (∃ receipt count, limit ≠ 0 ∧ (9 + others ≤ n ∧ n ≤ 9 + others + 4) ∧ Follows s prev receipt ∧
       Full s receipt ∧ receiptCount receipt c.buyer c.drop progId s = .ok count s' ∧
       count.toNat < limit.toNat ∧ r = (AccountView.dataPtr receipt, count + 1, receipt) ∧
       (count + 1).toNat = count.toNat + 1) := by
@@ -840,9 +840,9 @@ theorem walletRule_run {c : ClaimAccounts} {n limit others : UInt64} {progId : P
 
 /-- **`walletRule` changes only the stack**, and no more of it than the 112 bytes below the stack
 pointer. -/
-theorem walletRule_frame {c : ClaimAccounts} {n limit others : UInt64} {progId : Ptr}
+theorem walletRule_frame {c : ClaimAccounts} {prev : AccountView} {n limit others : UInt64} {progId : Ptr}
     {r : Ptr × UInt64 × AccountView}
-    {s s' : SvmState} (h : walletRule c n progId limit others s = .ok r s')
+    {s s' : SvmState} (h : walletRule c prev n progId limit others s = .ok r s')
     (hsp : 112 ≤ s.stackSp.toNat) :
     s'.cpiHandler = s.cpiHandler ∧
     s'.stackSp.toNat ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ s'.stackSp.toNat + 112 ∧
@@ -856,14 +856,15 @@ theorem walletRule_frame {c : ClaimAccounts} {n limit others : UInt64} {progId :
 
 /-- What is assumed of the machine a claim runs on, for the check of a receipt's address: there are
 112 bytes of stack to take, and the addresses that are hashed and compared (the buyer's, the drop's,
-the program's, and that of whatever entry follows Metaplex Core's in the input, which is the receipt
-when there is one) are `OffStack`. -/
-structure ReceiptSetting (s : SvmState) (c : ClaimAccounts) (progId : Ptr) : Prop where
+the program's, and that of whatever entry follows `prev` in the input (Core's, or on a drop of
+pictures the Instructions sysvar's), which is the receipt when there is one) are `OffStack`. -/
+structure ReceiptSetting (s : SvmState) (c : ClaimAccounts) (prev : AccountView) (progId : Ptr) :
+    Prop where
   room : 112 ≤ s.stackSp.toNat
   buyer : OffStack s (AccountView.keyPtr c.buyer) 32
   drop : OffStack s (AccountView.keyPtr c.drop) 16
   program : OffStack s progId 32
-  receipt : ∀ receipt, Follows s c.coreProg receipt → OffStack s (AccountView.keyPtr receipt) 32
+  receipt : ∀ receipt, Follows s prev receipt → OffStack s (AccountView.keyPtr receipt) 32
 
 /-- **The limit per wallet, as a claim applies it.** If `walletRule` passes, then either the drop has
 no limit, the claim has its eight accounts and one for each of the drop's `others` treasuries, and up
@@ -873,12 +874,12 @@ accounts and one for each of the others, and up to four more, the ninth is a ful
 following Metaplex Core's, it is the buyer's receipt for this drop (`ReceiptChecked`), the count in it
 is below the limit, what the claim is told to write to its data is that count and one more, and the
 entry the other treasuries follow is the receipt's. -/
-theorem walletRule_ok {c : ClaimAccounts} {n limit others : UInt64} {progId : Ptr}
+theorem walletRule_ok {c : ClaimAccounts} {prev : AccountView} {n limit others : UInt64} {progId : Ptr}
     {r : Ptr × UInt64 × AccountView}
-    {s s' : SvmState} (h : walletRule c n progId limit others s = .ok r s')
-    (hs : ReceiptSetting s c progId) :
-    (limit = 0 ∧ (8 + others ≤ n ∧ n ≤ 8 + others + 4) ∧ r = (0, 0, c.coreProg) ∧ s' = s) ∨
-    (∃ receipt count, limit ≠ 0 ∧ (9 + others ≤ n ∧ n ≤ 9 + others + 4) ∧ Follows s c.coreProg receipt ∧
+    {s s' : SvmState} (h : walletRule c prev n progId limit others s = .ok r s')
+    (hs : ReceiptSetting s c prev progId) :
+    (limit = 0 ∧ (8 + others ≤ n ∧ n ≤ 8 + others + 4) ∧ r = (0, 0, prev) ∧ s' = s) ∨
+    (∃ receipt count, limit ≠ 0 ∧ (9 + others ≤ n ∧ n ≤ 9 + others + 4) ∧ Follows s prev receipt ∧
       Full s receipt ∧ ReceiptChecked s receipt c.buyer c.drop progId count ∧
       count.toNat < limit.toNat ∧ r = (AccountView.dataPtr receipt, count + 1, receipt) ∧
       (count + 1).toNat = count.toNat + 1 ∧ TookStack s s') := by

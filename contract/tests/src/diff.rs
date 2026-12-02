@@ -115,10 +115,47 @@ const NOON: u64 = 1_800_000_000;
 const DATA: usize = 512;
 
 /// Keys a transaction cannot have writable, whatever an instruction asks: the runtime's reserved keys,
-/// of which the system program is the one used here, and the program the transaction calls. Another
-/// program named as an account, such as SPL Token or Metaplex Core, can be writable.
+/// of which the system program, the two sysvars, Compute Budget and the Memo program (as a program the
+/// transaction calls) are the ones used here, and the program the transaction calls. Another program
+/// named as an account, such as SPL Token or Metaplex Core, can be writable.
 fn demoted(c: &Chain, key: &Address) -> bool {
-    *key == SYSTEM || *key == c.program
+    [SYSTEM, c.program, SLOT_HASHES, INSTRUCTIONS, COMPUTE_BUDGET, MEMO].contains(key)
+}
+
+/// The Instructions sysvar's data, as the runtime makes it for a transaction of `ixs` paid for by
+/// `payer`, while instruction `at` runs: how many instructions (u16), where each is (u16 each), each
+/// instruction (how many accounts, u16; each account's flags, 1 if it signs and 2 if it is writable, as
+/// the transaction has it, and its address; the program's address; the data's length, u16, and the
+/// data), and last `at` (u16).
+fn instructions_sysvar(c: &Chain, ixs: &[Instruction], at: usize, payer: &Address) -> Vec<u8> {
+    let signs = |k: &Address| k == payer || ixs.iter().any(|ix| ix.accounts.iter().any(|m| m.pubkey == *k && m.is_signer));
+    let writes = |k: &Address| (k == payer || ixs.iter().any(|ix| ix.accounts.iter().any(|m| m.pubkey == *k && m.is_writable))) && !demoted(c, k);
+    let mut d = (ixs.len() as u16).to_le_bytes().to_vec();
+    d.extend(vec![0u8; 2 * ixs.len()]);
+    for (i, ix) in ixs.iter().enumerate() {
+        let off = (d.len() as u16).to_le_bytes();
+        d[2 + 2 * i..4 + 2 * i].copy_from_slice(&off);
+        d.extend((ix.accounts.len() as u16).to_le_bytes());
+        for m in &ix.accounts {
+            d.push(signs(&m.pubkey) as u8 | (writes(&m.pubkey) as u8) << 1);
+            d.extend(m.pubkey.as_ref());
+        }
+        d.extend(ix.program_id.as_ref());
+        d.extend((ix.data.len() as u16).to_le_bytes());
+        d.extend(&ix.data);
+    }
+    d.extend((at as u16).to_le_bytes());
+    d
+}
+
+/// An account as the runtime hands it to the program: the Instructions sysvar made for the
+/// transaction, and every other as it is now.
+fn account_for(c: &Chain, key: &Address, sysvar: &[u8]) -> Account {
+    if *key == INSTRUCTIONS {
+        Account { lamports: 0, data: sysvar.to_vec(), owner: SYSVAR, executable: false, rent_epoch: 0 }
+    } else {
+        c.svm.get_account(key).unwrap_or_default()
+    }
 }
 
 /// The input Agave hands a program for `ix` (`serialize_parameters_aligned`), from the accounts as
@@ -127,7 +164,7 @@ fn demoted(c: &Chain, key: &Address) -> bool {
 /// lamports, data length, data, 10,240 spare bytes, padding to a multiple of 8, rent epoch) and as the
 /// index of that entry after; then the instruction's data and the program's address. An account's
 /// privileges are the transaction's, so the union of what the instruction's mentions of it ask for.
-fn serialize(c: &Chain, ix: &Instruction) -> (Vec<u8>, Vec<Entry>) {
+fn serialize(c: &Chain, ix: &Instruction, sysvar: &[u8]) -> (Vec<u8>, Vec<Entry>) {
     let mut b: Vec<u8> = vec![];
     let mut entries = vec![];
     b.extend((ix.accounts.len() as u64).to_le_bytes());
@@ -138,7 +175,7 @@ fn serialize(c: &Chain, ix: &Instruction) -> (Vec<u8>, Vec<Entry>) {
             entries.push(Entry { key: m.pubkey, at: None });
             continue;
         }
-        let a = c.svm.get_account(&m.pubkey).unwrap_or_default();
+        let a = account_for(c, &m.pubkey, sysvar);
         let signer = ix.accounts.iter().any(|p| p.pubkey == m.pubkey && p.is_signer);
         let writable = ix.accounts.iter().any(|p| p.pubkey == m.pubkey && p.is_writable) && !demoted(c, &m.pubkey);
         entries.push(Entry { key: m.pubkey, at: Some(b.len()) });
@@ -164,8 +201,8 @@ fn serialize(c: &Chain, ix: &Instruction) -> (Vec<u8>, Vec<Entry>) {
 
 /// A program's return code for an error, as Solana encodes it: a custom code as itself, a built-in
 /// error as its number shifted left by 32.
-fn code(err: &str) -> Option<u64> {
-    let inner = err.strip_prefix("InstructionError(0, ")?.strip_suffix(')')?;
+fn code(err: &str, at: usize) -> Option<u64> {
+    let inner = err.strip_prefix(&format!("InstructionError({at}, "))?.strip_suffix(')')?;
     if let Some(n) = inner.strip_prefix("Custom(").and_then(|s| s.strip_suffix(')')) {
         return n.parse().ok();
     }
@@ -217,6 +254,10 @@ struct World {
     /// every key there is a keypair for here, and so can sign
     keys: HashMap<Address, Keypair>,
     drops: Vec<super::Drop>,
+    /// those of the drops that are drops of pictures, every picture added
+    pic_drops: Vec<super::Drop>,
+    /// drops of pictures whose pictures are being added
+    loading: Vec<super::Drop>,
     wallets: Vec<Address>,
     /// accounts to put where they do not belong
     pool: Vec<Address>,
@@ -293,6 +334,38 @@ impl World {
             keys.insert(d.key, key);
             drops.push(d);
         }
+        // drops of random pictures: three pictures, 1, 2 and 3 of them, whose treasury is one of the
+        // wallets; twenty of 3 each, with a limit and a split; four with phases and a list; a hundred
+        // of one each; and two whose pictures are never all added
+        let mut pic_drops = vec![];
+        let shapes: [(u64, Vec<u32>, u32, bool); 5] =
+            [(SOL / 100, vec![1, 2, 3], 0, true), (1_000, vec![3; 20], 3, true), (0, vec![5, 10, 1, 4], 0, true), (7, vec![1; 100], 0, true), (5, vec![2, 2], 0, false)];
+        for (i, (price, supplies, limit, all)) in shapes.into_iter().enumerate() {
+            let cap = supplies.iter().map(|s| *s as u64).sum();
+            let (mut d, key) = prepare(&mut c, cap, price, "", "ar://pics/");
+            d.pictures = supplies.iter().enumerate().map(|(k, s)| (format!("Pic {k}"), *s)).collect();
+            d.limit = limit;
+            d.creator = wallets[i % 5];
+            match i {
+                0 => d.treasury = wallets[1],
+                1 => d.others = vec![(wallets[2], 30), (wallets[3], 20)],
+                2 => {
+                    d.phases = vec![(NOON + 10, 9, vec![])];
+                    d.list = wallets[..3].to_vec();
+                }
+                _ => (),
+            }
+            open(&mut c, &d, &key).expect("a drop of pictures does not open");
+            if all {
+                super::load_pictures(&mut c, &d).expect("the pictures are not added");
+                pic_drops.push(d.clone());
+            } else {
+                let ix = super::add_pictures_ix(&c, &d, &d.payer, 0, &d.pictures[..1]);
+                c.send(&[ix], &[]).expect("a picture is not added");
+            }
+            keys.insert(d.key, key);
+            drops.push(d);
+        }
         // accounts of the program that are not drops, and one of another program
         let rent = c.svm.minimum_balance_for_rent_exemption(DROP_SIZE);
         let mut odd = vec![];
@@ -303,14 +376,15 @@ impl World {
             keys.insert(k.pubkey(), k);
         }
         let collections: Vec<Address> = drops.iter().map(|d| d.collection).collect();
-        let mut pool = vec![SYSTEM, CORE, TOKEN, c.program];
+        let mut pool = vec![SYSTEM, CORE, TOKEN, c.program, SLOT_HASHES, INSTRUCTIONS];
         pool.extend(&wallets);
         pool.extend(&odd);
         pool.extend(&collections);
         pool.extend(drops.iter().map(|d| d.key));
         pool.extend(drops.iter().map(|d| d.auth));
         pool.extend(drops.iter().map(|d| d.treasury));
-        World { c, keys, drops, wallets, pool }
+        pool.extend(drops.iter().filter(|d| !d.pictures.is_empty()).map(|d| super::pictures_address(&c, d)));
+        World { c, keys, drops, pic_drops, loading: vec![], wallets, pool }
     }
 
     fn pick(&self, rng: &mut Rng) -> Address {
@@ -319,8 +393,21 @@ impl World {
 
     /// A claim that would go through if nothing else is done to it (and the drop is not sold out, and
     /// the buyer can pay).
-    fn claim(&mut self, rng: &mut Rng) -> Instruction {
-        let d = self.drops[rng.below(self.drops.len() as u64) as usize].clone();
+    fn claim(&mut self, rng: &mut Rng) -> (Instruction, bool) {
+        // two in five on a drop of pictures
+        let d = if rng.below(5) < 2 {
+            self.pic_drops[rng.below(self.pic_drops.len() as u64) as usize].clone()
+        } else {
+            self.drops[rng.below(self.drops.len() as u64) as usize].clone()
+        };
+        // on a drop of pictures, now and then another slot hash
+        if !d.pictures.is_empty() && rng.below(4) == 0 {
+            let mut h = [0u8; 32];
+            for b in h.iter_mut() {
+                *b = rng.below(256) as u8;
+            }
+            super::set_slot_hash(&mut self.c, rng.below(1 << 40), h);
+        }
         let buyer = self.wallets[rng.below(self.wallets.len() as u64) as usize];
         let asset = Keypair::new();
         // on a drop with a limit, the buyer's receipt, made beforehand as a wallet would (if it can pay)
@@ -351,7 +438,72 @@ impl World {
                 self.keys.insert(extra.pubkey(), extra);
             }
         }
-        ix
+        (ix, !d.pictures.is_empty())
+    }
+
+    /// A drop of pictures's next batch of pictures, as it should be but now and then with one thing
+    /// wrong in it. Now and then the drop is a new one, opened here for it.
+    fn add_pictures(&mut self, rng: &mut Rng) -> Instruction {
+        if self.loading.is_empty() || rng.below(4) == 0 {
+            let n = [1usize, 2, 5, 30, 100][rng.below(5) as usize];
+            let supplies: Vec<u32> = (0..n).map(|_| 1 + rng.below(4) as u32).collect();
+            let cap = supplies.iter().map(|s| *s as u64).sum();
+            let (mut d, key) = prepare(&mut self.c, cap, [0, 1_000][rng.below(2) as usize], "", "ar://loaded/");
+            d.pictures = supplies
+                .iter()
+                .map(|s| {
+                    let len = 1 + rng.below(32) as usize;
+                    let name = super::nearly_text(rng, len, false);
+                    (String::from_utf8(name).unwrap_or_else(|_| "x".into()), *s)
+                })
+                .collect();
+            let loader = self.wallets[rng.below(3) as usize];
+            d.payer = loader;
+            d.creator = loader;
+            let rent = self.c.svm.minimum_balance_for_rent_exemption(DROP_SIZE);
+            let ixs = [
+                super::create_account_ix(&self.c.payer.pubkey(), &d.key, rent, DROP_SIZE as u64, &self.c.program),
+                super::create_pictures_ix(&self.c, &d, n),
+                open_ix(&self.c, &d),
+            ];
+            let signer = self.keys[&loader].insecure_clone();
+            self.c.send(&ixs, &[&key, &signer]).expect("a drop of pictures does not open");
+            self.keys.insert(d.key, key);
+            self.pool.push(super::pictures_address(&self.c, &d));
+            self.loading.push(d);
+        }
+        let k = rng.below(self.loading.len() as u64) as usize;
+        let d = self.loading[k].clone();
+        let n = d.pictures.len();
+        let loaded = super::pictures_state(&self.c, &d).loaded as usize;
+        let mut first = loaded;
+        let mut batch: Vec<(Vec<u8>, u32)> = if loaded == n {
+            // all are in: it can be claimed from now, and one more batch is refused
+            self.loading.remove(k);
+            self.drops.push(d.clone());
+            self.pic_drops.push(d.clone());
+            vec![(b"More".to_vec(), 1)]
+        } else {
+            let m = 1 + rng.below((n - loaded).min(25) as u64) as usize;
+            d.pictures[loaded..loaded + m].iter().map(|(name, s)| (name.as_bytes().to_vec(), *s)).collect()
+        };
+        let last = batch.len() - 1;
+        if rng.below(6) == 0 {
+            match rng.below(6) {
+                0 => first += 1 + rng.below(3) as usize,
+                1 => batch[0].1 = 0,
+                2 => batch[0].0 = vec![],
+                3 => batch[0].0 = vec![b'P', 0xff, b'x'],
+                4 => batch[0].0 = vec![b'p'; 33],
+                _ => batch[last].1 += 1,
+            }
+        }
+        let loader = if rng.below(10) == 0 { self.wallets[rng.below(3) as usize] } else { d.payer };
+        Instruction {
+            program_id: self.c.program,
+            accounts: vec![AccountMeta::new_readonly(loader, true), AccountMeta::new_readonly(d.key, false), AccountMeta::new(super::pictures_address(&self.c, &d), false)],
+            data: super::add_pictures_data(first, &batch),
+        }
     }
 
     /// The handing back of a drop's collection: most often to its creator, and of a drop that may or
@@ -453,6 +605,7 @@ impl World {
             others,
             creator: if odd(rng) { Address::default() } else { self.wallets[rng.below(self.wallets.len() as u64) as usize] },
             list: if rng.below(3) == 0 { self.wallets[..1 + rng.below(4) as usize].to_vec() } else { vec![] },
+            pictures: vec![],
             collection: if odd(rng) { self.pick(rng) } else { collection },
             coll_bump: if odd(rng) { rng.below(256) as u8 } else { coll_bump },
             coll_name: text(rng, coll_name_len),
@@ -471,6 +624,21 @@ impl World {
         // sometimes someone has sent lamports to the collection's address
         if odd(rng) {
             self.c.svm.set_account(collection, Account { lamports: 1 + rng.below(SOL), ..Default::default() }).unwrap();
+        }
+        // one in three is a drop of pictures, whose pictures account is made as the drop's keypair would,
+        // but now and then of the wrong size or not the program's
+        let mut d = d;
+        if rng.below(3) == 0 {
+            let n = if odd(rng) { 101 } else { [1usize, 3, 100][rng.below(3) as usize] };
+            d.pictures = (0..n).map(|i| (format!("P{i}"), 1)).collect();
+            // as many NFTs as pictures at the least, but now and then fewer
+            if !odd(rng) {
+                d.cap = d.cap.max(n as u64);
+            }
+            let size = if odd(rng) { super::pictures_size(n + 1) } else { super::pictures_size(n) };
+            let owner = if odd(rng) { SYSTEM } else { self.c.program };
+            let lamports = self.c.svm.minimum_balance_for_rent_exemption(size);
+            self.c.svm.set_account(super::pictures_address(&self.c, &d), Account { lamports, data: vec![0; size], owner, ..Default::default() }).unwrap();
         }
         // sometimes an account that is a drop already
         let d = if rng.below(15) == 0 { super::Drop { key: self.drops[0].key, ..d } } else { d };
@@ -559,12 +727,14 @@ struct Tally {
 }
 
 
-/// Tries `ix` on both sides and compares them.
-fn compare(w: &mut World, model: &mut Model, ix: Instruction, what: &str, t: &mut Tally) {
-    let mut ix = ix;
+/// Tries the instruction `at` of `ixs`, the program's, on both sides and compares them. The others are
+/// another program's or Compute Budget's, with no accounts, which the program's own instruction is
+/// tried beside.
+fn compare(w: &mut World, model: &mut Model, ixs: Vec<Instruction>, at: usize, what: &str, t: &mut Tally) {
+    let mut ixs = ixs;
     // only keys there is a keypair for can sign, and the chain's payer is no instruction's account
     let payer = w.c.payer.pubkey();
-    for m in ix.accounts.iter_mut() {
+    for m in ixs[at].accounts.iter_mut() {
         if m.pubkey == payer {
             m.pubkey = w.wallets[0];
         }
@@ -572,7 +742,9 @@ fn compare(w: &mut World, model: &mut Model, ix: Instruction, what: &str, t: &mu
             m.is_signer = false;
         }
     }
-    let (input, entries) = serialize(&w.c, &ix);
+    let ix = ixs[at].clone();
+    let sysvar = instructions_sysvar(&w.c, &ixs, at, &payer);
+    let (input, entries) = serialize(&w.c, &ix, &sysvar);
     let mut regions = vec![];
     for e in &entries {
         if let Some(at) = e.at {
@@ -595,7 +767,7 @@ fn compare(w: &mut World, model: &mut Model, ix: Instruction, what: &str, t: &mu
     }
     let signers: Vec<&Keypair> = signer_keys.iter().map(|k| &w.keys[k]).collect();
     w.c.svm.expire_blockhash();
-    let msg = Message::new(&[ix.clone()], Some(&payer));
+    let msg = Message::new(&ixs, Some(&payer));
     let mut all: Vec<&Keypair> = vec![&w.c.payer];
     all.extend(signers);
     let tx = Transaction::new(&all, msg, w.c.svm.latest_blockhash());
@@ -609,7 +781,7 @@ fn compare(w: &mut World, model: &mut Model, ix: Instruction, what: &str, t: &mu
         .accounts
         .iter()
         .map(|m| {
-            let a = w.c.svm.get_account(&m.pubkey).unwrap_or_default();
+            let a = account_for(&w.c, &m.pubkey, &sysvar);
             let key = m.pubkey.to_string();
             let owner = a.owner.to_string();
             format!("{}{}{} owner {} {}B{}", &key[..6], if m.is_signer { " S" } else { "" }, if m.is_writable { " W" } else { "" }, &owner[..6], a.data.len(), if a.executable { " X" } else { "" })
@@ -639,7 +811,7 @@ fn compare(w: &mut World, model: &mut Model, ix: Instruction, what: &str, t: &mu
             // that is not a point of the curve) is also at the call, though it is reported as the
             // program failing to complete
             let at_call = at_a_call(&err) || logs.iter().any(|l| l.contains("Could not create program address with signer seeds"));
-            if !err.starts_with("InstructionError(0, ") && !at_call {
+            if !err.starts_with(&format!("InstructionError({at}, ")) && !at_call {
                 // the transaction itself was not accepted: nothing ran
                 t.skipped += 1;
             } else if called || at_call {
@@ -647,16 +819,16 @@ fn compare(w: &mut World, model: &mut Model, ix: Instruction, what: &str, t: &mu
                 // either went on, or its model of the system program refused too (which it does with
                 // 1, the system program's own code for a transfer that cannot be paid, and its only
                 // way to say that an account it must write to is not writable)
-                if rc == 0 || rc == 1 || Some(rc) == code(&err) {
+                if rc == 0 || rc == 1 || Some(rc) == code(&err, at) {
                     t.at_call += 1;
                 } else {
                     differ(t, format!("failed at a call with {err}, but as Lean returned {rc}"));
                 }
             } else {
-                match code(&err) {
+                match code(&err, at) {
                     Some(c) if c == rc => {
                         t.refused += 1;
-                        let name = err.strip_prefix("InstructionError(0, ").and_then(|e| e.strip_suffix(')')).unwrap_or(&err);
+                        let name = err.strip_prefix(&format!("InstructionError({at}, ")).and_then(|e| e.strip_suffix(')')).unwrap_or(&err);
                         *t.codes.entry(name.to_string()).or_default() += 1;
                     }
                     Some(_) => differ(t, format!("refused with {err}, but as Lean returned {rc}")),
@@ -681,7 +853,7 @@ fn compare(w: &mut World, model: &mut Model, ix: Instruction, what: &str, t: &mu
                 part += 4;
                 // every account, whoever's it is: the Lean side has a model of the System program and
                 // one of Core, and they must have left exactly what the real ones did
-                let a = w.c.svm.get_account(&e.key).unwrap_or_default();
+                let a = account_for(&w.c, &e.key, &sysvar);
                 if a.owner.as_ref() != &owner[..] {
                     differ(t, format!("{} is {}'s, but as Lean another program's", e.key, a.owner));
                     return;
@@ -709,27 +881,58 @@ pub fn run(r: &mut Report, drop_so: &[u8], core_so: &[u8], model_path: &Path, ca
     let mut model = Model::start(model_path);
     let mut rng = Rng(0xD1F7_5EED_0BAD_C0DE);
     let mut claims = Tally::default();
+    let mut pic_claims = Tally::default();
     let mut opens = Tally::default();
+    let mut pic_opens = Tally::default();
     let mut backs = Tally::default();
+    let mut adds = Tally::default();
     for _ in 0..cases {
         // the time: before, in and after the drops' starts and stops
         let t = [NOON - 100, NOON - 10, NOON, NOON + 9, NOON + 10, NOON + 49, NOON + 50, NOON + 99, NOON + 100, NOON + 1000][rng.below(10) as usize];
         w.c.set_time(t);
-        let kind = [0, 1, 1, 2][rng.below(4) as usize];
-        let mut ix = match kind {
-            0 => w.open(&mut rng),
+        let kind = [0, 0, 1, 1, 1, 1, 2, 2, 3][rng.below(9) as usize];
+        let (mut ix, pictures) = match kind {
+            0 => {
+                let ix = w.open(&mut rng);
+                let pictures = ix.data.get(345).is_some_and(|n| *n != 0);
+                (ix, pictures)
+            }
             1 => w.claim(&mut rng),
-            _ => w.hand_back(&mut rng),
+            2 => (w.hand_back(&mut rng), false),
+            _ => (w.add_pictures(&mut rng), false),
         };
-        let mut what = String::from(["an opening", "a claim", "a handing back"][kind]);
+        let mut what = String::from(["an opening", "a claim", "a handing back", "pictures added"][kind]);
+        if pictures {
+            what.push_str(" on a drop of pictures");
+        }
         // a third as written, a third with one thing done to them, a third with two
         for _ in 0..rng.below(3) {
             what.push_str(", ");
             what.push_str(&w.mangle(&mut ix, &mut rng));
         }
-        compare(&mut w, &mut model, ix, &what, [&mut opens, &mut claims, &mut backs][kind]);
+        // a claim on a drop of pictures, now and then in a transaction with another instruction before
+        // or after it: Compute Budget's, which it may share its transaction with, or the Memo program's,
+        // which it may not
+        let budget = Instruction { program_id: COMPUTE_BUDGET, accounts: vec![], data: [vec![2], 400_000u32.to_le_bytes().to_vec()].concat() };
+        let memo = Instruction { program_id: MEMO, accounts: vec![], data: b"hello".to_vec() };
+        let (ixs, at) = if pictures && kind == 1 && rng.below(5) == 0 {
+            let other = if rng.below(2) == 0 { budget } else { memo };
+            what.push_str(&format!(", {} {}", if other.program_id == MEMO { "a memo" } else { "Compute Budget" }, if rng.below(2) == 0 { "before" } else { "after" }));
+            if what.ends_with("before") { (vec![other, ix], 1) } else { (vec![ix, other], 0) }
+        } else {
+            (vec![ix], 0)
+        };
+        let t = match kind {
+            0 if pictures => &mut pic_opens,
+            0 => &mut opens,
+            1 if pictures => &mut pic_claims,
+            1 => &mut claims,
+            2 => &mut backs,
+            _ => &mut adds,
+        };
+        compare(&mut w, &mut model, ixs, at, &what, t);
     }
-    for (name, t) in [("openings", &opens), ("claims", &claims), ("handings back", &backs)] {
+    for (name, t) in [("openings", &opens), ("openings of drops of pictures", &pic_opens), ("claims", &claims), ("claims on drops of pictures", &pic_claims), ("handings back", &backs), ("pictures added", &adds)] {
         r.check(
             &format!("{name}: the compiled program and the Lean definition agree on every one"),
             t.differ == 0,
@@ -742,11 +945,18 @@ pub fn run(r: &mut Report, drop_so: &[u8], core_so: &[u8], model_path: &Path, ca
         let codes: Vec<String> = t.codes.iter().map(|(k, v)| format!("{k} × {v}")).collect();
         println!("      the errors both sides gave: {}", codes.join(", "));
         // a claim by its drop's own treasury is the one instruction that goes through naming an account twice
-        let twice = if name == "claims" { t.twice >= 2 } else { t.twice == 0 };
-        r.check(&format!("{name}: enough of each kind were tried to mean something"), t.went >= 20 && t.refused >= 50 && twice, String::new());
-        if name == "claims" {
+        let twice = match name {
+            "claims" => t.twice >= 2,
+            "claims on drops of pictures" => true,
+            // fewer are tried: one opening in three
+            "openings of drops of pictures" => t.twice == 0 && t.went >= 5,
+            _ => t.twice == 0,
+        };
+        let enough = if name == "openings of drops of pictures" { twice && t.refused >= 50 } else { t.went >= 20 && t.refused >= 50 && twice };
+        r.check(&format!("{name}: enough of each kind were tried to mean something"), enough, String::new());
+        if name.starts_with("claims") {
             // and enough claims the proof is about, for the test of it to mean something
-            r.check("claims: claimReady called enough of them ready", t.ready >= 20, format!("{} ready", t.ready));
+            r.check(&format!("{name}: claimReady called enough of them ready"), t.ready >= 20, format!("{} ready", t.ready));
         }
     }
 }

@@ -567,12 +567,12 @@ the drop records in `s` (`restIn`, `cutIn`):
 * the asset has nothing.
 
 Above the stack nothing else has changed, and the model of the other programs is as it was. -/
-theorem payAndMint_moves_to_mint {c : ClaimAccounts} {sp : Splits} {number price : UInt64}
+theorem payAndMint_moves_to_mint {c : ClaimAccounts} {sp : Splits} {pp : Pictures} {number price : UInt64}
     {s s' : SvmState}
-    (h : payAndMint c sp number price s = .ok () s') (L : Layout s c sp)
+    (h : payAndMint c sp pp number price s = .ok () s') (L : Layout s c sp)
     (hroom : 1000 ≤ s.stackSp.toNat) (hstack : s.stackSp.toNat ≤ c.buyer.toNat)
     (hsys : IsSystem s (AccountView.keyPtr c.sysProg)) (hmodel : SystemModelled s) :
-    ∃ t : SvmState, mint c number t = .ok () s' ∧
+    ∃ t : SvmState, mint c pp number t = .ok () s' ∧
       t.stackSp.toNat ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ t.stackSp.toNat + 1000 ∧
       paidAll s c sp price ≤ (s.readU64 (c.buyer + ABI.accLamportsOffset)).toNat ∧
       (c.treasury ≠ c.buyer → (t.readU64 (c.treasury + ABI.accLamportsOffset)).toNat
@@ -650,8 +650,8 @@ set_option maxHeartbeats 1000000 in
 /-- What the System program moved before Metaplex Core was called, and that Core's call leaves the
 treasuries' lamports, in any state where the accounts are laid out as a claim's are, the stack is
 below them with room, and the System program's account is the System program's. -/
-theorem payAndMint_moves_of_layout {c : ClaimAccounts} {sp : Splits} {number price : UInt64}
-    {s s' : SvmState} (h : payAndMint c sp number price s = .ok () s') (L : Layout s c sp)
+theorem payAndMint_moves_of_layout {c : ClaimAccounts} {sp : Splits} {pp : Pictures} {number price : UInt64}
+    {s s' : SvmState} (h : payAndMint c sp pp number price s = .ok () s') (hpp : pp.count = 0) (L : Layout s c sp)
     (hroom : 1880 ≤ s.stackSp.toNat) (hstack : s.stackSp.toNat ≤ c.buyer.toNat)
     (hl : Lengths s (AccountView.dataPtr c.drop))
     (hsys : IsSystem s (AccountView.keyPtr c.sysProg)) (hmodel : SystemModelled s) :
@@ -699,7 +699,7 @@ theorem payAndMint_moves_of_layout {c : ClaimAccounts} {sp : Splits} {number pri
   have hdrop : ∀ k : UInt64, k.toNat < 560 →
       t0.mem (c.drop + 88 + k) = s.mem (c.drop + 88 + k) :=
     fun k hk => hfr _ (by aw) (by aw) (by aw) (by aw) (by aw) (by aw) (by aw)
-  obtain ⟨u, v, accs, data, dataLen, hcall, hchk, -, -, hup, -, r1, -, -, -, -, -⟩ := mint_run hmint
+  obtain ⟨u, v, accs, data, dataLen, hcall, hchk, -, -, hup, -, r1, -, -, -, -, -⟩ := mint_run hmint hpp
     (hl.of_frame (hdrop 9 (by decide)) (hdrop 10 (by decide))) (by omega) (by omega)
   have hbump : t0.readU8 (AccountView.dataPtr c.drop + offBump)
       = s.readU8 (AccountView.dataPtr c.drop + offBump) := hdrop 8 (by decide)
@@ -731,7 +731,7 @@ theorem payAndMint_moves_of_layout {c : ClaimAccounts} {sp : Splits} {number pri
     have hn : A.toNat ≠ c.buyer.toNat := fun e => hne (UInt64.toNat_inj.mp e)
     obtain ⟨g1, g2, g3, g4⟩ := hP A hA
     refine lamports_congr g1 fun x hx1 hx2 => ?_
-    refine mint_keeps hmint (hl.of_frame (hdrop 9 (by decide)) (hdrop 10 (by decide))) (by omega)
+    refine mint_keeps hmint hpp (hl.of_frame (hdrop 9 (by decide)) (hdrop 10 (by decide))) (by omega)
       (by omega) x (by omega) fun B hB => ?_
     have hcl : Clear s 0 s.stackSp.toNat B x := by
       have hA' : A = c.treasury ∨ A ∈ [sp.t2, sp.t3, sp.t4] := by
@@ -791,8 +791,8 @@ about one that does.
 
 A treasury that is the buyer is paid nothing, and is said nothing of apart from the buyer: it is the
 buyer's account, which Core is given. -/
-theorem payAndMint_moves {a0 : AccountView} {progId : Ptr} {c : ClaimAccounts} {sp : Splits}
-    {number price : UInt64} {s s' : SvmState} (h : payAndMint c sp number price s = .ok () s')
+theorem payAndMint_moves {a0 : AccountView} {progId : Ptr} {c : ClaimAccounts} {sp : Splits} {pp : Pictures}
+    {number price : UInt64} {s s' : SvmState} (h : payAndMint c sp pp number price s = .ok () s') (hpp : pp.count = 0)
     (hc : ClaimChecked s a0 progId c) (hsp : SplitChecked s c sp) (hs : Setting s c sp)
     (hl : Lengths s (AccountView.dataPtr c.drop)) (hmodel : SystemModelled s) :
     ∃ (t v : SvmState) (accs data dataLen : UInt64),
@@ -827,7 +827,7 @@ theorem payAndMint_moves {a0 : AccountView} {progId : Ptr} {c : ClaimAccounts} {
         (x.toNat < sp.t4.toNat + 72 ∨ sp.t4.toNat + 80 ≤ x.toNat) →
         (x.toNat < c.asset.toNat + 72 ∨ c.asset.toNat + 80 ≤ x.toNat) → t.mem x = s.mem x := by
   have h1 := hs.room
-  exact payAndMint_moves_of_layout h (layout hc hsp hs) (by omega) hs.stack hl hc.system hmodel
+  exact payAndMint_moves_of_layout h hpp (layout hc hsp hs) (by omega) hs.stack hl hc.system hmodel
 
 /-! ## A claim -/
 
@@ -884,14 +884,14 @@ theorem amounts_of_shares {s t : SvmState} {d : Ptr} (price : UInt64)
 it, from a state where `Kept` holds of the new assets `rest` still to mint, each of the drop's four
 treasuries that is not the buyer is, after the `mintOneMore`s at them, its amount more for each: the
 amounts the drop's shares make of its price, in the state `s` the claim began in. -/
-theorem Kept.pays {s : SvmState} {c : ClaimAccounts} {sp : Splits} {rd : Ptr}
+theorem Kept.pays {s : SvmState} {c : ClaimAccounts} {sp : Splits} {pp : Pictures} {rd : Ptr}
     {price cap limit : UInt64} {xs : List AccountView}
     (hP : Placed s c sp rd limit xs) (hmodel : SystemModelled s)
     (hsys : IsSystem s (AccountView.keyPtr c.sysProg))
     (hcore : IsCore s (AccountView.keyPtr c.coreProg))
-    (hkl : CallsKeepLengths s c) (hl : Lengths s (AccountView.dataPtr c.drop)) :
+    (hkl : CallsKeepLengths s c) (hl : Lengths s (AccountView.dataPtr c.drop)) (hpp : pp.count = 0) :
     ∀ (rest : List AccountView) (u u' : SvmState), rest <:+ xs → Kept s u c sp rest →
-      Mints c sp rd price cap limit rest u u' →
+      Mints c sp pp rd price cap limit rest u u' →
       (c.treasury ≠ c.buyer → (u'.readU64 (c.treasury + ABI.accLamportsOffset)).toNat
         = (u.readU64 (c.treasury + ABI.accLamportsOffset)).toNat
           + rest.length * (restIn s (AccountView.dataPtr c.drop) price).toNat) ∧
@@ -916,11 +916,11 @@ theorem Kept.pays {s : SvmState} {c : ClaimAccounts} {sp : Splits} {rd : Ptr}
     | cons hstep hrest =>
       rename_i t1
       obtain ⟨hK', -, -, -, -, -, ⟨t, u1, number, newCollected, hpm, Lt, hroomT, hstkT, hlt, -, hsysT,
-        hth, htsp, htu, hu', -⟩⟩ := Kept.step hP hsuf hK (Or.inl hmodel) hsys hcore hkl hl hstep
+        hth, htsp, htu, hu', -⟩⟩ := Kept.step hP hsuf hK (Or.inl hmodel) hsys hcore hkl hl hstep hpp
       obtain ⟨k1, k2, k3, k4⟩ := ih t1 u' (List.IsSuffix.trans (List.suffix_cons a rest) hsuf) hK'
         hrest
       obtain ⟨w, v, accs, data, dataLen, -, -, -, -, ht1, ht2, ht3, ht4, -, -, hend, -⟩ :=
-        payAndMint_moves_of_layout hpm Lt hroomT hstkT hlt hsysT (hmodel.of_handler hth)
+        payAndMint_moves_of_layout hpm hpp Lt hroomT hstkT hlt hsysT (hmodel.of_handler hth)
       dsimp only at ht1 ht2 ht3 ht4 hend
       -- where things are
       have L1 := hP.layout
@@ -1038,7 +1038,7 @@ says what they are when the claim ends, because Core is not given them. -/
 theorem claim_moves_the_lamports (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
     (ixLen : UInt64) (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧ ∀ sp : Splits, SplitChecked s c sp →
-      (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → ManySetting s c n →
+      (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → NoPictures s c → ManySetting s c n →
         SystemModelled s →
         let d := AccountView.dataPtr c.drop
         let price := VerifyWindow.priceNow s d
@@ -1076,9 +1076,10 @@ theorem claim_moves_the_lamports (a0 : AccountView) (n : UInt64) (progId ixPtr :
             (x.toNat < sp.t4.toNat + 72 ∨ sp.t4.toNat + 80 ≤ x.toNat) →
             (x.toNat < c.asset.toNat + 72 ∨ c.asset.toNat + 80 ≤ x.toNat) → t.mem x = s.mem x) := by
   obtain ⟨c, hc, hrun⟩ := claim_parts a0 n progId ixPtr ixLen s s' h
-  refine ⟨c, hc, fun sp hsp hs hl hmany hm => ?_⟩
-  obtain ⟨t0, s3, s7, number, newCollected, xs, rd, hpm, Lt, hroom, hstack, hlt', wh, hup, -, -, -, -,
-    -, h7, -, -, hlen, -, hmints, hrcp, hmulti⟩ := hrun sp hsp hs hl hmany (Or.inl hm)
+  refine ⟨c, hc, fun sp hsp hs hl hnp hmany hm => ?_⟩
+  obtain ⟨pp, t0, s3, s7, number, newCollected, xs, rd, hpp0, hpm, Lt, hroom, hstack, hlt', wh, hup, -, -, -, -,
+    -, h7, -, -, hlen, -, hmints, hrcp, hmulti⟩ := hrun sp hsp hs hl hnp hmany (Or.inl hm)
+  have hpp := hpp0 hnp
   have L := layout hc hsp hs
   have la := L.asset_fits
   have hfirst := layout_first hc hsp hs
@@ -1097,7 +1098,7 @@ theorem claim_moves_the_lamports (a0 : AccountView) (n : UInt64) (progId ixPtr :
   have hlt := c.auth.toNat_lt
   have hd := dataPtr_toNat (A := c.drop) (by omega)
   obtain ⟨t, v, accs, data, dataLen, hcall, -, hacc, hhas, ht1, ht2, ht3, ht4, hb, hz, hend, hfr⟩ :=
-    payAndMint_moves_of_layout hpm Lt hroom hstack hlt'
+    payAndMint_moves_of_layout hpm hpp Lt hroom hstack hlt'
       (isSystem_of_frame hc.system (by omega) fun y hy _ => hup y (by omega)) (hm.of_handler wh)
   have hbump : t0.readU8 (AccountView.dataPtr c.drop + offBump)
       = s.readU8 (AccountView.dataPtr c.drop + offBump) := hup _ (by show _ ≤ (c.drop + 88 + 8).toNat; aw)
@@ -1175,7 +1176,7 @@ theorem claim_moves_the_lamports (a0 : AccountView) (n : UInt64) (progId ixPtr :
     by_cases hx0 : xs = []
     · subst hx0; cases hmints; exact Or.inl ⟨rfl, fun _ _ _ => rfl⟩
     · obtain ⟨-, hPl, hK, hkl, -, -⟩ := hmulti hx0
-      exact Or.inr ⟨hx0, Kept.pays hPl hm hc.system hc.core hkl hl xs s7 s' (List.suffix_refl xs) hK
+      exact Or.inr ⟨hx0, Kept.pays hPl hm hc.system hc.core hkl hl hpp xs s7 s' (List.suffix_refl xs) hK
         hmints⟩
   have hk1 : (n - fixedOf s c).toNat = xs.length := hlen.symm
   simp only
@@ -1240,7 +1241,7 @@ Nothing is assumed of Core, which is given none of the treasuries but the buyer.
 theorem claim_pays_the_split (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
     (ixLen : UInt64) (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧ ∀ sp : Splits, SplitChecked s c sp →
-      (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → ManySetting s c n →
+      (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → NoPictures s c → ManySetting s c n →
         SystemModelled s → DropSplit s (AccountView.dataPtr c.drop) →
         let d := AccountView.dataPtr c.drop
         let price := VerifyWindow.priceNow s d
@@ -1275,16 +1276,16 @@ theorem claim_pays_the_split (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr
   obtain ⟨c, hc, hmoves⟩ := claim_moves_the_lamports a0 n progId ixPtr ixLen s s' h
   obtain ⟨c', hc', hcounts⟩ := claim_is_k_steps a0 n progId ixPtr ixLen s s' h
   obtain rfl := claimChecked_unique hc hc'
-  refine ⟨c, hc, fun sp hsp hs hl hmany hm hsplit => ?_⟩
+  refine ⟨c, hc, fun sp hsp hs hl hnp hmany hm hsplit => ?_⟩
   obtain ⟨t, t', accs, data, dataLen, hcall, hacc, hhas, -, -, -, -, hb, -, e1, e2, e3, e4, -⟩ :=
-    hmoves sp hsp hs hl hmany hm
+    hmoves sp hsp hs hl hnp hmany hm
   obtain ⟨a1, a2, a3, a4, asum, u2, u3, u4⟩ := hsplit.amounts
     (VerifyWindow.priceNow s (AccountView.dataPtr c.drop))
   have L := layout hc hsp hs
   have l2 := L.auth
   have hlt := c.auth.toNat_lt
   have hd := dataPtr_toNat (A := c.drop) (by omega)
-  obtain ⟨-, -, -, -, -, hcol⟩ := hcounts sp hsp hs hl hmany (Or.inl hm)
+  obtain ⟨-, -, -, -, -, hcol⟩ := hcounts sp hsp hs hl hnp hmany (Or.inl hm)
   exact ⟨a1, a2, a3, a4, asum, u2, u3, u4, e1, fun _ => e2, fun _ => e3, fun _ => e4, hhas,
     ⟨t, t', accs, data, dataLen, hcall, hacc, hb⟩, hcol⟩
 
@@ -1314,7 +1315,7 @@ Through `claim_is_the_model's` this uses the two lemmas about reading back an 8-
 theorem claim_collects_what_the_treasury_got (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
     (ixLen : UInt64) (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧ ∀ sp : Splits, SplitChecked s c sp →
-      (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → ManySetting s c n →
+      (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → NoPictures s c → ManySetting s c n →
         SystemModelled s → DropSplit s (AccountView.dataPtr c.drop) → NoneIsBuyer s c sp →
         let d := AccountView.dataPtr c.drop
         let count := (s.readU8 (d + offTreasuries)).toNat
@@ -1326,9 +1327,9 @@ theorem claim_collects_what_the_treasury_got (a0 : AccountView) (n : UInt64) (pr
             + (if 3 ≤ count then gained s s' sp.t3 else 0)
             + (if 4 ≤ count then gained s s' sp.t4 else 0)) := by
   obtain ⟨c, hc, hpays⟩ := claim_pays_the_split a0 n progId ixPtr ixLen s s' h
-  refine ⟨c, hc, fun sp hsp hs hl hmany hm hsplit hnone => ?_⟩
+  refine ⟨c, hc, fun sp hsp hs hl hnp hmany hm hsplit hnone => ?_⟩
   obtain ⟨-, -, -, -, asum, u2, u3, u4, e1, e2, e3, e4, -, -, hcol⟩ :=
-    hpays sp hsp hs hl hmany hm hsplit
+    hpays sp hsp hs hl hnp hmany hm hsplit
   obtain ⟨n1, n2, n3, n4⟩ := hnone
   refine ⟨hcol, ?_⟩
   have g1 := e1 n1
@@ -1578,21 +1579,22 @@ structure OpenSetting (s : SvmState) (o : OpenArgs) (ixPtr : Ptr) : Prop where
   is the instruction's data, which is in it -/
   low : o.drop.toNat ≤ 2 ^ 48
   data_low : ixPtr.toNat ≤ 2 ^ 48
-  /-- the stack is below the input (Solana puts it at `0x200000000`), with room for the 952 bytes an
-  opening takes of it before it calls Metaplex Core: 144 for the check of the authority's address,
+  /-- the stack is below the input (Solana puts it at `0x200000000`), with room for the 1040 bytes an
+  opening takes of it before it calls Metaplex Core: 88 for the check of a drop of pictures' account's
+  address, 144 for the check of the authority's address,
   144 for the check of the collection's, 272 for the sweep of the collection's address, 352 for the
   instruction's data and 40 for the five accounts -/
-  room : 952 ≤ s.stackSp.toNat
+  room : 1040 ≤ s.stackSp.toNat
   stack : s.stackSp.toNat ≤ o.drop.toNat
   data_above : s.stackSp.toNat ≤ ixPtr.toNat
 
 /-- On the machine an opening runs on, what the check of the collection's address assumes
 (`LeanDrop.VerifyCollection.CollectionSetting`) comes to one thing more: that the program's own
-address is in none of the 288 bytes of stack the two checks of an address take. The collection's
+address is in none of the 376 bytes of stack the checks of an address take. The collection's
 entry and the drop's are in the input, which is above the stack. -/
 theorem OpenSetting.collection_setting {s : SvmState} {a0 : AccountView} {progId ixPtr : Ptr} {ixLen : UInt64}
     {o : OpenArgs} (hs : OpenSetting s o ixPtr) (ho : OpenChecked s a0 progId ixPtr ixLen o)
-    (hprog : OffStackOf s 288 progId 32) : VerifyCollection.CollectionSetting s o progId := by
+    (hprog : OffStackOf s 376 progId 32) : VerifyCollection.CollectionSetting s o progId ixPtr := by
   have z0 : lenOf s o.drop = 560 := by rw [ho.size]; rfl
   have hlow := hs.low
   have hroom := hs.room
@@ -1602,7 +1604,11 @@ theorem OpenSetting.collection_setting {s : SvmState} {a0 : AccountView} {progId
     show (o.drop + 8).toNat = _; aw
   have ec : (AccountView.keyPtr o.collection).toNat = o.collection.toNat + 8 := by
     show (o.collection + 8).toNat = _; aw
-  exact ⟨by omega, ⟨by omega, Or.inr (by omega)⟩, ⟨by omega, Or.inr (by omega)⟩, hprog⟩
+  have hdl := hs.data_low
+  have hda := hs.data_above
+  have eb : (ixPtr + ixCollBump).toNat = ixPtr.toNat + 40 := by show (ixPtr + 40).toNat = _; aw
+  exact ⟨by omega, ⟨by omega, Or.inr (by omega)⟩, ⟨by omega, Or.inr (by omega)⟩, hprog,
+    ⟨by omega, Or.inr (by omega)⟩⟩
 
 /-- **An opening calls Metaplex Core with no lamports at the collection's address, and the payer has
 them.** Core will not make a collection at an address that holds lamports, and anyone can send
@@ -1623,8 +1629,8 @@ that would take the payee's lamports past `2^64`, and then the opening does not 
 This is about the state `coreCreateCollectionSigned` begins in, and about the program's memory in
 lean-svm's machine: what Core then does with the accounts is Core's, and it takes the rent of the new
 collection from the payer. -/
-theorem openDrop_sweeps_the_collection (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64)
-    (s s' : SvmState) (h : openDrop a0 progId ixPtr ixLen s = .ok () s') :
+theorem openDrop_sweeps_the_collection (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
+    (ixLen : UInt64) (s s' : SvmState) (h : openDrop a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ o : OpenArgs, OpenChecked s a0 progId ixPtr ixLen o ∧
       (OpenSetting s o ixPtr → SystemModelled s →
         ∃ (t t' : SvmState) (accs data dataLen : UInt64),
@@ -1639,8 +1645,8 @@ theorem openDrop_sweeps_the_collection (a0 : AccountView) (progId ixPtr : Ptr) (
             (x.toNat < o.collection.toNat + 72 ∨ o.collection.toNat + 80 ≤ x.toNat) →
             (x.toNat < o.payer.toNat + 72 ∨ o.payer.toNat + 80 ≤ x.toNat) → t.mem x = s.mem x) := by
   unfold openDrop at h
-  obtain ⟨o, s1, h1, h⟩ := bind_ok h
-  obtain ⟨rfl, ho⟩ := openChecks_ok _ _ _ _ _ _ _ h1
+  obtain ⟨o, s0, hch, h⟩ := bind_ok h
+  obtain ⟨-, ho⟩ := openChecks_ok _ _ _ _ _ _ _ _ hch
   obtain ⟨bump, s1, h1, h⟩ := bind_ok h
   obtain ⟨rfl, rfl⟩ := loadU8_ok h1
   obtain ⟨collBump, s1, h1, h⟩ := bind_ok h
@@ -1683,12 +1689,18 @@ theorem openDrop_sweeps_the_collection (a0 : AccountView) (progId ixPtr : Ptr) (
   have b3 := follows_bounds ho.payer.1 ho.authority.2 (by omega)
   have b4 := follows_bounds ho.sysProg.1 ho.payer.2 (by omega)
   -- the checks of the authority's address and of the collection's write only to the stack
+  have TC0 := (VerifyPictures.openChecks_took hch (by omega)).1.took
+  have T0sp := TC0.sp_le
+  have T0sp' := TC0.sp_ge
   obtain ⟨asp, ah, afr⟩ := VerifyCollection.isDropAddress_twice_frame hauth hcoll (by omega)
+  replace ah := ah.trans TC0.handler
+  replace afr : ∀ x : UInt64, (x.toNat < s0.stackSp.toNat - 288 ∨ s.stackSp.toNat ≤ x.toNat) →
+      s1.mem x = s.mem x := fun x hx => (afr x (by omega)).trans (TC0.frame x (by omega))
   have hlam1 : ∀ A : UInt64, s.stackSp.toNat ≤ A.toNat → A.toNat + 80 ≤ 2 ^ 64 →
       s1.readU64 (A + ABI.accLamportsOffset) = s.readU64 (A + ABI.accLamportsOffset) :=
     fun A h1 h2 => lamports_congr h2 fun y hy _ => afr y (by omega)
   -- the sweep, if there is anything to sweep
-  have P : s2.stackSp.toNat ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ s2.stackSp.toNat + 560 ∧
+  have P : s2.stackSp.toNat ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ s2.stackSp.toNat + 648 ∧
       s2.readU64 (o.collection + ABI.accLamportsOffset) = 0 ∧
       (s2.readU64 (o.payer + ABI.accLamportsOffset)).toNat
         = (s.readU64 (o.payer + ABI.accLamportsOffset)).toNat
@@ -1752,6 +1764,12 @@ theorem openDrop_sweeps_the_collection (a0 : AccountView) (progId ixPtr : Ptr) (
   have hlam : ∀ A : UInt64, s.stackSp.toNat ≤ A.toNat → A.toNat + 80 ≤ 2 ^ 64 →
       t0.readU64 (A + ABI.accLamportsOffset) = s2.readU64 (A + ABI.accLamportsOffset) :=
     fun A h1 h2 => lamports_congr h2 fun y hy _ => hup y (by omega)
+  have hdl := hs.data_low
+  have hda := hs.data_above
+  have eb : s0.readU8 (ixPtr + ixCollBump) = s.readU8 (ixPtr + ixCollBump) :=
+    TC0.readU8 (n := 88) ⟨by show (ixPtr + 40).toNat + 1 ≤ _; aw,
+      Or.inr (by show _ ≤ (ixPtr + 40).toNat; aw)⟩ (Nat.le_refl _)
+  rw [eb] at hcall
   refine ⟨t0, t, accs, data, dataLen, hcall, r1, ?_, ?_, fun x hx h1 h2 => ?_⟩
   · rw [hlam o.collection (by omega) (by omega)]; exact hzero
   · rw [hlam o.payer (by omega) (by omega)]; exact hpayer

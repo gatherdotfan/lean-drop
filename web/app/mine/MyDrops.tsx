@@ -18,7 +18,7 @@ import { fetchMetadata } from '@/lib/storage';
 import { useNow } from '@/lib/use-now';
 
 /** A drop's picture for its card: the creator's own copy if this browser kept one, else Arweave's. */
-function usePicture(address: Address, uriPrefix: string) {
+function usePicture(address: Address, uriPrefix: string, random: boolean) {
   const [picture, setPicture] = useState<string>();
   useEffect(() => {
     try {
@@ -26,14 +26,15 @@ function usePicture(address: Address, uriPrefix: string) {
       if (kept) setPicture((p) => p ?? kept);
     } catch {}
     const abort = new AbortController();
-    void fetchMetadata(`${uriPrefix}1.json`, abort.signal).then((m) => { if (!abort.signal.aborted && m?.image) setPicture(m.image); });
+    // NFT 1's metadata; on a drop of random pictures, the first picture's
+    void fetchMetadata(`${uriPrefix}${random ? 0 : 1}.json`, abort.signal).then((m) => { if (!abort.signal.aborted && m?.image) setPicture(m.image); });
     return () => abort.abort();
-  }, [address, uriPrefix]);
+  }, [address, uriPrefix, random]);
   return picture;
 }
 
 function Card({ address, drop, now }: { address: Address; drop: Drop; now: bigint }) {
-  const picture = usePicture(address, drop.uriPrefix);
+  const picture = usePicture(address, drop.uriPrefix, drop.pictures > 0);
   const name = drop.namePrefix.replace(/\s*#$/, '') || 'A drop';
   const over = isOver(drop, now);
   return (

@@ -134,7 +134,7 @@ new asset from the buyer (`claim_makes_the_nft` says what is left with Core as m
 theorem claim_moves_the_lamports (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
     (ixLen : UInt64) (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧ ∀ sp : Splits, SplitChecked s c sp →
-      (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → ManySetting s c n →
+      (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → NoPictures s c → ManySetting s c n →
         SystemModelled s → c.treasury = c.buyer →
         let d := AccountView.dataPtr c.drop
         let price := VerifyWindow.priceNow s d
@@ -160,9 +160,9 @@ theorem claim_moves_the_lamports (a0 : AccountView) (n : UInt64) (progId ixPtr :
             (x.toNat < sp.t4.toNat + 72 ∨ sp.t4.toNat + 80 ≤ x.toNat) →
             (x.toNat < c.asset.toNat + 72 ∨ c.asset.toNat + 80 ≤ x.toNat) → t.mem x = s.mem x) := by
   obtain ⟨c, hc, hmoves⟩ := VerifyPayment.claim_moves_the_lamports a0 n progId ixPtr ixLen s s' h
-  refine ⟨c, hc, fun sp hsp hs hl hmany hm hown => ?_⟩
+  refine ⟨c, hc, fun sp hsp hs hl hnp hmany hm hown => ?_⟩
   obtain ⟨t, t', accs, data, dataLen, hcall, hacc, -, -, h2, h3, h4, hb, hz, -, -, -, -, hfr⟩ :=
-    hmoves sp hsp hs hl hmany hm
+    hmoves sp hsp hs hl hnp hmany hm
   refine ⟨t, t', accs, data, dataLen, hcall, hacc, hb, by unfold paidTo; rw [if_pos hown], h2, h3,
     h4, hz, fun x hx g1 g2 g3 g4 g5 => hfr x hx g1 ?_ g2 g3 g4 g5⟩
   rw [hown]; exact g1
@@ -179,7 +179,7 @@ rest. -/
 theorem claim_moves_nothing (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
     (ixLen : UInt64) (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧ ∀ sp : Splits, SplitChecked s c sp →
-      (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) →
+      (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → NoPictures s c →
         paidAll s c sp (VerifyWindow.priceNow s (AccountView.dataPtr c.drop)) = 0 →
         s.readU64 (c.asset + ABI.accLamportsOffset) = 0 →
         ∃ (t t' : SvmState) (accs data dataLen : UInt64),
@@ -188,8 +188,10 @@ theorem claim_moves_nothing (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
           t.readU64 (accs + 8) = c.asset ∧
           ∀ x : UInt64, c.buyer.toNat ≤ x.toNat → t.mem x = s.mem x) := by
   obtain ⟨c, hc, hrun⟩ := claim_around_its_calls a0 n progId ixPtr ixLen s s' h
-  refine ⟨c, hc, fun sp hsp hs hl hpaid hnone => ?_⟩
-  obtain ⟨t0, s3, _s7, number, hpm, -, Lt, hroom, hstack, hlt', wh, hup, -⟩ := hrun sp hsp hs hl
+  refine ⟨c, hc, fun sp hsp hs hl hnp hpaid hnone => ?_⟩
+  obtain ⟨pp, t0, s3, _s7, number, hpr0, hpm, -, Lt, hroom, hstack, hlt', wh, hup, -⟩ := hrun sp hsp hs hl
+  have hpp0 := hpr0.none
+  have hpp := hpp0 hnp
   have L := layout hc hsp hs
   have l1 := L.drop
   have l2 := L.auth
@@ -208,7 +210,7 @@ theorem claim_moves_nothing (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
     rw [(cuts_of_frame L hup _).2.2.2.2]; exact hpaid
   rw [payAndMint_unpaid_eq_mint hpaid' hnone'] at hpm
   obtain ⟨u, v, accs, data, dataLen, hcall, -, -, -, hupu, -, r1, -, -, -, -, -⟩ :=
-    mint_run hpm hlt' (by omega) (by omega)
+    mint_run hpm hpp hlt' (by omega) (by omega)
   have hbump : t0.readU8 (AccountView.dataPtr c.drop + offBump)
       = s.readU8 (AccountView.dataPtr c.drop + offBump) :=
     hup _ (by show _ ≤ (c.drop + 88 + 8).toNat; aw)
@@ -364,7 +366,7 @@ program opened has. -/
 theorem claim_makes_the_nft (r : UInt64) (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
     (ixLen : UInt64) (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧ ∀ sp : Splits, SplitChecked s c sp →
-      (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) →
+      (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → NoPictures s c →
         (n = fixedOf s c ∨ (1 ≤ (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toNat ∧
           (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toNat ≤ 4)) →
         SystemModelled s → CoreModelled r s → DistinctAccounts s a0 8 →
@@ -372,8 +374,8 @@ theorem claim_makes_the_nft (r : UInt64) (a0 : AccountView) (n : UInt64) (progId
         ∃ xs : List AccountView, xs.length = (n - fixedOf s c).toNat ∧
           (xs ≠ [] → ExtrasChecked s c n xs) ∧ Claimed r s s' c sp xs) := by
   obtain ⟨c, hc, hmints⟩ := claim_mints r a0 n progId ixPtr ixLen s s' h
-  refine ⟨c, hc, fun sp hsp hs hl hmany hsys hcorem hdist hfits hown => ?_⟩
-  obtain ⟨xs, hlen, hEC, M⟩ := hmints sp hsp hs hl hmany hsys hcorem hdist hfits
+  refine ⟨c, hc, fun sp hsp hs hl hnp hmany hsys hcorem hdist hfits hown => ?_⟩
+  obtain ⟨xs, hlen, hEC, M⟩ := hmints sp hsp hs hl hnp hmany hsys hcorem hdist hfits
   exact ⟨xs, hlen, hEC, M.own hown⟩
 
 /-! ## The drop still counts it -/
@@ -393,7 +395,7 @@ each of its own (`claim_moves_the_lamports`). -/
 theorem claim_counts_the_price (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
     (ixLen : UInt64) (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧ ∀ sp : Splits, SplitChecked s c sp →
-      (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → ManySetting s c n →
+      (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → NoPictures s c → ManySetting s c n →
         (SystemModelled s ∨ (VerifyWindow.priceNow s (AccountView.dataPtr c.drop) = 0 ∧
           NoSweep s c n)) → c.treasury = c.buyer →
         (s'.readU64 (AccountView.dataPtr c.drop + offMinted)).toNat
@@ -406,8 +408,8 @@ theorem claim_counts_the_price (a0 : AccountView) (n : UInt64) (progId ixPtr : P
             + ((n - fixedOf s c).toNat + 1)
               * (VerifyWindow.priceNow s (AccountView.dataPtr c.drop)).toNat) := by
   obtain ⟨c, hc, hm⟩ := claim_is_k_steps a0 n progId ixPtr ixLen s s' h
-  refine ⟨c, hc, fun sp hsp hs hl hmany hmod _ => ?_⟩
-  obtain ⟨-, -, -, h1, h2, h3⟩ := hm sp hsp hs hl hmany hmod
+  refine ⟨c, hc, fun sp hsp hs hl hnp hmany hmod _ => ?_⟩
+  obtain ⟨-, -, -, h1, h2, h3⟩ := hm sp hsp hs hl hnp hmany hmod
   exact ⟨h1, h2, h3⟩
 
 /-! ## It is a step of a drop's life -/
@@ -422,12 +424,12 @@ theorem claim_is_a_step {a0 : AccountView} {n : UInt64} {progId ixPtr : Ptr} {ix
     {s s' : SvmState} {c : ClaimAccounts} {sp : Splits}
     (h : claim a0 n progId ixPtr ixLen s = .ok () s')
     (hc : ClaimChecked s a0 progId c) (_hown : c.treasury = c.buyer) (hsp : SplitChecked s c sp)
-    (hs : Setting s c sp) (hmany : ManySetting s c n)
+    (hs : Setting s c sp) (hnp : NoPictures s c) (hmany : ManySetting s c n)
     (hm : SystemModelled s ∨ (VerifyWindow.priceNow s (AccountView.dataPtr c.drop) = 0 ∧
       NoSweep s c n)) :
     VerifyHistory.Claims (s.readBytes (AccountView.dataPtr c.drop) 560)
       (s'.readBytes (AccountView.dataPtr c.drop) 560) :=
-  ⟨a0, n, progId, ixPtr, ixLen, s, s', c, sp, h, hc, hsp, hs, hmany, hm, rfl, rfl⟩
+  ⟨a0, n, progId, ixPtr, ixLen, s, s', c, sp, h, hc, hsp, hs, hnp, hmany, hm, rfl, rfl⟩
 
 /-! ## What is assumed can be so
 
@@ -557,8 +559,12 @@ theorem checked_setting_can_hold (r : UInt64) :
       ≥ 3 := by rw [hcount]; decide
   have n4 : ¬ ((ownMachine r).readU8 (AccountView.dataPtr ownAccounts.drop + offTreasuries)).toUInt64
       ≥ 4 := by rw [hcount]; decide
+  have hpic : ((ownMachine r).readU8 (AccountView.dataPtr ownAccounts.drop + offPictures)).toUInt64
+      = 0 := by compute r
+  have hfe : fixedEntry (ownMachine r) ownAccounts = ownAccounts.coreProg := if_pos hpic
   refine ⟨ownMachine r, 17179869192, 0, ownAccounts, ⟨17179869192, 17179869192, 17179869192⟩, ?_,
-    rfl, ⟨⟨ownAccounts.coreProg, Or.inl ⟨hlim, rfl⟩, ⟨?_, fun _ => rfl, fun _ => rfl, fun _ => rfl⟩⟩⟩,
+    rfl, ⟨⟨ownAccounts.coreProg, Or.inl ⟨hlim, hfe.symm⟩, ⟨?_, fun _ => rfl, fun _ => rfl, fun _ => rfl⟩⟩,
+      Or.inl hpic⟩,
     ?_, ⟨?_, ?_⟩,
     (VerifyCore.modelled_with_handler r (ownMachine 0)).1,
     (VerifyCore.modelled_with_handler r (ownMachine 0)).2, hdist, ?_⟩
@@ -571,19 +577,21 @@ theorem checked_setting_can_hold (r : UInt64) :
   · unfold others
     rw [if_neg n2]
     trivial
-  · refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  · refine ⟨?_, ?_, ?_, ?_, ?_, fun h0 => absurd hpic h0⟩
     · intro A hA
       simp only [List.mem_cons, List.mem_nil_iff, or_false] at hA
       rcases hA with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> compute r
     · decide
-    · show 9672 ≤ (0x200001000 : UInt64).toNat
+    · show 10440 ≤ (0x200001000 : UInt64).toNat
       decide
     · show (0x200001000 : UInt64).toNat ≤ (17179869192 : UInt64).toNat
       decide
     · -- no full entry follows Core's: a claim on this input has no new assets past its first
       intro xs _ ⟨last, prev, hlast, hskip, hx⟩ A hA
-      rcases hlast with ⟨-, rfl⟩ | ⟨hl0, -⟩
-      · rw [hcount] at hskip
+      rcases hlast with ⟨-, hl'⟩ | ⟨hl0, -⟩
+      · rw [hfe] at hl'
+        subst hl'
+        rw [hcount] at hskip
         have hp : prev = ownAccounts.coreProg := hskip
         subst hp
         cases xs with

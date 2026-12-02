@@ -186,6 +186,22 @@ theorem follows_repeat {s : SvmState} {acc : AccountView} {i : UInt8} (h : Repea
   unfold Follows
   rw [AccountView.nextCursor_exact, ite_eq_right (by rw [h.1]; exact h.2)]
 
+/-- The entry after `acc`: past a full entry's header, its data and the room it may grow by, or past
+the 8 bytes of a reference back (`AccountView.nextCursor`). -/
+def nextOf (s : SvmState) (acc : AccountView) : AccountView :=
+  if s.mem acc = ABI.nonDupMarker then
+    acc + ((s.readU64 (acc + ABI.accDataLenOffset) + ABI.accStrideRoundAdd) &&& ABI.align8Mask)
+  else acc + 8
+
+theorem follows_nextOf (s : SvmState) (acc : AccountView) : Follows s acc (nextOf s acc) :=
+  AccountView.nextCursor_exact acc s
+
+theorem Follows.eq_nextOf {s : SvmState} {p q : AccountView} (f : Follows s p q) : q = nextOf s p := by
+  unfold Follows at f
+  rw [AccountView.nextCursor_exact] at f
+  injection f with h
+  exact h.symm
+
 /-- What follows an entry is one thing. -/
 theorem Follows.unique {s : SvmState} {p q q' : AccountView} (f : Follows s p q)
     (f' : Follows s p q') : q = q' := by
@@ -436,18 +452,35 @@ theorem splitAccounts_ok {c : ClaimAccounts} {last : AccountView} {count : UInt6
     simp only [others, c2, ↓reduceIte]
     trivial
 
+/-- The entry a claim's receipt, or else its other treasuries, follow, before any of them: Metaplex
+Core's program on a drop with no pictures, and on a drop of pictures the third entry after it (the
+Instructions sysvar's, after the pictures account and SlotHashes: `LeanDrop.pictureRule`). -/
+def fixedEntry (s : SvmState) (c : ClaimAccounts) : AccountView :=
+  if (s.readU8 (AccountView.dataPtr c.drop + offPictures)).toUInt64 = 0 then c.coreProg
+  else nextOf s (nextOf s (nextOf s c.coreProg))
+
+/-- On a drop of pictures, the three entries after Core's program (the pictures account, SlotHashes
+and Instructions: `LeanDrop.pictureRule`) are full entries. -/
+def PicEntries (s : SvmState) (c : ClaimAccounts) : Prop :=
+  (s.readU8 (AccountView.dataPtr c.drop + offPictures)).toUInt64 = 0 ∨
+    (Full s (nextOf s c.coreProg) ∧ Full s (nextOf s (nextOf s c.coreProg)) ∧
+      Full s (nextOf s (nextOf s (nextOf s c.coreProg))))
+
 /-- **What a claim's checks found of the drop's other treasuries.** The entry the others follow is
-Metaplex Core's on a drop with no limit per wallet, and on a drop with one the buyer's receipt, a full
-entry after Core's, of a receipt's 8 bytes; and after it, the entries name the drop's other
+`fixedEntry` (Metaplex Core's, or on a drop of pictures the Instructions sysvar's) on a drop with no
+limit per wallet, and on a drop with one the buyer's receipt, a full entry after that one, of a
+receipt's 8 bytes; and after it, the entries name the drop's other
 treasuries, each the one the drop recorded, as many as the drop says it has (`SplitFrom`, of the count
 at `offTreasuries`). -/
 structure SplitChecked (s : SvmState) (c : ClaimAccounts) (sp : Splits) : Prop where
   after : ∃ last : AccountView,
-    (((s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 = 0 ∧ last = c.coreProg) ∨
+    (((s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 = 0 ∧ last = fixedEntry s c) ∨
       ((s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 ≠ 0 ∧
-        Follows s c.coreProg last ∧ Full s last ∧
+        Follows s (fixedEntry s c) last ∧ Full s last ∧
         s.readU64 (last + ABI.accDataLenOffset) = receiptSize)) ∧
     SplitFrom s c last (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 sp
+  /-- and on a drop of pictures, the three entries after Core's are full ones -/
+  pictures : PicEntries s c
 
 /-! ## The checks of a handing back -/
 
@@ -902,10 +935,80 @@ structure OpenChecked (s : SvmState) (a0 : AccountView) (progId ixPtr : Ptr) (ix
     (s.readU64 (ixPtr + ixPhase2)).toNat (s.readU64 (ixPtr + ixPhase3)).toNat o.stop.toNat
     o.cap.toNat o.price.toNat (s.readU64 (ixPtr + (ixPhase2 + 8))).toNat
     (s.readU64 (ixPtr + (ixPhase3 + 8))).toNat
+  /-- how many pictures, 0 for none (`ixPictures`) -/
+  count : o.count = (s.readU8 (ixPtr + ixPictures)).toUInt64
+  /-- on a drop with none, Core's program stands for the pictures account; on a drop of pictures
+  (`openPictures`) there are at most 100 and no more than the cap, and the seventh account follows
+  Core's, a full entry, writable, this program's, of the size for that many pictures, and not opened
+  before. (That its address is the one derived from the drop's is what the opening checks next, with
+  `isPicturesKey`: `openChecks_ok`.) -/
+  pics : (o.count = 0 ∧ o.pics = o.coreProg) ∨
+    (o.count ≠ 0 ∧ o.count.toNat ≤ 100 ∧ o.count.toNat ≤ o.cap.toNat ∧
+      Follows s o.coreProg o.pics ∧ Full s o.pics ∧ Writable s o.pics ∧
+      SameKey s (AccountView.ownerPtr o.pics) progId ∧
+      s.readU64 (o.pics + ABI.accDataLenOffset) = picHeader + picEntry * o.count ∧
+      s.readU64 (AccountView.dataPtr o.pics) = 0)
 
-theorem openChecks_ok (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (s s' : SvmState)
-    (o : OpenArgs) (h : openChecks a0 progId ixPtr ixLen s = .ok o s') :
-    s = s' ∧ OpenChecked s a0 progId ixPtr ixLen o := by
+/-- `openPictures`, but for its last check of the address: with no pictures, there are six accounts
+and nothing changes; with some, seven, and the checks `OpenChecked.pics` lists passed, after which
+only `isPicturesKey` ran, and said yes. -/
+theorem openPictures_checks {drop coreProg pics : AccountView} {n count cap : UInt64} {progId : Ptr}
+    {s s' : SvmState} (h : openPictures drop coreProg n count cap progId s = .ok pics s') :
+    (count = 0 ∧ n = 6 ∧ pics = coreProg ∧ s' = s) ∨
+    (count ≠ 0 ∧ n = 7 ∧ count.toNat ≤ 100 ∧ count.toNat ≤ cap.toNat ∧
+      Follows s coreProg pics ∧ Full s pics ∧ Writable s pics ∧
+      SameKey s (AccountView.ownerPtr pics) progId ∧
+      s.readU64 (pics + ABI.accDataLenOffset) = picHeader + picEntry * count ∧
+      s.readU64 (AccountView.dataPtr pics) = 0 ∧
+      isPicturesKey (AccountView.keyPtr pics) (AccountView.keyPtr drop) progId s = .ok true s') := by
+  unfold openPictures at h
+  by_cases hc : (count == 0) = true
+  · rw [if_pos hc] at h
+    obtain ⟨_, s1, h1, h⟩ := bind_ok h
+    obtain ⟨hn, rfl⟩ := require_ok' h1
+    obtain ⟨rfl, rfl⟩ := pure_ok' h
+    exact Or.inl ⟨by simpa using hc, by simpa using hn, rfl, rfl⟩
+  · rw [if_neg hc] at h
+    obtain ⟨_, s1, h1, h⟩ := bind_ok h
+    obtain ⟨hn, rfl⟩ := require_ok' h1
+    obtain ⟨_, s1, h1, h⟩ := bind_ok h
+    obtain ⟨hcap, rfl⟩ := require_ok' h1
+    obtain ⟨p, s1, h1, h⟩ := bind_ok h
+    obtain ⟨rfl, hf, hfull⟩ := nextDistinct_ok h1
+    obtain ⟨b, s1, h1, h⟩ := bind_ok h
+    obtain ⟨rfl, rfl⟩ := isWritable_ok h1
+    obtain ⟨_, s1, h1, h⟩ := bind_ok h
+    obtain ⟨hw, rfl⟩ := require_ok' h1
+    obtain ⟨b, s1, h1, h⟩ := bind_ok h
+    obtain ⟨rfl, hown⟩ := pubkeyEq_ok h1
+    obtain ⟨_, s1, h1, h⟩ := bind_ok h
+    obtain ⟨ho, rfl⟩ := require_ok' h1
+    obtain ⟨len, s1, h1, h⟩ := bind_ok h
+    obtain ⟨rfl, rfl⟩ := dataLen_ok h1
+    obtain ⟨_, s1, h1, h⟩ := bind_ok h
+    obtain ⟨hlen, rfl⟩ := require_ok' h1
+    obtain ⟨m, s1, h1, h⟩ := bind_ok h
+    obtain ⟨rfl, rfl⟩ := loadU64_ok h1
+    obtain ⟨_, s1, h1, h⟩ := bind_ok h
+    obtain ⟨hm, rfl⟩ := require_ok' h1
+    obtain ⟨b, s1, h1, h⟩ := bind_ok h
+    obtain ⟨_, s2, h2, h⟩ := bind_ok h
+    obtain ⟨hb, rfl⟩ := require_ok' h2
+    obtain ⟨rfl, rfl⟩ := pure_ok' h
+    subst hb
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at hcap
+    have e100 : (100 : UInt64).toNat = 100 := rfl
+    refine Or.inr ⟨by simpa using hc, by simpa using hn, ?_, UInt64.le_iff_toNat_le.mp hcap.2,
+      hf, hfull, by simpa [Writable] using hw, hown ho, by simpa using hlen, ?_, h1⟩
+    · have := UInt64.le_iff_toNat_le.mp hcap.1; rw [e100] at this; exact this
+    · have := hm; simp only [beq_iff_eq] at this; rw [UInt64.add_zero] at this; exact this
+
+theorem openChecks_ok (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : UInt64)
+    (s s' : SvmState) (o : OpenArgs) (h : openChecks a0 n progId ixPtr ixLen s = .ok o s') :
+    ((o.count = 0 ∧ n = 6 ∧ s' = s) ∨
+      (o.count ≠ 0 ∧ n = 7 ∧
+        isPicturesKey (AccountView.keyPtr o.pics) (AccountView.keyPtr o.drop) progId s = .ok true s'))
+    ∧ OpenChecked s a0 progId ixPtr ixLen o := by
   unfold openChecks at h
   obtain ⟨_, s1, h1, h⟩ := bind_ok h
   obtain ⟨_, rfl⟩ := require_ok' h1
@@ -995,6 +1098,10 @@ theorem openChecks_ok (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (
   obtain ⟨_, s1, h1, h⟩ := bind_ok h
   obtain ⟨hs1, p1, p2, p3, p4, p5, p6, p7⟩ := checkPhases_ok h1
   subst s1
+  obtain ⟨cnt, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU8_ok h1
+  obtain ⟨pics, s1, h1, h⟩ := bind_ok h
+  have hpics := openPictures_checks h1
   obtain ⟨rfl, rfl⟩ := pure_ok' h
   simp only [Bool.and_eq_true, decide_eq_true_eq] at hfits hcfits
   have hn : ((s.readU8 (ixPtr + 2)).toUInt64).toNat ≤ 32 := UInt64.le_iff_toNat_le.mp hfits.1
@@ -1005,12 +1112,63 @@ theorem openChecks_ok (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (
     UInt64.le_iff_toNat_le.mp hcfits.1.2
   have hcc : ((s.readU8 (ixPtr + ixCreators)).toUInt64).toNat ≤ 5 :=
     UInt64.le_iff_toNat_le.mp hcfits.2
-  exact ⟨rfl, ⟨⟨rfl, hdrop⟩, hcollection, hauthority, hpayer, hsys, hcore,
+  refine ⟨?_, ⟨⟨rfl, hdrop⟩, hcollection, hauthority, hpayer, hsys, hcore,
     by simpa [Signed] using hsig, by simpa [Writable] using hw, hown ho, by simpa using hlen,
     by simpa using hm, by simpa [Signed] using hpsig, hsysk, hck hcb,
     rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, hn, hu, hcn, hcu, hcc, by simpa using hixlen,
     hname, huri, hsome, hsale, hcapfits, hwindow, hsplit,
-    ⟨p1, p2, p3, p4, p5, hsale, p6, p7⟩⟩⟩
+    ⟨p1, p2, p3, p4, p5, hsale, p6, p7⟩, rfl, ?_⟩⟩
+  · rcases hpics with ⟨h0, hn6, -, rfl⟩ | ⟨h0, hn7, -, -, -, -, -, -, -, -, hk⟩
+    · exact Or.inl ⟨h0, hn6, rfl⟩
+    · exact Or.inr ⟨h0, hn7, hk⟩
+  · rcases hpics with ⟨h0, -, rfl, -⟩ | ⟨h0, -, a1, a2, a3, a4, a5, a6, a7, a8, -⟩
+    · exact Or.inl ⟨h0, rfl⟩
+    · exact Or.inr ⟨h0, a1, a2, a3, a4, a5, a6, a7, a8⟩
+
+/-- An opening's checks find one set of arguments: the six accounts are the instruction's first six,
+and the numbers are those in its data. -/
+theorem openChecked_unique {s : SvmState} {a0 : AccountView} {progId ixPtr : Ptr} {ixLen : UInt64}
+    {o o' : OpenArgs} (h : OpenChecked s a0 progId ixPtr ixLen o)
+    (h' : OpenChecked s a0 progId ixPtr ixLen o') : o = o' := by
+  obtain ⟨d, c, a, p, y, z, n, u, cap, pr, l, st, sp, cn, cu, cr, pics, cnt⟩ := o
+  obtain ⟨d', c', a', p', y', z', n', u', cap', pr', l', st', sp', cn', cu', cr', pics', cnt'⟩ := o'
+  have next : ∀ {p q q' : AccountView}, Follows s p q → Follows s p q' → q = q' := by
+    intro p q q' f f'
+    unfold Follows at f f'
+    rw [f] at f'
+    injection f'
+  have ed : d = d' := h.drop.1.trans h'.drop.1.symm
+  subst ed
+  have ec : c = c' := next h.collection.1 h'.collection.1
+  subst ec
+  have ea : a = a' := next h.authority.1 h'.authority.1
+  subst ea
+  have ep : p = p' := next h.payer.1 h'.payer.1
+  subst ep
+  have ey : y = y' := next h.sysProg.1 h'.sysProg.1
+  subst ey
+  have ez : z = z' := next h.coreProg.1 h'.coreProg.1
+  subst ez
+  have en : n = n' := h.nameLen.trans h'.nameLen.symm
+  have eu : u = u' := h.uriLen.trans h'.uriLen.symm
+  have ecap : cap = cap' := h.cap.trans h'.cap.symm
+  have epr : pr = pr' := h.price.trans h'.price.symm
+  have el : l = l' := h.limit.trans h'.limit.symm
+  have est : st = st' := h.start.trans h'.start.symm
+  have esp : sp = sp' := h.stop.trans h'.stop.symm
+  have ecn : cn = cn' := h.collNameLen.trans h'.collNameLen.symm
+  have ecu : cu = cu' := h.collUriLen.trans h'.collUriLen.symm
+  have ecr : cr = cr' := h.creators.trans h'.creators.symm
+  have ecnt : cnt = cnt' := h.count.trans h'.count.symm
+  subst en eu ecap epr el est esp ecn ecu ecr ecnt
+  have epics : pics = pics' := by
+    rcases h.pics with ⟨h0, e⟩ | ⟨h0, -, -, f, -⟩ <;> rcases h'.pics with ⟨h0', e'⟩ | ⟨h0', -, -, f', -⟩
+    · exact e.trans e'.symm
+    · exact absurd h0 h0'
+    · exact absurd h0' h0
+    · exact next f f'
+  subst epics
+  rfl
 
 /-! ## No two full entries hold one address
 
