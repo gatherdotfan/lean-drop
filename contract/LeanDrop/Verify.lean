@@ -495,6 +495,86 @@ theorem windowStep_succeeds_iff (start stop now : UInt64) (s : SvmState) :
     exact windowStep_succeeds start stop now s (h1.imp (toNat_eq_zero_iff start).mp id)
       (h2.imp (toNat_eq_zero_iff stop).mp id)
 
+/-! ## Phases -/
+
+/-- **The phases a drop opens with** (`phaseStep`): one to three, each starting after the one before,
+and the drop's stop, if it has one, after the last one's start (`Math.lastStart`). -/
+theorem phaseStep_ok (count start s2 s3 stop : UInt64) (s s' : SvmState)
+    (h : phaseStep count start s2 s3 stop s = .ok () s') :
+    1 ≤ count.toNat ∧ count.toNat ≤ 3 ∧ (2 ≤ count.toNat → start.toNat < s2.toNat) ∧
+      (3 ≤ count.toNat → s2.toNat < s3.toNat) ∧
+      (stop.toNat = 0 ∨
+        Math.lastStart count.toNat start.toNat s2.toNat s3.toNat < stop.toNat) ∧ s' = s := by
+  unfold phaseStep at h
+  obtain ⟨_, s1, h1, k1⟩ := bind_ok h
+  obtain ⟨hc, rfl⟩ := require_ok h1
+  obtain ⟨_, s2', h2, k2⟩ := bind_ok k1
+  obtain ⟨h2c, rfl⟩ := require_ok h2
+  obtain ⟨_, s3', h3, k3⟩ := bind_ok k2
+  obtain ⟨h3c, rfl⟩ := require_ok h3
+  obtain ⟨h4c, rfl⟩ := require_ok k3
+  simp only [Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq, beq_iff_eq, ge_iff_le,
+    gt_iff_lt, maxPhases] at hc h2c h3c h4c
+  have e3 : (3 : UInt64).toNat = 3 := rfl
+  have e2 : (2 : UInt64).toNat = 2 := rfl
+  have e1 : (1 : UInt64).toNat = 1 := rfl
+  have e0 : (0 : UInt64).toNat = 0 := rfl
+  have hc1 := UInt64.le_iff_toNat_le.mp hc.1
+  have hc3 := UInt64.le_iff_toNat_le.mp hc.2
+  rw [e1] at hc1
+  rw [e3] at hc3
+  refine ⟨hc1, hc3, fun h2 => ?_, fun h3 => ?_, ?_, rfl⟩
+  · rcases h2c with h | h
+    · have := UInt64.lt_iff_toNat_lt.mp h; rw [e2] at this; omega
+    · exact UInt64.lt_iff_toNat_lt.mp h
+  · rcases h3c with h | h
+    · have := UInt64.lt_iff_toNat_lt.mp h; rw [e3] at this; omega
+    · exact UInt64.lt_iff_toNat_lt.mp h
+  · rcases h4c with h | h
+    · left; rw [h]; rfl
+    · right
+      have hl := UInt64.lt_iff_toNat_lt.mp h
+      unfold Math.lastStart
+      by_cases a3 : (3 : UInt64) ≤ count
+      · have : 3 ≤ count.toNat := by have := UInt64.le_iff_toNat_le.mp a3; rw [e3] at this; exact this
+        simp only [a3, ite_true] at hl
+        simp only [this, ite_true]; exact hl
+      · have : ¬ 3 ≤ count.toNat := fun h' => a3 (UInt64.le_iff_toNat_le.mpr (by rw [e3]; exact h'))
+        simp only [a3, ite_false] at hl
+        simp only [this, ite_false]
+        by_cases a2 : (2 : UInt64) ≤ count
+        · have : 2 ≤ count.toNat := by
+            have := UInt64.le_iff_toNat_le.mp a2; rw [e2] at this; exact this
+          simp only [a2, ite_true] at hl
+          simp only [this, ite_true]; exact hl
+        · have : ¬ 2 ≤ count.toNat := fun h' =>
+            a2 (UInt64.le_iff_toNat_le.mpr (by rw [e2]; exact h'))
+          simp only [a2, ite_false] at hl
+          simp only [this, ite_false]; exact hl
+
+/-- **The phase a claim is in is the model's** (`Math.phaseOf`): the last that has started. -/
+theorem phaseAt_eq (count start s2 s3 now : UInt64) :
+    (phaseAt count start s2 s3 now).toNat
+      = Math.phaseOf count.toNat start.toNat s2.toNat s3.toNat now.toNat := by
+  have e3 : (3 : UInt64).toNat = 3 := rfl
+  have e2 : (2 : UInt64).toNat = 2 := rfl
+  have i3 : (3 ≤ count ↔ 3 ≤ count.toNat) := by rw [UInt64.le_iff_toNat_le, e3]
+  have i2 : (2 ≤ count ↔ 2 ≤ count.toNat) := by rw [UInt64.le_iff_toNat_le, e2]
+  have t3 : (s3 ≤ now ↔ s3.toNat ≤ now.toNat) := UInt64.le_iff_toNat_le
+  have t2 : (s2 ≤ now ↔ s2.toNat ≤ now.toNat) := UInt64.le_iff_toNat_le
+  unfold phaseAt Math.phaseOf
+  simp only [Bool.and_eq_true, decide_eq_true_eq, ge_iff_le]
+  by_cases a : 3 ≤ count ∧ s3 ≤ now
+  · have b : 3 ≤ count.toNat ∧ s3.toNat ≤ now.toNat := ⟨i3.mp a.1, t3.mp a.2⟩
+    simp only [a, b, and_self, ite_true]; rfl
+  · have b : ¬ (3 ≤ count.toNat ∧ s3.toNat ≤ now.toNat) := fun h => a ⟨i3.mpr h.1, t3.mpr h.2⟩
+    rw [if_neg a, if_neg b]
+    by_cases c : 2 ≤ count ∧ s2 ≤ now
+    · have d : 2 ≤ count.toNat ∧ s2.toNat ≤ now.toNat := ⟨i2.mp c.1, t2.mp c.2⟩
+      rw [if_pos c, if_pos d]; rfl
+    · have d : ¬ (2 ≤ count.toNat ∧ s2.toNat ≤ now.toNat) := fun h => c ⟨i2.mpr h.1, t2.mpr h.2⟩
+      rw [if_neg c, if_neg d]; rfl
+
 /-! ## A drop that is over -/
 
 /-- The check a handing back makes, when it passes, is the model's `Over`: the drop is sold out, or it

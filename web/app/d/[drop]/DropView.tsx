@@ -14,7 +14,7 @@ import { Print } from '@/components/Print';
 import { type LoadedDrop, exists, explain, loadDrop, rentFor, requireBalance } from '@/lib/chain';
 import { PROGRAM, explorer } from '@/lib/config';
 import { shortAddress, sol, when } from '@/lib/format';
-import { MAX_PER_CLAIM, RECEIPT_SIZE, claimInstructions, claimable, handBackInstruction, isOver, programError, receiptAddress } from '@/lib/lean-drop';
+import { MAX_PER_CLAIM, RECEIPT_SIZE, claimInstructions, claimable, handBackInstruction, isOver, phaseAt, priceAt, programError, receiptAddress } from '@/lib/lean-drop';
 import { fetchMetadata } from '@/lib/storage';
 import { useNow } from '@/lib/use-now';
 
@@ -122,6 +122,9 @@ export function DropView() {
   // how many one claim can ask for: up to five, no more than are left or than one wallet may have
   const most = Math.max(1, Math.min(MAX_PER_CLAIM, Number(left < 5n ? left : 5n), drop.perWallet > 0 ? drop.perWallet : MAX_PER_CLAIM));
   const n = Math.min(count, most);
+  const phase = phaseAt(drop, now);
+  const price = priceAt(drop, now);
+  const next = drop.phases[phase + 1];
   const state = claimable(drop, now, n);
   const over = isOver(drop, now);
   const me = connected?.account.address;
@@ -153,7 +156,7 @@ export function DropView() {
         if (!receiptExists) receiptRent = await rentFor(client, RECEIPT_SIZE);
       }
       // the price of each, each NFT's rent and Core's fee (about 0.003 SOL), a receipt if one is made
-      await requireBalance(client, buyer.address, (fresh.price + 3_200_000n) * BigInt(n) + (receiptRent ?? 0n), n === 1 ? 'this mint' : `minting ${n}`);
+      await requireBalance(client, buyer.address, (priceAt(fresh, now) + 3_200_000n) * BigInt(n) + (receiptRent ?? 0n), n === 1 ? 'this mint' : `minting ${n}`);
       await client.sendTransaction(await claimInstructions({ program: PROGRAM, drop: address, state: fresh, buyer, asset: asset!, moreAssets, receiptExists, receiptRent }));
       setMinted({ number: fresh.minted + 1n, count: n, asset: asset!.address });
       await refresh();
@@ -229,8 +232,9 @@ export function DropView() {
           <section className="buy" aria-label="Mint">
             <div className="price-row">
               <div>
-                <p className="price-label">Price of one</p>
-                <p className="price">{drop.price === 0n ? 'Free' : <>{sol(drop.price)}<small>SOL</small></>}</p>
+                <p className="price-label">{drop.phases.length > 1 ? `Price of one, phase ${phase + 1} of ${drop.phases.length}` : 'Price of one'}</p>
+                <p className="price">{price === 0n ? 'Free' : <>{sol(price)}<small>SOL</small></>}</p>
+                {next && <p className="muted" style={{ fontSize: '0.9rem' }}>{next.price === 0n ? 'Free' : `${sol(next.price)} SOL`} from {when(next.start)}</p>}
               </div>
               <p className="count">
                 <b>{drop.minted.toString()}</b> of {drop.cap.toString()} minted
@@ -249,13 +253,13 @@ export function DropView() {
               <button className="button big wide" disabled={!connected || busy !== ''} onClick={() => void mint()}>
                 {busy === 'mint'
                   ? <><span className="spinner" aria-hidden="true" />Minting…</>
-                  : `Mint ${n === 1 ? 'one' : n}${drop.price === 0n ? '' : ` for ${sol(drop.price * BigInt(n))} SOL`}`}
+                  : `Mint ${n === 1 ? 'one' : n}${price === 0n ? '' : ` for ${sol(price * BigInt(n))} SOL`}`}
               </button>
             ) : (
               <p className="note"><Lock /> <span>{state.why}</span></p>
             )}
             <p className="fee">
-              {drop.price === 0n ? 'Free' : `${sol(drop.price * BigInt(n))} SOL`}, plus about {n === 1 ? '0.003 SOL' : `${(0.003 * n).toFixed(3)} SOL`} that Solana and Metaplex take for {n === 1 ? 'the NFT itself' : 'the NFTs themselves'}.{n > 1 && ' One claim mints them all, numbered one after another, or none if fewer are left.'}
+              {price === 0n ? 'Free' : `${sol(price * BigInt(n))} SOL`}, plus about {n === 1 ? '0.003 SOL' : `${(0.003 * n).toFixed(3)} SOL`} that Solana and Metaplex take for {n === 1 ? 'the NFT itself' : 'the NFTs themselves'}.{n > 1 && ' One claim mints them all, numbered one after another, or none if fewer are left.'}
               {state.ok && !connected && <> Connect a wallet to mint. It needs a little devnet SOL, which <a href="https://faucet.solana.com">the faucet</a> gives away.</>}
             </p>
             {minted && (
@@ -283,6 +287,18 @@ export function DropView() {
                     <span key={o.address}>
                       {i > 0 && ', '}
                       <a className="address" href={explorer('address', o.address)}>{shortAddress(o.address)}</a> {o.share}%
+                    </span>
+                  ))}
+                </dd>
+              </>
+            )}
+            {drop.phases.length > 1 && (
+              <>
+                <dt>Phases</dt>
+                <dd>
+                  {drop.phases.map((p, i) => (
+                    <span key={i} style={{ display: 'block', fontWeight: i === phase && state.ok ? 600 : 400 }}>
+                      {p.price === 0n ? 'Free' : `${sol(p.price)} SOL`}{i === 0 ? (p.start !== 0n ? ` from ${when(p.start)}` : ' at first') : ` from ${when(p.start)}`}{p.hasAllowlist ? ', allowlist only' : ''}
                     </span>
                   ))}
                 </dd>

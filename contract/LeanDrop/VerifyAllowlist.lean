@@ -477,15 +477,15 @@ theorem hash_leaf {buf key rc : UInt64} {s s' : SvmState}
 bytes and `k` hashes of 32, `k` at most 32, the 120 bytes of stack below the stack pointer were taken
 and nothing else changed, and, when what is hashed and compared is not in those 120 bytes, going up
 from the buyer's leaf by the proof gave the drop's root. -/
-theorem allowRule_run {d buyerKey ixPtr : Ptr} {ixLen : UInt64} {u : Unit} {s s' : SvmState}
-    (h : allowRule d buyerKey ixPtr ixLen s = .ok u s') (hsp : 120 ≤ s.stackSp.toNat) :
-    (s.readBytes (d + offRoot) 32 = List.replicate 32 0 ∧ s' = s) ∨
+theorem allowRule_run {d buyerKey ixPtr : Ptr} {ixLen rootOff : UInt64} {u : Unit} {s s' : SvmState}
+    (h : allowRule d buyerKey ixPtr ixLen rootOff s = .ok u s') (hsp : 120 ≤ s.stackSp.toNat) :
+    (s.readBytes (d + rootOff) 32 = List.replicate 32 0 ∧ s' = s) ∨
     (∃ k : Nat, k ≤ 32 ∧ ixLen.toNat = 5 + 32 * k ∧ s'.stackSp.toNat + 120 = s.stackSp.toNat ∧
       Took s s' 120 ∧
-      (OffStackOf s 120 (d + offRoot) 32 → OffStackOf s 120 buyerKey 32 →
+      (OffStackOf s 120 (d + rootOff) 32 → OffStackOf s 120 buyerKey 32 →
         OffStackOf s 120 ixPtr ixLen.toNat →
         climb (leaf (s.readBytes buyerKey 32)) (s.readU32 (ixPtr + 1)).toNat
-          (chunks s (ixPtr + 5) k) = s.readBytes (d + offRoot) 32)) := by
+          (chunks s (ixPtr + 5) k) = s.readBytes (d + rootOff) 32)) := by
   unfold allowRule at h
   obtain ⟨r0, s1, h1, h⟩ := bind_ok h
   obtain ⟨rfl, rfl⟩ := loadU64_ok h1
@@ -496,12 +496,12 @@ theorem allowRule_run {d buyerKey ixPtr : Ptr} {ixLen : UInt64} {u : Unit} {s s'
   obtain ⟨r3, s1, h1, h⟩ := bind_ok h
   obtain ⟨rfl, rfl⟩ := loadU64_ok h1
   clear h1
-  have a8 : d + (offRoot + 8) = d + offRoot + 8 := (UInt64.add_assoc _ _ _).symm
-  have a16 : d + (offRoot + 16) = d + offRoot + 16 := (UInt64.add_assoc _ _ _).symm
-  have a24 : d + (offRoot + 24) = d + offRoot + 24 := (UInt64.add_assoc _ _ _).symm
+  have a8 : d + (rootOff + 8) = d + rootOff + 8 := (UInt64.add_assoc _ _ _).symm
+  have a16 : d + (rootOff + 16) = d + rootOff + 16 := (UInt64.add_assoc _ _ _).symm
+  have a24 : d + (rootOff + 24) = d + rootOff + 24 := (UInt64.add_assoc _ _ _).symm
   rw [a8, a16, a24] at h
-  by_cases hc : (s.readU64 (d + offRoot) != 0 || s.readU64 (d + offRoot + 8) != 0 ||
-      s.readU64 (d + offRoot + 16) != 0 || s.readU64 (d + offRoot + 24) != 0) = true
+  by_cases hc : (s.readU64 (d + rootOff) != 0 || s.readU64 (d + rootOff + 8) != 0 ||
+      s.readU64 (d + rootOff + 16) != 0 || s.readU64 (d + rootOff + 24) != 0) = true
   · rw [ite_eq_left hc] at h
     obtain ⟨_, s1, h1, h⟩ := bind_ok h
     obtain ⟨h5, rfl⟩ := require_ok' h1
@@ -642,15 +642,15 @@ theorem allowRule_run {d buyerKey ixPtr : Ptr} {ixLen : UInt64} {u : Unit} {s s'
 
 /-- **`allowRule` changes only its own stack**: no more than the 120 bytes below the stack pointer,
 whatever the drop's root, whatever the claim was given, and wherever those are. -/
-theorem allowRule_frame {d buyerKey ixPtr : Ptr} {ixLen : UInt64} {u : Unit} {s s' : SvmState}
-    (h : allowRule d buyerKey ixPtr ixLen s = .ok u s') (hsp : 120 ≤ s.stackSp.toNat) :
+theorem allowRule_frame {d buyerKey ixPtr : Ptr} {ixLen rootOff : UInt64} {u : Unit} {s s' : SvmState}
+    (h : allowRule d buyerKey ixPtr ixLen rootOff s = .ok u s') (hsp : 120 ≤ s.stackSp.toNat) :
     Took s s' 120 := by
   rcases allowRule_run h hsp with ⟨-, rfl⟩ | ⟨k, -, -, -, T, -⟩
   · exact Took.refl _ _
   · exact T
 
-/-- **The allowlist, as a claim checks it.** If `allowRule d buyerKey ixPtr ixLen` passes at a state
-`s`, one of two things happened, `root` being the 32 bytes at `offRoot` of the drop's data in `s`.
+/-- **The allowlist, as a claim checks it.** If `allowRule d buyerKey ixPtr ixLen rootOff` passes at a state
+`s`, one of two things happened, `root` being the 32 bytes at `rootOff` of the drop's data in `s`.
 The root is zeros, which is a drop with no allowlist, and nothing changed. Or the instruction's data
 is 5 bytes and `k` hashes of 32 bytes, `k` at most 32; 120 bytes of stack were taken; and `climb`
 from the `leaf` of the 32 bytes at `buyerKey`, by the 32-bit number at `ixPtr + 1` and the `k` hashes
@@ -662,11 +662,11 @@ model of the other programs are as they were.
 The hypotheses: there are 120 bytes of stack to take, and the drop's root, the buyer's address and
 the instruction's data do not wrap around `2^64` and are outside those 120 bytes
 (`OffStackOf s 120`). -/
-theorem allowRule_ok {d buyerKey ixPtr : Ptr} {ixLen : UInt64} {s s' : SvmState}
-    (h : allowRule d buyerKey ixPtr ixLen s = .ok () s') (hsp : 120 ≤ s.stackSp.toNat)
-    (hroot : OffStackOf s 120 (d + offRoot) 32) (hkey : OffStackOf s 120 buyerKey 32)
+theorem allowRule_ok {d buyerKey ixPtr : Ptr} {ixLen rootOff : UInt64} {s s' : SvmState}
+    (h : allowRule d buyerKey ixPtr ixLen rootOff s = .ok () s') (hsp : 120 ≤ s.stackSp.toNat)
+    (hroot : OffStackOf s 120 (d + rootOff) 32) (hkey : OffStackOf s 120 buyerKey 32)
     (hdata : OffStackOf s 120 ixPtr ixLen.toNat) :
-    let root := s.readBytes (d + offRoot) 32
+    let root := s.readBytes (d + rootOff) 32
     ((root = List.replicate 32 0 ∧ s' = s) ∨
       (∃ k : Nat, k ≤ 32 ∧ ixLen.toNat = 5 + 32 * k ∧ s'.stackSp.toNat + 120 = s.stackSp.toNat ∧
         climb (leaf (s.readBytes buyerKey 32)) (s.readU32 (ixPtr + 1)).toNat
@@ -767,16 +767,16 @@ theorem ends_bind {α : Type} {m : SolanaM α} {f : α → SolanaM Unit} {s s1 :
 /-- On a drop with a root that is not zeros, given data that is 5 bytes and `k` hashes of 32, `k` at
 most 32, `allowRule` comes down to its last check: whether where the climb arrived is the root, which
 it refuses with `errNotAllowed` when it is not. -/
-theorem allowRule_eq {d buyerKey ixPtr : Ptr} {ixLen : UInt64} {s : SvmState}
-    (hsp : 120 ≤ s.stackSp.toNat) (hroot : s.readBytes (d + offRoot) 32 ≠ List.replicate 32 0)
+theorem allowRule_eq {d buyerKey ixPtr : Ptr} {ixLen rootOff : UInt64} {s : SvmState}
+    (hsp : 120 ≤ s.stackSp.toNat) (hroot : s.readBytes (d + rootOff) 32 ≠ List.replicate 32 0)
     {k : Nat} (hk : k ≤ 32) (hlen : ixLen.toNat = 5 + 32 * k) :
     ∃ (yes : Bool) (t : SvmState),
-      allowRule d buyerKey ixPtr ixLen s = SolanaM.require yes errNotAllowed t := by
-  have a8 : d + (offRoot + 8) = d + offRoot + 8 := (UInt64.add_assoc _ _ _).symm
-  have a16 : d + (offRoot + 16) = d + offRoot + 16 := (UInt64.add_assoc _ _ _).symm
-  have a24 : d + (offRoot + 24) = d + offRoot + 24 := (UInt64.add_assoc _ _ _).symm
-  have hc : (s.readU64 (d + offRoot) != 0 || s.readU64 (d + (offRoot + 8)) != 0 ||
-      s.readU64 (d + (offRoot + 16)) != 0 || s.readU64 (d + (offRoot + 24)) != 0) = true := by
+      allowRule d buyerKey ixPtr ixLen rootOff s = SolanaM.require yes errNotAllowed t := by
+  have a8 : d + (rootOff + 8) = d + rootOff + 8 := (UInt64.add_assoc _ _ _).symm
+  have a16 : d + (rootOff + 16) = d + rootOff + 16 := (UInt64.add_assoc _ _ _).symm
+  have a24 : d + (rootOff + 24) = d + rootOff + 24 := (UInt64.add_assoc _ _ _).symm
+  have hc : (s.readU64 (d + rootOff) != 0 || s.readU64 (d + (rootOff + 8)) != 0 ||
+      s.readU64 (d + (rootOff + 16)) != 0 || s.readU64 (d + (rootOff + 24)) != 0) = true := by
     rw [a8, a16, a24]
     apply Decidable.byContradiction
     intro hz
@@ -828,17 +828,17 @@ theorem allowRule_eq {d buyerKey ixPtr : Ptr} {ixLen : UInt64} {s : SvmState}
   obtain ⟨b9, hup⟩ := merkleUp_runs _ buf (ixPtr + 5) (s.readU32 (ixPtr + 1)).toUInt64
     ((ixLen - 5) / 32) _ rfl hB
   apply ends_bind hup
-  obtain ⟨yes, heq⟩ := pubkeyEq_runs (buf + 8) (d + offRoot) b9
+  obtain ⟨yes, heq⟩ := pubkeyEq_runs (buf + 8) (d + rootOff) b9
   exact ⟨yes, b9, ok_bind heq rfl⟩
 
 /-- **On a drop with an allowlist, a claim with a proof passes the rule or is refused with
 `errNotAllowed`**: nothing else stops it there. The drop's root is not zeros, the data is 5 bytes and
 `k` hashes of 32, `k` at most 32, and there are 120 bytes of stack. -/
-theorem allowRule_passes_or_not_allowed {d buyerKey ixPtr : Ptr} {ixLen : UInt64} {s : SvmState}
-    (hsp : 120 ≤ s.stackSp.toNat) (hroot : s.readBytes (d + offRoot) 32 ≠ List.replicate 32 0)
+theorem allowRule_passes_or_not_allowed {d buyerKey ixPtr : Ptr} {ixLen rootOff : UInt64} {s : SvmState}
+    (hsp : 120 ≤ s.stackSp.toNat) (hroot : s.readBytes (d + rootOff) 32 ≠ List.replicate 32 0)
     {k : Nat} (hk : k ≤ 32) (hlen : ixLen.toNat = 5 + 32 * k) :
-    ∃ t, allowRule d buyerKey ixPtr ixLen s = .ok () t ∨
-      allowRule d buyerKey ixPtr ixLen s = .err errNotAllowed t := by
+    ∃ t, allowRule d buyerKey ixPtr ixLen rootOff s = .ok () t ∨
+      allowRule d buyerKey ixPtr ixLen rootOff s = .err errNotAllowed t := by
   obtain ⟨yes, t, h⟩ := allowRule_eq (buyerKey := buyerKey) (ixPtr := ixPtr) hsp hroot hk hlen
   refine ⟨t, ?_⟩
   cases yes
@@ -849,15 +849,15 @@ theorem allowRule_passes_or_not_allowed {d buyerKey ixPtr : Ptr} {ixLen : UInt64
 whose root is not zeros, a claim whose data is 5 bytes and `k` hashes of 32, `k` at most 32, by which
 `climb` from the leaf of the buyer's address gives anything but that root. The root, the buyer's
 address and the data are not in the 120 bytes of stack the rule takes. -/
-theorem allowRule_not_allowed {d buyerKey ixPtr : Ptr} {ixLen : UInt64} {s : SvmState}
+theorem allowRule_not_allowed {d buyerKey ixPtr : Ptr} {ixLen rootOff : UInt64} {s : SvmState}
     (hsp : 120 ≤ s.stackSp.toNat)
-    (hroot : OffStackOf s 120 (d + offRoot) 32) (hkey : OffStackOf s 120 buyerKey 32)
+    (hroot : OffStackOf s 120 (d + rootOff) 32) (hkey : OffStackOf s 120 buyerKey 32)
     (hdata : OffStackOf s 120 ixPtr ixLen.toNat)
-    (hlisted : s.readBytes (d + offRoot) 32 ≠ List.replicate 32 0)
+    (hlisted : s.readBytes (d + rootOff) 32 ≠ List.replicate 32 0)
     {k : Nat} (hk : k ≤ 32) (hlen : ixLen.toNat = 5 + 32 * k)
     (hwrong : climb (leaf (s.readBytes buyerKey 32)) (s.readU32 (ixPtr + 1)).toNat
-      (chunks s (ixPtr + 5) k) ≠ s.readBytes (d + offRoot) 32) :
-    ∃ t, allowRule d buyerKey ixPtr ixLen s = .err errNotAllowed t := by
+      (chunks s (ixPtr + 5) k) ≠ s.readBytes (d + rootOff) 32) :
+    ∃ t, allowRule d buyerKey ixPtr ixLen rootOff s = .err errNotAllowed t := by
   obtain ⟨t, h | h⟩ := allowRule_passes_or_not_allowed (buyerKey := buyerKey) (ixPtr := ixPtr) hsp
     hlisted hk hlen
   · obtain ⟨hpass, -⟩ := allowRule_ok h hsp hroot hkey hdata

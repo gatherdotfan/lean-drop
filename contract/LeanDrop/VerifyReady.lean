@@ -2307,6 +2307,72 @@ theorem splitFrom_of_frame {s t : SvmState} {c : ClaimAccounts} {last : AccountV
     exact Nat.lt_of_le_of_lt (Nat.add_le_add_left h4 _) hnw
   exact ⟨walk_of_frame hfr hd _ last hoff hsz' hb hb' hfull h.walk, h.t2, h.t3, h.t4⟩
 
+/-- The claim's checks from the allowlist on, as `Ready.claimChecks` runs them. -/
+def checksRest (c : ClaimAccounts) (n : UInt64) (progId ixPtr : Ptr) (ixLen rootOff : UInt64) :
+    SolanaM (ClaimAccounts × Splits × AccountView × List AccountView) := do
+  let d := AccountView.dataPtr c.drop
+  allowRule d (AccountView.keyPtr c.buyer) ixPtr ixLen rootOff
+  let limit := (← loadU32 d offLimit).toUInt64
+  let treasuries := (← loadU8 d offTreasuries).toUInt64
+  let (_, _, last) ← walletRule c n progId limit (treasuries - 1)
+  let sp ← splitAccounts c last treasuries
+  let fixed := (if limit == 0 then 8 else 9) + (treasuries - 1)
+  let more := n - fixed
+  let lastTreasury ← skipEntries last (treasuries - 1)
+  let ex ← extraAssets c lastTreasury more
+  return (c, sp, last, Ready.extrasOf ex more)
+
+/-- `Ready.claimChecks`, to its allowlist: the accounts, the price and the allowlist's root
+(`priceRule`), the counts (`claimStep`), the time (`timeRule`), and the rest (`checksRest`). -/
+theorem checks_front {a0 : AccountView} {n : UInt64} {progId ixPtr : Ptr} {ixLen : UInt64}
+    {s s' : SvmState} {r : ClaimAccounts × Splits × AccountView × List AccountView}
+    (h : Ready.claimChecks a0 n progId ixPtr ixLen s = .ok r s') :
+    ∃ (c : ClaimAccounts) (s0 : SvmState), claimAccounts a0 progId s = .ok c s0 ∧
+      ∃ (price rootOff : UInt64) (sF : SvmState) (number newCollected : UInt64) (sT : SvmState),
+        priceRule (AccountView.dataPtr c.drop) (phasesOf s0 (AccountView.dataPtr c.drop)) s0
+          = .ok (price, rootOff) sF ∧
+        claimStep (s0.readU64 (AccountView.dataPtr c.drop + offMinted))
+          (s0.readU64 (AccountView.dataPtr c.drop + offCap)) price
+          (s0.readU64 (AccountView.dataPtr c.drop + offCollected)) sF = .ok (number, newCollected) sF ∧
+        timeRule (AccountView.dataPtr c.drop) (phasesOf s0 (AccountView.dataPtr c.drop)) sF = .ok () sT ∧
+        checksRest c n progId ixPtr ixLen rootOff sT = .ok r s' := by
+  unfold Ready.claimChecks at h
+  obtain ⟨c, s0, h0, h⟩ := bind_ok h
+  obtain ⟨minted, s1, h1, h⟩ := bind_ok h
+  obtain ⟨cap, s2, h2, h⟩ := bind_ok h
+  obtain ⟨collected, s3, h3, h⟩ := bind_ok h
+  obtain ⟨ph, s4, h4, h⟩ := bind_ok h
+  dsimp only at h
+  obtain ⟨rfl, rfl⟩ := loadU64_ok h1
+  obtain ⟨rfl, rfl⟩ := loadU64_ok h2
+  obtain ⟨rfl, rfl⟩ := loadU64_ok h3
+  obtain ⟨hph, rfl⟩ := loadU8_ok h4
+  refine ⟨c, s0, h0, ?_⟩
+  obtain ⟨pr, sF, hF, h⟩ : ∃ (pr : UInt64 × UInt64) (sF : SvmState),
+      priceRule c.drop.dataPtr ph.toUInt64 s0 = .ok pr sF ∧
+      (claimStep (s0.readU64 (c.drop.dataPtr + offMinted)) (s0.readU64 (c.drop.dataPtr + offCap)) pr.1
+          (s0.readU64 (c.drop.dataPtr + offCollected)) >>= fun _ =>
+        (if ph.toUInt64 ≤ 1 then (windowRule c.drop.dataPtr >>= fun _ =>
+          checksRest c n progId ixPtr ixLen pr.2)
+          else checksRest c n progId ixPtr ixLen pr.2)) sF = .ok r s' := by
+    unfold priceRule
+    by_cases hp : ph.toUInt64 ≤ 1
+    · rw [if_pos hp] at h ⊢
+      obtain ⟨p, s2, h2, h⟩ := bind_ok h
+      obtain ⟨hpv, hs2⟩ := loadU64_ok h2
+      subst hs2
+      subst hpv
+      exact ⟨_, _, rfl, h⟩
+    · rw [if_neg hp] at h ⊢
+      obtain ⟨pr, s2, h2, h⟩ := bind_ok h
+      exact ⟨pr, s2, h2, h⟩
+  obtain ⟨⟨number, nc⟩, s3, h3, hk⟩ := bind_ok h
+  have hs3 := claimStep_same h3
+  subst s3
+  obtain ⟨sT, hT, hrest⟩ := whenP_ok hk
+  subst hph
+  exact ⟨pr.1, pr.2, sF, number, nc, sT, hF, h3, hT, hrest⟩
+
 /-- **A claim that goes through has the other treasuries its checks describe.** Its run found
 accounts `c` (`ClaimChecked`) and other treasuries `sp`; and on the machine a claim runs on
 (`Setting`, of those), the checks describe `sp` of the state the claim began in (`SplitChecked`). So
@@ -2318,21 +2384,10 @@ theorem claim_finds_its_split (a0 : AccountView) (n : UInt64) (progId ixPtr : Pt
     (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ (c : ClaimAccounts) (sp : Splits), ClaimChecked s a0 progId c ∧
       (Setting s c sp → SplitChecked s c sp) := by
-  unfold claim at h
-  obtain ⟨c, s1, h1, h⟩ := bind_ok h
-  obtain ⟨rfl, hc⟩ := claimAccounts_ok _ _ _ _ _ h1
-  obtain ⟨minted, s1, h2, h⟩ := bind_ok h
-  obtain ⟨rfl, rfl⟩ := loadU64_ok h2
-  obtain ⟨cap, s1, h2, h⟩ := bind_ok h
-  obtain ⟨rfl, rfl⟩ := loadU64_ok h2
-  obtain ⟨price, s1, h2, h⟩ := bind_ok h
-  obtain ⟨rfl, rfl⟩ := loadU64_ok h2
-  obtain ⟨collected, s1, h2, h⟩ := bind_ok h
-  obtain ⟨rfl, rfl⟩ := loadU64_ok h2
-  obtain ⟨⟨number, newCollected⟩, s1, hstep, h⟩ := bind_ok h
-  obtain rfl := claimStep_same hstep
-  simp only at h
-  obtain ⟨_, sw, hwin, h⟩ := bind_ok h
+  obtain ⟨c, s0, h0, price, rootOff, sF, number, newCollected, sw, hF, -, hwin, h⟩ :=
+    claim_front h
+  obtain ⟨rfl, hc⟩ := claimAccounts_ok _ _ _ _ _ h0
+  unfold claimRest at h
   obtain ⟨_, sa, hallow, h⟩ := bind_ok h
   obtain ⟨limit, s1, h2, h⟩ := bind_ok h
   obtain ⟨rfl, rfl⟩ := loadU32_ok h2
@@ -2358,7 +2413,7 @@ theorem claim_finds_its_split (a0 : AccountView) (n : UInt64) (progId ixPtr : Pt
   have hlt := c.auth.toNat_lt
   have hd := dataPtr_toNat (A := c.drop) (by omega)
   -- the checks before the other treasuries' write only to the stack, below the accounts
-  obtain ⟨-, -, W0⟩ := windowRule_ok hwin (by omega)
+  obtain ⟨W0, -, -⟩ := priceRule_timeRule_ok hF hwin (by omega)
   have W0sp := W0.sp_ge
   have Wk : Took s sa 160 := (took_of_clock W0).trans (allowRule_frame hallow (by omega))
   clear W0 W0sp
@@ -2425,11 +2480,14 @@ theorem ready_parts {r : UInt64} {s : SvmState} {a0 : AccountView} {n : UInt64}
       claimAccounts a0 progId s = .ok c s ∧ ClaimChecked s a0 progId c ∧
       claimStep (s.readU64 (AccountView.dataPtr c.drop + offMinted))
         (s.readU64 (AccountView.dataPtr c.drop + offCap))
-        (s.readU64 (AccountView.dataPtr c.drop + offPrice))
+        (VerifyWindow.priceNow s (AccountView.dataPtr c.drop))
         (s.readU64 (AccountView.dataPtr c.drop + offCollected)) s = .ok (number, newCollected) s ∧
-      windowRule (AccountView.dataPtr c.drop) s = .ok () sw ∧
-      allowRule (AccountView.dataPtr c.drop) (AccountView.keyPtr c.buyer) ixPtr ixLen sw
-        = .ok () sa ∧
+      (∃ sF, priceRule (AccountView.dataPtr c.drop) (phasesOf s (AccountView.dataPtr c.drop)) s
+          = .ok (priceNow s (AccountView.dataPtr c.drop), rootNow s (AccountView.dataPtr c.drop)) sF ∧
+        timeRule (AccountView.dataPtr c.drop) (phasesOf s (AccountView.dataPtr c.drop)) sF
+          = .ok () sw) ∧
+      allowRule (AccountView.dataPtr c.drop) (AccountView.keyPtr c.buyer) ixPtr ixLen
+        (rootNow s (AccountView.dataPtr c.drop)) sw = .ok () sa ∧
       walletRule c n progId (sa.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64
         ((sa.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 - 1) sa = .ok found t ∧
       splitAccounts c found.2.2 (sa.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 t
@@ -2462,20 +2520,11 @@ theorem ready_parts {r : UInt64} {s : SvmState} {a0 : AccountView} {n : UInt64}
   obtain ⟨c, sp, last0, xs0, t, hk, hw⟩ := ready_checked hready
   simp only [Bool.and_eq_true] at hw
   obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨g1, g2⟩, g3⟩, g4⟩, g5⟩, g6⟩, g7⟩, g8⟩, g9⟩, g10⟩, g11⟩, g12⟩, g13⟩, g14⟩, g15⟩, g16⟩, g17⟩, g18⟩, g19⟩, g20⟩, g21⟩, g22⟩, g23⟩, g24⟩, g25⟩, g26⟩, g27⟩, g28⟩, g29⟩ := hw
-  unfold Ready.claimChecks at hk
-  obtain ⟨c', s1, h1, h⟩ := bind_ok hk
+  obtain ⟨c', s0, h1, price, rootOff, sF, number, newCollected, sw, hF, hstep, hwin, h⟩ :=
+    checks_front hk
   obtain ⟨rfl, hc⟩ := claimAccounts_ok _ _ _ _ _ h1
-  obtain ⟨minted, s1, h2, h⟩ := bind_ok h
-  obtain ⟨rfl, rfl⟩ := loadU64_ok h2
-  obtain ⟨cap, s1, h2, h⟩ := bind_ok h
-  obtain ⟨rfl, rfl⟩ := loadU64_ok h2
-  obtain ⟨price, s1, h2, h⟩ := bind_ok h
-  obtain ⟨rfl, rfl⟩ := loadU64_ok h2
-  obtain ⟨collected, s1, h2, h⟩ := bind_ok h
-  obtain ⟨rfl, rfl⟩ := loadU64_ok h2
-  obtain ⟨⟨number, newCollected⟩, s1, hstep, h⟩ := bind_ok h
-  obtain rfl := claimStep_same hstep
-  obtain ⟨_, sw, hwin, h⟩ := bind_ok h
+  replace hstep := claimStep_at s hstep
+  unfold checksRest at h
   obtain ⟨_, sa, hallow, h⟩ := bind_ok h
   obtain ⟨limit, s1, h2, h⟩ := bind_ok h
   obtain ⟨rfl, rfl⟩ := loadU32_ok h2
@@ -2514,7 +2563,8 @@ theorem ready_parts {r : UInt64} {s : SvmState} {a0 : AccountView} {n : UInt64}
   have hlt := c'.auth.toNat_lt
   have hd := dataPtr_toNat (A := c'.drop) (by omega)
   -- the checks before the other treasuries' write only to the stack, below the accounts
-  obtain ⟨-, -, W0⟩ := windowRule_ok hwin (by omega)
+  obtain ⟨W0, -, hpr⟩ := priceRule_timeRule_ok hF hwin (by omega)
+  obtain ⟨rfl, rfl⟩ := hpr ⟨by omega, Or.inr (by omega)⟩
   have W0sp := W0.sp_ge
   have Wk : Took s sa 160 := (took_of_clock W0).trans (allowRule_frame hallow (by omega))
   clear W0 W0sp
@@ -2606,7 +2656,7 @@ theorem ready_parts {r : UInt64} {s : SvmState} {a0 : AccountView} {n : UInt64}
     rw [hfixed]
   have hlen := extraList_length ex (n - fixedOf s c')
   refine ⟨c', sp', number, newCollected, sw, sa, t', (rd, nc, last), lastT, ex, _, h1, hc, hstep,
-    hwin, hallow, hrule, hsplit, hskip, hextra, rfl, elim, ecnt, hsp, hs, hl,
+    ⟨sF, hF, hwin⟩, hallow, hrule, hsplit, hskip, hextra, rfl, elim, ecnt, hsp, hs, hl,
     ready_good hc g13 g15 g16 g17 g18 g19 g20 g22 g24 g25, g7, g8, g9, g10, g11, g12, g14, g19, g21,
     g23, g25, hlast, hsf', ?_, ?_, ?_, ?_⟩
   · rw [hxs2, hlen]; omega
@@ -2668,9 +2718,18 @@ theorem ready_parts {r : UInt64} {s : SvmState} {a0 : AccountView} {n : UInt64}
       (fun ys hys hy => ?_) hex
     exact hs.extras ys (by rw [hlen] at hys; omega) ⟨last, lastT, hlast, hsk', hy⟩
 
+/-- The price `Ready` says a claim pays is the price of its phase (`priceNow`). -/
+theorem price_eq (s : SvmState) (c : ClaimAccounts) :
+    Ready.price s c = VerifyWindow.priceNow s (AccountView.dataPtr c.drop) := by
+  unfold Ready.price Ready.phase VerifyWindow.priceNow VerifyWindow.phaseNow VerifyWindow.phasesOf
+  rfl
+
 /-- What `Ready` says the buyer pays is what the proofs call it (`paidAll`). -/
 theorem paid_eq (s : SvmState) (c : ClaimAccounts) (sp : Splits) :
-    Ready.paid s c sp = paidAll s c sp (s.readU64 (AccountView.dataPtr c.drop + offPrice)) := rfl
+    Ready.paid s c sp = paidAll s c sp (VerifyWindow.priceNow s (AccountView.dataPtr c.drop)) := by
+  unfold Ready.paid Ready.rest Ready.cut
+  rw [price_eq]
+  rfl
 
 /-- One of the drop's treasuries, as `Ready`'s tests of it say: when it is paid it is writable, and
 its lamports with what it is paid fit in 64 bits. -/
@@ -3702,11 +3761,11 @@ theorem mintOneMore_goes {r : UInt64} {s u s0 : SvmState} {c : ClaimAccounts} {s
     (G : Geo s c sp a rest rd limit) (W : Good s { c with asset := a })
     (hl : Lengths s (AccountView.dataPtr c.drop)) (hsm : SystemModelled s) (hcm : CoreModelled r s)
     (hTw : Ready.treasuriesAreWritable s c sp = true)
-    (hA : Along s u c sp (s.readU64 (AccountView.dataPtr c.drop + offPrice)) (a :: rest) j bal)
+    (hA : Along s u c sp (VerifyWindow.priceNow s (AccountView.dataPtr c.drop)) (a :: rest) j bal)
     (hm : (u.readU64 (AccountView.dataPtr c.drop + offMinted)).toNat
       = (s.readU64 (AccountView.dataPtr c.drop + offMinted)).toNat + j)
     (hcs : claimStep (u.readU64 (AccountView.dataPtr c.drop + offMinted)) cap
-      (s.readU64 (AccountView.dataPtr c.drop + offPrice))
+      (VerifyWindow.priceNow s (AccountView.dataPtr c.drop))
       (u.readU64 (AccountView.dataPtr c.drop + offCollected)) s = .ok (m', col') s0)
     (hrc : limit ≠ 0 → (u.readU64 rd).toNat + 1 ≤ limit.toNat)
     (hcnt : (s.readU32 (collCounts s (AccountView.dataPtr c.collection))).toNat + j < 4294967295 ∧
@@ -3716,9 +3775,9 @@ theorem mintOneMore_goes {r : UInt64} {s u s0 : SvmState} {c : ClaimAccounts} {s
     (hp : Ready.paid s c sp ≤ bal)
     (hr : Ready.paid s c sp + Ready.mintCost r s c j ≤ bal + Ready.lamports s a)
     (hf : bal + Ready.lamports s a - Ready.paid s c sp < 2 ^ 64) :
-    ∃ u', mintOneMore c sp a rd (s.readU64 (AccountView.dataPtr c.drop + offPrice)) cap limit u
+    ∃ u', mintOneMore c sp a rd (VerifyWindow.priceNow s (AccountView.dataPtr c.drop)) cap limit u
         = .ok () u' ∧
-      Along s u' c sp (s.readU64 (AccountView.dataPtr c.drop + offPrice)) rest (j + 1)
+      Along s u' c sp (VerifyWindow.priceNow s (AccountView.dataPtr c.drop)) rest (j + 1)
         (bal + Ready.lamports s a - Ready.paid s c sp - Ready.mintCost r s c j) ∧
       u'.readU64 (AccountView.dataPtr c.drop + offMinted) = m' ∧
       u'.readU64 (AccountView.dataPtr c.drop + offCollected) = col' ∧
@@ -3759,9 +3818,9 @@ theorem mintOneMore_goes {r : UInt64} {s u s0 : SvmState} {c : ClaimAccounts} {s
   have hroom := hA.room
   simp only [List.length_cons] at hroom
   obtain ⟨er, e1, e2, e3⟩ := amounts_of_shares (s := s) (t := t) (d := AccountView.dataPtr c.drop)
-    (s.readU64 (AccountView.dataPtr c.drop + offPrice)) hsh
-  have epa : paidAll t { c with asset := a } sp (s.readU64 (AccountView.dataPtr c.drop + offPrice))
-      = paidAll s c sp (s.readU64 (AccountView.dataPtr c.drop + offPrice)) := by
+    (VerifyWindow.priceNow s (AccountView.dataPtr c.drop)) hsh
+  have epa : paidAll t { c with asset := a } sp (VerifyWindow.priceNow s (AccountView.dataPtr c.drop))
+      = paidAll s c sp (VerifyWindow.priceNow s (AccountView.dataPtr c.drop)) := by
     show paidAll t c sp _ = _
     unfold paidAll; rw [er, e1, e2, e3]
   -- the treasuries, writable when paid and with room for all the NFTs' amounts
@@ -3795,7 +3854,7 @@ theorem mintOneMore_goes {r : UInt64} {s u s0 : SvmState} {c : ClaimAccounts} {s
   -- the payment, the sweep and the minting
   have hmc := mintCost_eq r s c j m' (by omega)
   obtain ⟨u1, hpm⟩ := payAndMint_goes (c := { c with asset := a }) (sp := sp) (number := m')
-    (price := s.readU64 (AccountView.dataPtr c.drop + offPrice)) (r := r) (b := t) (t := t)
+    (price := VerifyWindow.priceNow s (AccountView.dataPtr c.drop)) (r := r) (b := t) (t := t)
     (hsm.of_handler (hth.trans hA.handler)) (hcm.of_handler (hth.trans hA.handler))
     (by rw [htsp]; omega) (by rw [htsp]; exact hA.stack) Lt (fun _ _ => rfl) Wt hlt
     (fun h1 h2 => ⟨wr c.treasury (by simp) _ w1 (by rw [er] at h1; exact h1) h2,
@@ -3812,7 +3871,7 @@ theorem mintOneMore_goes {r : UInt64} {s u s0 : SvmState} {c : ClaimAccounts} {s
   -- and the drop's two counts
   obtain ⟨u', hu'def⟩ : ∃ u' : SvmState, u' = (u1.writeU64 (AccountView.dataPtr c.drop + offMinted)
       m').writeU64 (AccountView.dataPtr c.drop + offCollected) col' := ⟨_, rfl⟩
-  have hrun : mintOneMore c sp a rd (s.readU64 (AccountView.dataPtr c.drop + offPrice)) cap limit u
+  have hrun : mintOneMore c sp a rd (VerifyWindow.priceNow s (AccountView.dataPtr c.drop)) cap limit u
       = .ok () u' := by
     rw [hu'def]
     unfold mintOneMore
@@ -3853,7 +3912,7 @@ theorem mintOneMore_goes {r : UInt64} {s u s0 : SvmState} {c : ClaimAccounts} {s
   obtain ⟨hA', hrd'⟩ := along_after (r := r) G W hl hsm hcm hA ht hth htsp hcnt hpm
     (fun x hx _ => hwr x hx) (by rw [hu'def]; rfl) (by rw [hu'def]; rfl)
     (bal' := bal + (s.readU64 (a + ABI.accLamportsOffset)).toNat
-      - paidAll s c sp (s.readU64 (AccountView.dataPtr c.drop + offPrice)) - Ready.mintCost r s c j)
+      - paidAll s c sp (VerifyWindow.priceNow s (AccountView.dataPtr c.drop)) - Ready.mintCost r s c j)
     (by rw [hmc64]; omega)
   refine ⟨u', hrun, hA', ?_, ?_, fun hl0 => ?_⟩
   · rw [hu'def, read_other_field _ _ _ _ _ (by omega) (by decide) (by decide) (by decide)]
@@ -3937,10 +3996,10 @@ theorem mints_go {r : UInt64} {s : SvmState} {c : ClaimAccounts} {sp : Splits} {
       Geo s c sp a rest rd limit)
     (hW : ∀ a ∈ xs, Good s { c with asset := a }) :
     ∀ (rest : List AccountView) (u : SvmState) (j bal : Nat), rest <:+ xs →
-      Along s u c sp (s.readU64 (AccountView.dataPtr c.drop + offPrice)) rest j bal →
+      Along s u c sp (VerifyWindow.priceNow s (AccountView.dataPtr c.drop)) rest j bal →
       (u.readU64 (AccountView.dataPtr c.drop + offMinted)).toNat
         = (s.readU64 (AccountView.dataPtr c.drop + offMinted)).toNat + j →
-      Ready.stepsPass s cap (s.readU64 (AccountView.dataPtr c.drop + offPrice)) rest.length
+      Ready.stepsPass s cap (VerifyWindow.priceNow s (AccountView.dataPtr c.drop)) rest.length
         (u.readU64 (AccountView.dataPtr c.drop + offMinted))
         (u.readU64 (AccountView.dataPtr c.drop + offCollected)) = true →
       (limit ≠ 0 → (u.readU64 rd).toNat + rest.length ≤ limit.toNat) →
@@ -3953,7 +4012,7 @@ theorem mints_go {r : UInt64} {s : SvmState} {c : ClaimAccounts} {sp : Splits} {
       Ready.eachHasThePrice (Ready.paid s c sp) bal (Ready.costsFrom r s c j rest) = true →
       Ready.eachHasTheRent (Ready.paid s c sp) bal (Ready.costsFrom r s c j rest) = true →
       Ready.eachFits (Ready.paid s c sp) bal (Ready.costsFrom r s c j rest) = true →
-      ∃ u', Mints c sp rd (s.readU64 (AccountView.dataPtr c.drop + offPrice)) cap limit rest u u' := by
+      ∃ u', Mints c sp rd (VerifyWindow.priceNow s (AccountView.dataPtr c.drop)) cap limit rest u u' := by
   intro rest
   induction rest with
   | nil => intro u _ _ _ _ _ _ _ _ _ _ _ _ _; exact ⟨u, .nil u⟩
@@ -4031,7 +4090,7 @@ theorem claim_goes_through (r : UInt64) (s : SvmState) (a0 : AccountView) (n : U
     (hready : Ready.claimReady r s a0 n progId ixPtr ixLen = true) :
     ∃ s', claim a0 n progId ixPtr ixLen s = .ok () s' := by
   obtain ⟨c, sp, number, newCollected, sw, sa, t, ⟨receiptData, newCount, last⟩, prev, ex, xs, h1,
-    hc, hstep, hwin, hallow, hrule, hsplit, hskip, hextra, hxs, elim, ecnt, hsp, hs, hl, W, g7, g8,
+    hc, hstep, ⟨sF, hF, hwin⟩, hallow, hrule, hsplit, hskip, hextra, hxs, elim, ecnt, hsp, hs, hl, W, g7, g8,
     g9, g10, g11, g12, g14, g19, g21, g23, g25, hlast, hsf, hxlen, hx4, -, hEC⟩ := ready_parts hready
   dsimp only at hrule hsplit hskip hextra g9 g25 hlast hsf
   rw [elim, ecnt] at hrule hextra hxs
@@ -4052,7 +4111,7 @@ theorem claim_goes_through (r : UInt64) (s : SvmState) (a0 : AccountView) (n : U
   have hlt := c.auth.toNat_lt
   have hd := dataPtr_toNat (A := c.drop) (by omega)
   -- the checks write only to the stack, which is below the accounts
-  obtain ⟨-, -, W0⟩ := windowRule_ok hwin (by omega)
+  obtain ⟨W0, -, -⟩ := priceRule_timeRule_ok hF hwin (by omega)
   have W0sp := W0.sp_ge
   have Wk : Took s sa 160 := (took_of_clock W0).trans (allowRule_frame hallow (by omega))
   clear W0 W0sp
@@ -4068,7 +4127,7 @@ theorem claim_goes_through (r : UInt64) (s : SvmState) (a0 : AccountView) (n : U
   have hnum : number.toNat = (s.readU64 (AccountView.dataPtr c.drop + offMinted)).toNat + 1 :=
     (claimStep_ok _ _ _ _ _ _ _ _ hstep).2.1
   have hnc : newCollected.toNat = (s.readU64 (AccountView.dataPtr c.drop + offCollected)).toNat
-      + (s.readU64 (AccountView.dataPtr c.drop + offPrice)).toNat :=
+      + (VerifyWindow.priceNow s (AccountView.dataPtr c.drop)).toNat :=
     (claimStep_ok _ _ _ _ _ _ _ _ hstep).2.2.2.1
   -- the buyer's lamports, NFT by NFT
   unfold Ready.buyerHasThePrice Ready.costs at g10
@@ -4097,7 +4156,7 @@ theorem claim_goes_through (r : UInt64) (s : SvmState) (a0 : AccountView) (n : U
   have hmc0 := mintCost_eq r s c 0 number (by omega)
   -- the payments, the sweep and the minting of the first NFT
   obtain ⟨s3, hpm⟩ := payAndMint_goes (c := c) (sp := sp) (number := number)
-    (price := s.readU64 (AccountView.dataPtr c.drop + offPrice)) (r := r) (b := s) (t := t)
+    (price := VerifyWindow.priceNow s (AccountView.dataPtr c.drop)) (r := r) (b := s) (t := t)
     (hsys.of_handler wh) (hcore.of_handler wh) (by omega) (by omega) L hup W hl
     (ready_payee w1 (decide_eq_true o1)) (ready_payee w2 (decide_eq_true o2))
     (ready_payee w3 (decide_eq_true o3)) (ready_payee w4 (decide_eq_true o4))
@@ -4109,7 +4168,7 @@ theorem claim_goes_through (r : UInt64) (s : SvmState) (a0 : AccountView) (n : U
         (AccountView.dataPtr c.drop + offCollected) newCollected := ⟨_, rfl⟩
   -- the NFTs past the first
   have hmints : ∃ s' : SvmState, Mints c sp receiptData
-      (s.readU64 (AccountView.dataPtr c.drop + offPrice))
+      (VerifyWindow.priceNow s (AccountView.dataPtr c.drop))
       (s.readU64 (AccountView.dataPtr c.drop + offCap))
       (s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 xs s7 s' := by
     by_cases hx0 : xs = []
@@ -4222,7 +4281,7 @@ theorem claim_goes_through (r : UInt64) (s : SvmState) (a0 : AccountView) (n : U
         W.auth_buyer⟩
     -- what stays when the first NFT is made
     have hroomT : 9400 ≤ t.stackSp.toNat := by omega
-    have A0 : Along s t c sp (s.readU64 (AccountView.dataPtr c.drop + offPrice)) (c.asset :: xs) 0
+    have A0 : Along s t c sp (VerifyWindow.priceNow s (AccountView.dataPtr c.drop)) (c.asset :: xs) 0
         (s.readU64 (c.buyer + ABI.accLamportsOffset)).toNat := by
       refine ⟨fun x hx => hup x (G0.watched hx).1, fun x h1 h2 _ => hup x (by omega), wh,
         by simp only [List.length_cons]; omega, by omega, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
@@ -4273,7 +4332,7 @@ theorem claim_goes_through (r : UInt64) (s : SvmState) (a0 : AccountView) (n : U
       (by rw [hs7]; split <;> rfl) (by rw [hs7]; split <;> rfl)
       (bal' := (s.readU64 (c.buyer + ABI.accLamportsOffset)).toNat
         + (s.readU64 (c.asset + ABI.accLamportsOffset)).toNat
-        - paidAll s c sp (s.readU64 (AccountView.dataPtr c.drop + offPrice)) - Ready.mintCost r s c 0)
+        - paidAll s c sp (VerifyWindow.priceNow s (AccountView.dataPtr c.drop)) - Ready.mintCost r s c 0)
       (by
         rw [cost_eq r _ (by omega) (by rw [← hmc0]; omega), ← hmc0]
         omega)
@@ -4283,7 +4342,8 @@ theorem claim_goes_through (r : UInt64) (s : SvmState) (a0 : AccountView) (n : U
       exact Bytes.readU64_writeU64_same _ _ _
     have hc7 : s7.readU64 (AccountView.dataPtr c.drop + offCollected) = newCollected := by
       rw [hs7]; exact Bytes.readU64_writeU64_same _ _ _
-    unfold Ready.dropHasRoom Ready.nfts Ready.price at g8
+    unfold Ready.dropHasRoom Ready.nfts at g8
+    rw [price_eq] at g8
     unfold Ready.stepsPass at g8
     rw [hstep] at g8
     dsimp only at g8
@@ -4321,15 +4381,8 @@ theorem claim_goes_through (r : UInt64) (s : SvmState) (a0 : AccountView) (n : U
   rw [hxs] at hm
   -- so the claim: its checks, then the first NFT, what it writes, and the others
   refine ⟨s', ?_⟩
-  unfold claim
-  refine ok_bind h1 ?_
-  refine ok_bind (a := s.readU64 (AccountView.dataPtr c.drop + offMinted)) (s1 := s) rfl ?_
-  refine ok_bind (a := s.readU64 (AccountView.dataPtr c.drop + offCap)) (s1 := s) rfl ?_
-  refine ok_bind (a := s.readU64 (AccountView.dataPtr c.drop + offPrice)) (s1 := s) rfl ?_
-  refine ok_bind (a := s.readU64 (AccountView.dataPtr c.drop + offCollected)) (s1 := s) rfl ?_
-  refine ok_bind hstep ?_
-  dsimp only
-  refine ok_bind hwin ?_
+  refine claim_of_parts h1 hF (claimStep_any sF hstep) hwin ?_
+  unfold claimRest
   refine ok_bind hallow ?_
   refine ok_bind (a := sa.readU32 (AccountView.dataPtr c.drop + offLimit)) (s1 := sa) rfl ?_
   refine ok_bind (a := sa.readU8 (AccountView.dataPtr c.drop + offTreasuries)) (s1 := sa) rfl ?_
@@ -4747,7 +4800,7 @@ theorem good_claim_counts (r : UInt64) (s : SvmState) (a0 : AccountView) (n : UI
       ClaimChecked s a0 progId c ∧
       let d := AccountView.dataPtr c.drop
       let cap := s.readU64 (d + offCap)
-      let price := s.readU64 (d + offPrice)
+      let price := VerifyWindow.priceNow s d
       let k := (n - fixedOf s c).toNat + 1
       1 ≤ k ∧ k ≤ 5 ∧
       Math.claimK (asDrop cap price (s.readU64 (d + offMinted)) (s.readU64 (d + offCollected))) k =
@@ -5090,9 +5143,75 @@ theorem the_triple_claim_mints_three :
     rw [hdrop]; decide +kernel
   have hcap : tripleMachine.readU64 (AccountView.dataPtr c.drop + offCap) = 10 := by
     rw [hdrop]; decide +kernel
-  have hpr : tripleMachine.readU64 (AccountView.dataPtr c.drop + offPrice) = 1000 := by
+  have hpr : VerifyWindow.priceNow tripleMachine (AccountView.dataPtr c.drop) = 1000 := by
     rw [hdrop]; decide +kernel
   simp only [hk, h0, h0', hcap, hpr] at hmodel hm
   refine ⟨s', c, h, hc, hmodel, hm⟩
+
+/-! ## A claim in a drop's second phase
+
+The good claim's input, but for a drop that sells in two phases: the first from time 100 at the
+drop's price, 1000 lamports, and the second from time 200 at 2000, with no stop and no allowlist in
+either; and a clock at time 300, in the second phase. -/
+
+/-- The bytes of that input: those of `goodBytes`, but for what is written first. The drop starts at
+100 (`offStart`), its second phase at 200 (`offPhase2`) at a price of 2000, and it has two phases
+(`offPhases`). -/
+def phaseBytes : List (UInt64 × UInt8) :=
+  [
+    -- the start: 100
+    (17179879888, 0x64),
+    -- the second phase: from 200, at 2000 lamports
+    (17179880072, 0xc8), (17179880080, 0xd0), (17179880081, 0x07),
+    -- two phases
+    (17179880168, 0x02)
+  ] ++ goodBytes
+
+/-- A machine holding that input, with both models, as `goodMachine`, and a clock at time 300. -/
+def phaseMachine : SvmState :=
+  { mem := fun a => (phaseBytes.lookup a).getD 0, cpiHandler := CoreModel.handler 6960,
+    unixTimestamp := 300 }
+
+/-- **`Ready.claimReady` is `true` of that state**, for the good claim's arguments. Lean's kernel
+computes it. -/
+theorem the_phase_claim_is_ready :
+    Ready.claimReady 6960 phaseMachine 17179869192 8 17179952505 17179952504 1 = true := by
+  decide +kernel
+
+/-- **It is in the second phase, and pays that phase's price**: of the accounts its checks find, the
+claim is in phase 2 (`Ready.phase`), its price is 2000 (`Ready.price`), and all of it is the
+treasury's. -/
+theorem the_phase_claim_pays_the_second_price :
+    (Ready.checked? phaseMachine 17179869192 8 17179952505 17179952504 1).any
+      (fun r => Ready.phase phaseMachine r.1 == 2 && Ready.price phaseMachine r.1 == 2000 &&
+        Ready.rest phaseMachine r.1 == 2000) = true := by
+  decide +kernel
+
+/-- **The claim in the second phase goes through, and counts its phase's price as collected**, with
+both models: it mints one NFT, numbered 1, and the drop counts 2000 lamports collected, the second
+phase's price, not the drop's own 1000 (`good_claim_counts`). -/
+theorem the_phase_claim_collects_the_second_price :
+    ∃ (s' : SvmState) (c : ClaimAccounts),
+      claim 17179869192 8 17179952505 17179952504 1 phaseMachine = .ok () s' ∧
+      ClaimChecked phaseMachine 17179869192 17179952505 c ∧
+      (s'.readU64 (AccountView.dataPtr c.drop + offMinted)).toNat = 1 ∧
+      (s'.readU64 (AccountView.dataPtr c.drop + offCollected)).toNat = 2000 := by
+  obtain ⟨s', c, h, hc, -, -, -, hm, hcol⟩ := good_claim_counts 6960 phaseMachine 17179869192 8
+    17179952505 17179952504 1 (modelled_with_handler 6960 phaseMachine).1
+    (modelled_with_handler 6960 phaseMachine).2 the_phase_claim_is_ready
+  have hf : Follows phaseMachine 17179869192 17179879528 := rfl
+  have hdrop : c.drop = 17179879528 := (hc.buyer.1 ▸ hc.drop.1).unique hf
+  have hk : (8 - fixedOf phaseMachine c).toNat + 1 = 1 := by
+    unfold fixedOf
+    rw [hdrop]
+    decide +kernel
+  have h0 : phaseMachine.readU64 (AccountView.dataPtr c.drop + offMinted) = 0 := by
+    rw [hdrop]; decide +kernel
+  have h0' : phaseMachine.readU64 (AccountView.dataPtr c.drop + offCollected) = 0 := by
+    rw [hdrop]; decide +kernel
+  have hpr : VerifyWindow.priceNow phaseMachine (AccountView.dataPtr c.drop) = 2000 := by
+    rw [hdrop]; decide +kernel
+  simp only [hk, h0, h0', hpr] at hm hcol
+  exact ⟨s', c, h, hc, hm, hcol⟩
 
 end LeanDrop.VerifyReady

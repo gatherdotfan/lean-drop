@@ -258,6 +258,9 @@ struct Drop {
     /// the treasuries the price is split with besides the first, with their shares in percent; the
     /// first has what is left of 100 (none: the first has it all)
     others: Vec<(Address, u8)>,
+    /// the phases after the first: when each starts, its price, and the wallets of its allowlist
+    /// (none: anyone)
+    phases: Vec<(u64, u64, Vec<Address>)>,
     /// who may take the collection once the drop is over (zeros: no one)
     creator: Address,
     /// the wallets that may claim (none: anyone)
@@ -315,6 +318,19 @@ fn open_data(d: &Drop) -> Vec<u8> {
         data.push(d.others.get(i).map(|(_, s)| *s).unwrap_or(0));
     }
     data.push(1 + d.others.len() as u8);
+    // then the phases after the first, and how many phases there are
+    data.resize(248, 0);
+    for i in 0..2 {
+        match d.phases.get(i) {
+            Some((start, price, list)) => {
+                data.extend_from_slice(&start.to_le_bytes());
+                data.extend_from_slice(&price.to_le_bytes());
+                data.extend_from_slice(&allow_root(list));
+            }
+            None => data.extend_from_slice(&[0u8; 48]),
+        }
+    }
+    data.push(1 + d.phases.len() as u8);
     data.resize(OPEN_HEADER, 0);
     data.extend_from_slice(d.name.as_bytes());
     data.extend_from_slice(d.uri.as_bytes());
@@ -442,6 +458,7 @@ fn prepare(c: &mut Chain, cap: u64, price: u64, name: &str, uri: &str) -> (Drop,
         bump,
         treasury,
         others: vec![],
+        phases: vec![],
         creator: c.payer.pubkey(),
         list: vec![],
         collection,
@@ -538,12 +555,18 @@ fn create_receipt_slowly_ixs(c: &Chain, d: &Drop, buyer: &Address) -> Vec<Instru
 }
 
 /// A claim's instruction as the drop needs it: with the buyer's receipt if the drop has a limit.
+/// The allowlist of the phase a drop is in at a time: of the first phase until the second starts.
+fn phase_list(d: &Drop, now: u64) -> &[Address] {
+    d.phases.iter().rev().find(|(start, _, _)| *start <= now).map(|(_, _, list)| &list[..]).unwrap_or(&d.list)
+}
+
 fn claim_ix_for(c: &Chain, d: &Drop, buyer: &Address, asset: &Address) -> Instruction {
     let mut ix = claim_ix(c, d, buyer, asset);
     // on a drop with an allowlist, the buyer's proof; or, for a buyer not on it, the first wallet's
-    if !d.list.is_empty() {
-        let at = d.list.iter().position(|w| w == buyer).unwrap_or(0);
-        ix.data = claim_data(at as u32, &allow_proof(&d.list, at));
+    let list = phase_list(d, c.now());
+    if !list.is_empty() {
+        let at = list.iter().position(|w| w == buyer).unwrap_or(0);
+        ix.data = claim_data(at as u32, &allow_proof(list, at));
     }
     if d.limit > 0 {
         ix.accounts.push(AccountMeta::new(receipt_address(c, d, buyer), false));
@@ -1983,6 +2006,90 @@ fn several(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
     r.check("none of those minted", counts(&c, &d).0 == 0, String::new());
 }
 
+/// A drop that sells in phases.
+fn phases(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
+    println!("--- phases, each with its own price and allowlist");
+    let mut c = Chain::new(drop_so, core_so);
+    let t = 1_900_000_000;
+    c.set_time(t);
+    let listed = c.funded(10 * SOL);
+    let anyone = c.funded(10 * SOL);
+    // a presale for one listed wallet at 0.01 SOL, then public at 0.02, then a last call at 0.03
+    let (mut d, key) = prepare(&mut c, 20, SOL / 100, "Phase #", "u/");
+    d.start = t + 100;
+    d.list = vec![listed.pubkey()];
+    d.phases = vec![(t + 200, 2 * SOL / 100, vec![]), (t + 300, 3 * SOL / 100, vec![])];
+    d.stop = t + 400;
+    let res = open(&mut c, &d, &key);
+    let data = c.data(&d.key);
+    r.check(
+        "a drop opens in three phases, and records them",
+        res.is_ok() && data[552] == 3 && u64::from_le_bytes(data[456..464].try_into().unwrap()) == t + 200 && u64::from_le_bytes(data[512..520].try_into().unwrap()) == 3 * SOL / 100,
+        res.err().unwrap_or_default(),
+    );
+    // a claim in the public phases carries no proof; in the presale the listed wallet's
+    let public = |c: &mut Chain, who: &Keypair| {
+        let asset = Keypair::new();
+        let ix = claim_ix(c, &d, &who.pubkey(), &asset.pubkey());
+        let before = c.balance(&d.treasury);
+        let res = c.send(&[ix], &[who, &asset]);
+        (res, c.balance(&d.treasury) - before)
+    };
+    let (res, _) = public(&mut c, &listed);
+    r.refused_with("before the first phase, nobody claims", res, "Custom(6003)");
+    c.set_time(t + 150);
+    let asset = Keypair::new();
+    let ix = claim_ix_for(&c, &d, &anyone.pubkey(), &asset.pubkey());
+    r.refused_with("in the presale, a wallet not on its list, with the listed wallet's proof, is refused", c.send(&[ix], &[&anyone, &asset]), "Custom(6006)");
+    let before = c.balance(&d.treasury);
+    let res = claim(&mut c, &d, &listed);
+    r.check("and the listed wallet claims at the presale's price", res.is_ok() && c.balance(&d.treasury) - before == SOL / 100, res.err().unwrap_or_default());
+    c.set_time(t + 200);
+    let (res, paid) = public(&mut c, &anyone);
+    r.check("when the second phase starts, anyone claims, at its price", res.is_ok() && paid == 2 * SOL / 100, res.err().unwrap_or_default());
+    c.set_time(t + 350);
+    let (res, paid) = public(&mut c, &anyone);
+    r.check("and in the third at the third's", res.is_ok() && paid == 3 * SOL / 100, res.err().unwrap_or_default());
+    r.check("the drop counts what each was sold for: 0.06 SOL for three", counts(&c, &d) == (3, 6 * SOL / 100), String::new());
+    c.set_time(t + 400);
+    let (res, _) = public(&mut c, &anyone);
+    r.refused_with("at the stop, the last phase ends", res, "Custom(6004)");
+
+    // what an opening refuses
+    let refused = |c: &mut Chain, r: &mut Report, what: &str, change: &dyn Fn(&mut Drop)| {
+        let (mut d, key) = prepare(c, 20, SOL / 100, "No #", "u/");
+        d.start = t + 1000;
+        d.phases = vec![(t + 2000, SOL / 50, vec![])];
+        change(&mut d);
+        r.refused_with(what, open(c, &d, &key), "InvalidArgument");
+    };
+    refused(&mut c, r, "an opening whose second phase starts with the first", &|d| d.phases[0].0 = d.start);
+    refused(&mut c, r, "one whose second phase starts before the first", &|d| d.phases[0].0 = d.start - 1);
+    refused(&mut c, r, "one whose third starts before its second", &|d| d.phases.push((t + 1500, SOL / 50, vec![])));
+    refused(&mut c, r, "one that stops before its last phase starts", &|d| d.stop = t + 2000);
+    refused(&mut c, r, "one with a phase whose price times the supply does not fit", &|d| d.phases[0].1 = u64::MAX / 10);
+    let (mut d, key) = prepare(&mut c, 20, SOL / 100, "Four #", "u/");
+    d.phases = vec![(t + 10, 0, vec![]), (t + 20, 0, vec![])];
+    let mut data = open_data(&d);
+    data[344] = 4;
+    let rent = c.svm.minimum_balance_for_rent_exemption(DROP_SIZE);
+    let make = create_account_ix(&c.payer.pubkey(), &d.key, rent, DROP_SIZE as u64, &c.program);
+    let mut ix = open_ix(&c, &d);
+    ix.data = data;
+    r.refused_with("and one that says it has four phases", c.send(&[make, ix], &[&key]), "InvalidArgument");
+
+    // a free first phase, then a paid one: with several per claim, every NFT at the phase's price
+    let (mut d, key) = prepare(&mut c, 20, 0, "Free #", "u/");
+    d.phases = vec![(t + 5000, SOL / 10, vec![])];
+    open(&mut c, &d, &key).expect("the drop does not open");
+    let res = claim(&mut c, &d, &anyone);
+    r.check("a free first phase: the claim pays nothing", res.is_ok() && counts(&c, &d) == (1, 0), res.err().unwrap_or_default());
+    c.set_time(t + 5000);
+    let before = c.balance(&d.treasury);
+    let res = claim(&mut c, &d, &anyone);
+    r.check("then the paid phase: 0.1 SOL", res.is_ok() && c.balance(&d.treasury) - before == SOL / 10 && counts(&c, &d) == (2, SOL / 10), res.err().unwrap_or_default());
+}
+
 /// A limit per wallet.
 fn wallet_limit(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
     println!("--- a limit per wallet: 10 NFTs, 2 to a wallet");
@@ -2339,6 +2446,7 @@ fn main() {
     checks_the_nft(&mut r, &drop_so, &core_so, &stand_in_so);
     split(&mut r, &drop_so, &core_so);
     several(&mut r, &drop_so, &core_so);
+    phases(&mut r, &drop_so, &core_so);
     wallet_limit(&mut r, &drop_so, &core_so);
     after_the_claim(&mut r, &drop_so, &core_so);
     core_counts_in_32_bits(&mut r, &drop_so, &core_so);

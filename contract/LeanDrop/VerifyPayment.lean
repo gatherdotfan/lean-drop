@@ -1041,7 +1041,7 @@ theorem claim_moves_the_lamports (a0 : AccountView) (n : UInt64) (progId ixPtr :
       (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → ManySetting s c n →
         SystemModelled s →
         let d := AccountView.dataPtr c.drop
-        let price := s.readU64 (d + offPrice)
+        let price := VerifyWindow.priceNow s d
         let k := (n - fixedOf s c).toNat + 1
         ∃ (t t' : SvmState) (accs data dataLen : UInt64),
           coreCreateSigned accs data dataLen (AccountView.keyPtr c.drop)
@@ -1103,7 +1103,7 @@ theorem claim_moves_the_lamports (a0 : AccountView) (n : UInt64) (progId ixPtr :
       = s.readU8 (AccountView.dataPtr c.drop + offBump) := hup _ (by show _ ≤ (c.drop + 88 + 8).toNat; aw)
   rw [hbump] at hcall
   -- the amounts, read in `t0`, are as the drop records them in `s`
-  obtain ⟨er, e1, e2, e3, ep⟩ := cuts_of_frame L hup (s.readU64 (AccountView.dataPtr c.drop + offPrice))
+  obtain ⟨er, e1, e2, e3, ep⟩ := cuts_of_frame L hup (VerifyWindow.priceNow s (AccountView.dataPtr c.drop))
   rw [er] at ht1
   rw [e1] at ht2
   rw [e2] at ht3
@@ -1162,16 +1162,16 @@ theorem claim_moves_the_lamports (a0 : AccountView) (n : UInt64) (progId ixPtr :
       (s'.readU64 (A + ABI.accLamportsOffset)).toNat = (s7.readU64 (A + ABI.accLamportsOffset)).toNat)
       ∨ (xs ≠ [] ∧ (c.treasury ≠ c.buyer → (s'.readU64 (c.treasury + ABI.accLamportsOffset)).toNat
         = (s7.readU64 (c.treasury + ABI.accLamportsOffset)).toNat
-          + xs.length * (restIn s (AccountView.dataPtr c.drop) (s.readU64 (AccountView.dataPtr c.drop + offPrice))).toNat) ∧
+          + xs.length * (restIn s (AccountView.dataPtr c.drop) (VerifyWindow.priceNow s (AccountView.dataPtr c.drop))).toNat) ∧
       (sp.t2 ≠ c.buyer → (s'.readU64 (sp.t2 + ABI.accLamportsOffset)).toNat
         = (s7.readU64 (sp.t2 + ABI.accLamportsOffset)).toNat
-          + xs.length * (cutIn s (AccountView.dataPtr c.drop) (s.readU64 (AccountView.dataPtr c.drop + offPrice)) 1).toNat) ∧
+          + xs.length * (cutIn s (AccountView.dataPtr c.drop) (VerifyWindow.priceNow s (AccountView.dataPtr c.drop)) 1).toNat) ∧
       (sp.t3 ≠ c.buyer → (s'.readU64 (sp.t3 + ABI.accLamportsOffset)).toNat
         = (s7.readU64 (sp.t3 + ABI.accLamportsOffset)).toNat
-          + xs.length * (cutIn s (AccountView.dataPtr c.drop) (s.readU64 (AccountView.dataPtr c.drop + offPrice)) 2).toNat) ∧
+          + xs.length * (cutIn s (AccountView.dataPtr c.drop) (VerifyWindow.priceNow s (AccountView.dataPtr c.drop)) 2).toNat) ∧
       (sp.t4 ≠ c.buyer → (s'.readU64 (sp.t4 + ABI.accLamportsOffset)).toNat
         = (s7.readU64 (sp.t4 + ABI.accLamportsOffset)).toNat
-          + xs.length * (cutIn s (AccountView.dataPtr c.drop) (s.readU64 (AccountView.dataPtr c.drop + offPrice)) 3).toNat)) := by
+          + xs.length * (cutIn s (AccountView.dataPtr c.drop) (VerifyWindow.priceNow s (AccountView.dataPtr c.drop)) 3).toNat)) := by
     by_cases hx0 : xs = []
     · subst hx0; cases hmints; exact Or.inl ⟨rfl, fun _ _ _ => rfl⟩
     · obtain ⟨-, hPl, hK, hkl, -, -⟩ := hmulti hx0
@@ -1243,7 +1243,7 @@ theorem claim_pays_the_split (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr
       (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → ManySetting s c n →
         SystemModelled s → DropSplit s (AccountView.dataPtr c.drop) →
         let d := AccountView.dataPtr c.drop
-        let price := s.readU64 (d + offPrice)
+        let price := VerifyWindow.priceNow s d
         let count := (s.readU8 (d + offTreasuries)).toNat
         let k := (n - fixedOf s c).toNat + 1
         (cutIn s d price 1).toNat = Math.cut price.toNat (shareIn s d 1).toNat ∧
@@ -1279,7 +1279,7 @@ theorem claim_pays_the_split (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr
   obtain ⟨t, t', accs, data, dataLen, hcall, hacc, hhas, -, -, -, -, hb, -, e1, e2, e3, e4, -⟩ :=
     hmoves sp hsp hs hl hmany hm
   obtain ⟨a1, a2, a3, a4, asum, u2, u3, u4⟩ := hsplit.amounts
-    (s.readU64 (AccountView.dataPtr c.drop + offPrice))
+    (VerifyWindow.priceNow s (AccountView.dataPtr c.drop))
   have L := layout hc hsp hs
   have l2 := L.auth
   have hlt := c.auth.toNat_lt
@@ -1293,7 +1293,7 @@ claim runs on, on a drop whose lengths are a drop's and whose split is one it ca
 program as lean-svm models it: in the state `s'` a claim that goes through ends in, against the state
 `s` it began in,
 
-* the drop's `collected` is more by the price the drop records
+* the drop's `collected` is more by the price of the claim's phase, `priceNow`
   (`LeanDrop.VerifyWrites.claim_is_the_model's`), and
 * when none of the drop's treasuries is the buyer (`NoneIsBuyer`), each treasury the drop has is more by
   its amount (`claim_pays_the_split`), and those add up to the price.
@@ -1305,7 +1305,8 @@ none of the treasuries moved that much to them.
 
 A claim by one of the treasuries adds the price to `collected` as any claim does, and moves to the
 others their amounts and nothing to itself (`claim_pays_the_split`): so over a drop's life `collected`
-is the price times the number minted, and each treasury was sent its amount for each claim that was
+is the sum of the prices charged (the price times the number minted, on a drop of one phase), and
+each treasury was sent its amount for each claim that was
 not its own.
 
 Through `claim_is_the_model's` this uses the two lemmas about reading back an 8-byte write:
@@ -1319,7 +1320,7 @@ theorem claim_collects_what_the_treasury_got (a0 : AccountView) (n : UInt64) (pr
         let count := (s.readU8 (d + offTreasuries)).toNat
         let k := (n - fixedOf s c).toNat + 1
         (s'.readU64 (d + offCollected)).toNat
-          = (s.readU64 (d + offCollected)).toNat + k * (s.readU64 (d + offPrice)).toNat ∧
+          = (s.readU64 (d + offCollected)).toNat + k * (VerifyWindow.priceNow s d).toNat ∧
         (s'.readU64 (d + offCollected)).toNat - (s.readU64 (d + offCollected)).toNat
           = gained s s' c.treasury + (if 2 ≤ count then gained s s' sp.t2 else 0)
             + (if 3 ≤ count then gained s s' sp.t3 else 0)

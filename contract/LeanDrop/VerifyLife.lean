@@ -964,6 +964,15 @@ theorem OpenRun.treasuries (h : OpenRun r a0 progId ixPtr ixLen s s' o w) :
   rw [h.drop, byteAt_readBytes s' _ 560 452 (by omega)]
   exact ⟨hsplit.split.1, hsplit.split.2.1⟩
 
+/-- **A drop an opening leaves has phases it can sell in** (`PhasesValid`): one to three, each
+starting after the one before, the stop (if any) after the last one's start, and each one's price
+times the cap fitting in 64 bits (`LeanDrop.VerifyText.openDrop_records_valid_phases`). -/
+theorem OpenRun.phases (h : OpenRun r a0 progId ixPtr ixLen s s' o w) : PhasesValid w.drop := by
+  obtain ⟨o', ho', hk⟩ := VerifyText.openDrop_records_valid_phases a0 progId ixPtr ixLen s s' h.ran
+  obtain rfl := openChecked_unique h.checked ho'
+  rw [h.drop]
+  exact hk h.setting h.call_setting h.system h.data_after
+
 end opening
 
 /-! ## What a claim does -/
@@ -1184,7 +1193,7 @@ theorem claim_leaves_nftOf {a0 : AccountView} {n : UInt64} {progId ixPtr : Ptr} 
     (hc : ClaimChecked s a0 progId c) (hsp : SplitChecked s c sp) (hs : Setting s c sp)
     (hmany : ManySetting s c n)
     (hsys : SystemModelled s ∨ (n = fixedOf s c ∧ VerifyNft.NoTransfer s c sp) ∨
-      (s.readU64 (AccountView.dataPtr c.drop + offPrice) = 0 ∧ NoSweep s c n))
+      (VerifyWindow.priceNow s (AccountView.dataPtr c.drop) = 0 ∧ NoSweep s c n))
     (hf : Fits (s.readBytes (AccountView.dataPtr c.drop) 560)) :
     IsCore s' (AccountView.ownerPtr c.asset) ∧
     dataOf s' c.asset = nftOf (s.readBytes (AccountView.dataPtr c.drop) 560)
@@ -1394,7 +1403,7 @@ theorem Life.invariant (h : Life w0 k ns w) :
 
 /-- **Every life is a history.** The drop's account, over a life, went through a history in the
 sense of `LeanDrop.VerifyHistory`: so everything proven there of every history is true of every life.
-Its terms never change (`History.terms`), it counts as collected its price times what it has minted
+Its terms never change (`History.terms`), it counts as collected the sum of the prices it charged
 and never mints past its cap (`History.counts`), its claims minted 1, 2, 3, … (`History.numbered`),
 and once it has minted its cap it never changes again (`Steps.sold_out`). -/
 theorem Life.history (h : Life w0 k ns w) : History w0.drop w.drop := h.invariant.1
@@ -1407,6 +1416,32 @@ theorem Life.fits (h : Life w0 k ns w) : Fits w.drop := h.history.fits
 `LeanDrop.VerifyCore.claim_mints` takes of a claim of more than one NFT. -/
 theorem Life.treasuries (h : Life w0 k ns w) : 1 ≤ byteAt w.drop 452 ∧ byteAt w.drop 452 ≤ 4 :=
   treasuries_of_history h.history h.opening
+
+/-- An opening leaves phases it can sell in (`OpenRun.phases`). -/
+theorem Opening.phases {w0 : World} (h : Opening w0) : PhasesValid w0.drop := by
+  obtain ⟨r, a0, progId, ixPtr, ixLen, s, s', o, run⟩ := h
+  exact run.phases
+
+/-- **The phases are always ones the drop can sell in**, at every point of a life: those the opening
+checked, which never change (`LeanDrop.VerifyHistory.phasesValid_of_terms`). -/
+theorem Life.phases_valid (h : Life w0 k ns w) : PhasesValid w.drop :=
+  (phasesValid_of_terms h.history.terms).mpr h.opening.phases
+
+/-- **What is collected is the sum of the prices charged, and never overflows.** At every point of a
+life the drop counts as collected the sum of the prices it charged, one for each NFT minted, each the
+price of one of its phases; that is at most the highest phase price times what it has minted; and
+for any of its phases' prices and any NFTs more the cap leaves room for, what is collected with them
+fits in 64 bits (`History.never_overflows`, its hypothesis met by `Life.phases_valid`). On a drop of one
+phase, what is collected is the price times what is minted (`History.collected_one_phase`). -/
+theorem Life.sum_collected (h : Life w0 k ns w) :
+    (∃ charged : List Nat, charged.length = minted w.drop ∧ collected w.drop = charged.sum ∧
+      ∀ p ∈ charged, p ∈ prices w.drop) ∧
+    collected w.drop ≤ maxPrice w.drop * minted w.drop ∧
+    (∀ p ∈ prices w.drop, ∀ j : Nat, minted w.drop + j ≤ cap w.drop →
+      collected w.drop + j * p < 2 ^ 64) ∧
+    (phases w.drop ≤ 1 → collected w.drop = price w.drop * minted w.drop) :=
+  ⟨h.history.collected_is_sum_of_prices, h.history.collected_le_max,
+    (h.history.never_overflows h.opening.phases).2, h.history.collected_one_phase⟩
 
 /-! ### (b) The counts agree -/
 
@@ -1860,8 +1895,9 @@ def openBytes : List (UInt64 × UInt8) :=
     (17179921460, 0xe9), (17179921461, 0xdf), (17179921462, 0xa6), (17179921463, 0xcd),
     (17179921464, 0xc9), (17179921465, 0x7e), (17179921466, 0xbe), (17179921467, 0x2d),
     (17179921468, 0x23), (17179921469, 0x5b), (17179921470, 0xa7), (17179921471, 0x48),
-    -- the instruction's data: a cap of 1, the first treasury's share, 100, and one treasury
-    (17179931772, 1), (17179932008, 100), (17179932012, 1) ]
+    -- the instruction's data: a cap of 1, the first treasury's share, 100, one treasury and one
+    -- phase
+    (17179931772, 1), (17179932008, 100), (17179932012, 1), (17179932112, 1) ]
 
 /-- What an opening's checks find in it. -/
 def openEntries : OpenArgs :=
@@ -1886,11 +1922,24 @@ theorem opening_can_hold (r : UInt64) :
       ⟨VerifyOwn.follows_full ?_ ?_, ?_⟩, ⟨VerifyOwn.follows_full ?_ ?_, ?_⟩,
       ⟨VerifyOwn.follows_full ?_ ?_, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
       ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, VerifyUtf8.text_nil, VerifyUtf8.text_nil, ?_, ?_, ?_,
-      ?_, ⟨?_, ?_⟩⟩
+      ?_, ⟨?_, ?_⟩, ?_⟩
     all_goals first
       | decide
       | compute openBytes r
       | (unfold Math.Split; compute openBytes r)
+      | (have e1 : (machineOf openBytes r).readU8 (17179931768 + ixPhases) = 1 := by
+           compute openBytes r
+         have e2 : (machineOf openBytes r).readU64 (17179931768 + ixPhase2) = 0 := by
+           compute openBytes r
+         have e3 : (machineOf openBytes r).readU64 (17179931768 + ixPhase3) = 0 := by
+           compute openBytes r
+         have e4 : (machineOf openBytes r).readU64 (17179931768 + (ixPhase2 + 8)) = 0 := by
+           compute openBytes r
+         have e5 : (machineOf openBytes r).readU64 (17179931768 + (ixPhase3 + 8)) = 0 := by
+           compute openBytes r
+         rw [e1, e2, e3, e4, e5]
+         unfold Math.PhasesValid Math.lastStart
+         decide)
       | (have e : (machineOf openBytes r).readU8 (17179931768 + ixTreasuries) = 1 := by
            compute openBytes r
          rw [e]; simp [ixTreasuryKeys])

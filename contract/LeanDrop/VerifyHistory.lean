@@ -67,15 +67,24 @@ Of every `History b0 b`:
 * `History.fits`: the lengths it records for its two prefixes are within what a drop has room for.
   This is `LeanDrop.VerifyNames.Lengths`, which the theorems about one claim take as a hypothesis; it
   is derived here, from the opening on, and assumed of no step.
-* `History.counts`, `History.sound`: it has minted no more than its cap, and counts as collected
-  exactly its price times what it has minted, as numbers with no largest one: the model's `Sound`. Its
-  cap is at least 1 and at most 4,294,967,295, and selling all of it fits in 64 bits. (`collected` is
+* `History.counts`, `History.collected_is_sum_of_prices`: it has minted no more than its cap, and
+  counts as collected exactly the sum of the prices it charged, one for each NFT minted, each the
+  price of one of its phases (`prices`), as numbers with no largest one. Its cap is at least 1 and at
+  most 4,294,967,295, and selling all of it at the first phase's price fits in 64 bits.
+  `History.collected_one_phase`, `History.sound`: on a drop of one phase that sum is the price times
+  what it has minted, the model's `Sound`. `History.collected_le_max`: it is never more than the
+  highest phase price times what is minted. `History.never_overflows`: on a drop whose phases are as
+  an opening checks them (`PhasesValid`, which every opening leaves:
+  `LeanDrop.VerifyText.openDrop_records_valid_phases`), every phase's price times the cap fits in 64
+  bits, and so does what is collected with any NFTs more the cap leaves room for. (`collected` is
   the drop's count, and a claim by the drop's own treasury is counted in it at the price though it
   pays no one: `LeanDrop.VerifyOwn.claim_counts_the_price`. So it is the lamports the treasury was
   sent only if the treasury never claimed.)
 * `History.is_the_model's`: its four counts are those of the model's drop, opened with that cap and
-  price, after as many claims as it has minted, and those claims minted the numbers 1, 2, 3, … in
-  order. `History.numbered`: and the claims in the history itself minted exactly those numbers, each
+  price, after the claims the history made, each of as many NFTs and at the price of the phase it was
+  in (`LeanDrop.Math.claimsAt`), and those claims minted the numbers 1, 2, 3, … in order
+  (`History.is_the_model's_one_phase`: on a drop of one phase, as many claims of one at its price as
+  it has minted). `History.numbered`: and the claims in the history itself minted exactly those numbers, each
   once, none above the cap; there were as many of them as the drop has minted.
 * `Claims.not_sold_out`, `Steps.sold_out`: no claim goes through on a drop that has minted its cap,
   and from then on the account does not change at all, whatever instructions go through on it.
@@ -123,6 +132,29 @@ def price (b : List UInt8) : Nat := u64At b 24
 def minted (b : List UInt8) : Nat := u64At b 32
 /-- What it counts as collected, in lamports: bytes 40 to 48 (`offCollected`). -/
 def collected (b : List UInt8) : Nat := u64At b 40
+
+/-- How many phases it sells in: byte 552 (`offPhases`). -/
+def phases (b : List UInt8) : Nat := byteAt b 552
+/-- When it, and its first phase, starts: bytes 272 to 280 (`offStart`). -/
+def start (b : List UInt8) : Nat := u64At b 272
+/-- When it stops: bytes 280 to 288 (`offStop`). -/
+def stop (b : List UInt8) : Nat := u64At b 280
+/-- When its second phase starts, and that phase's price: bytes 456 to 472 (`offPhase2`). -/
+def start2 (b : List UInt8) : Nat := u64At b 456
+def price2 (b : List UInt8) : Nat := u64At b 464
+/-- When its third phase starts, and that phase's price: bytes 504 to 520 (`offPhase3`). -/
+def start3 (b : List UInt8) : Nat := u64At b 504
+def price3 (b : List UInt8) : Nat := u64At b 512
+/-- The prices of its phases: `price` alone on a drop of one phase. -/
+def prices (b : List UInt8) : List Nat := Math.phasePrices (phases b) (price b) (price2 b) (price3 b)
+/-- The highest price of any phase. -/
+def maxPrice (b : List UInt8) : Nat := max (price b) (max (price2 b) (price3 b))
+/-- Its phases are as an opening checks them (`LeanDrop.Math.PhasesValid`): one to three, each
+starting after the one before, the stop (if any) after the last one's start, and each one's price
+times the cap fitting in 64 bits. -/
+def PhasesValid (b : List UInt8) : Prop :=
+  Math.PhasesValid (phases b) (start b) (start2 b) (start3 b) (stop b) (cap b) (price b) (price2 b)
+    (price3 b)
 
 /-- The terms of a drop: everything in its account but `minted` and `collected`. That is its first 32
 bytes (the magic, the bump, the lengths of the two prefixes, the limit per wallet, the cap and the
@@ -200,6 +232,22 @@ theorem minted_readBytes (s : SvmState) (d : UInt64) :
 theorem collected_readBytes (s : SvmState) (d : UInt64) :
     collected (s.readBytes d 560) = (s.readU64 (d + offCollected)).toNat :=
   u64At_readBytes s d 560 40 (by omega)
+
+theorem phases_readBytes (s : SvmState) (d : UInt64) :
+    phases (s.readBytes d 560) = (VerifyWindow.phasesOf s d).toNat := by
+  unfold phases
+  rw [byteAt_readBytes s d 560 552 (by omega)]
+  rfl
+
+/-- The prices a drop's bytes list are those the program reads. -/
+theorem prices_readBytes (s : SvmState) (d : UInt64) :
+    prices (s.readBytes d 560) = Math.phasePrices (VerifyWindow.phasesOf s d).toNat
+      (s.readU64 (d + offPrice)).toNat (s.readU64 (d + (offPhase2 + 8))).toNat
+      (s.readU64 (d + (offPhase3 + 8))).toNat := by
+  unfold prices price2 price3
+  rw [phases_readBytes, price_readBytes, u64At_readBytes s d 560 464 (by omega),
+    u64At_readBytes s d 560 512 (by omega)]
+  rfl
 
 /-- `Fits` of a drop's bytes is `LeanDrop.VerifyNames.Lengths` of the state they were read in. -/
 theorem fits_readBytes (s : SvmState) (d : UInt64) : Fits (s.readBytes d 560) ↔ Lengths s d := by
@@ -330,7 +378,7 @@ def Claims (before after : List UInt8) : Prop :=
     ClaimChecked s a0 progId c ∧
     SplitChecked s c sp ∧
     Setting s c sp ∧ ManySetting s c n ∧
-    (SystemModelled s ∨ (s.readU64 (AccountView.dataPtr c.drop + offPrice) = 0 ∧ NoSweep s c n)) ∧
+    (SystemModelled s ∨ (VerifyWindow.priceNow s (AccountView.dataPtr c.drop) = 0 ∧ NoSweep s c n)) ∧
     before = s.readBytes (AccountView.dataPtr c.drop) 560 ∧
     after = s'.readBytes (AccountView.dataPtr c.drop) 560
 
@@ -472,24 +520,25 @@ theorem Opens.spec {b : List UInt8} (h : Opens b) :
   exact ⟨rfl, rfl, ho1.some, ho1.cap_fits, ho1.sale_fits, rfl, (fits_readBytes s' _).mpr hlen⟩
 
 /-- **What a claim does to the counts.** It mints `k` more, one to five, which is no more than the
-cap, and counts `k` times the price more as collected, as numbers with no largest one: nothing
+cap, and counts `k` times `p` more as collected, `p` being the price of one of the drop's phases (the
+phase the claim is in: `LeanDrop.VerifyWindow.priceNow_eq`), as numbers with no largest one: nothing
 wrapped. This is `LeanDrop.VerifyFrame.claim_is_k_steps` said of the bytes. (The step needs the
 drop's lengths to fit, which every drop with a history has: `History.fits`.) -/
 theorem Claims.counts {b b' : List UInt8} (h : Claims b b') (hf : Fits b) :
-    ∃ k : Nat, 1 ≤ k ∧ k ≤ 5 ∧
-      minted b' = minted b + k ∧ minted b' ≤ cap b ∧ collected b' = collected b + k * price b := by
+    ∃ k p : Nat, 1 ≤ k ∧ k ≤ 5 ∧ p ∈ prices b ∧
+      minted b' = minted b + k ∧ minted b' ≤ cap b ∧ collected b' = collected b + k * p := by
   obtain ⟨a0, n, progId, ixPtr, ixLen, s, s', c, sp, hrun, hc, hsp, hs, hmany, hm, rfl, rfl⟩ := h
   obtain ⟨c', hc', hk⟩ := claim_is_k_steps a0 n progId ixPtr ixLen s s' hrun
   obtain rfl := claimChecked_unique hc hc'
   obtain ⟨h1, h5, -, h2, h3, h4⟩ := hk sp hsp hs ((fits_readBytes s _).mp hf) hmany hm
   rw [minted_readBytes, minted_readBytes, collected_readBytes, collected_readBytes, cap_readBytes,
-    price_readBytes]
-  exact ⟨_, h1, h5, h2, h3, h4⟩
+    prices_readBytes]
+  exact ⟨_, _, h1, h5, VerifyWindow.priceNow_mem s _, h2, h3, h4⟩
 
 /-- **No claim goes through on a drop that has minted its cap.** -/
 theorem Claims.not_sold_out {b b' : List UInt8} (h : Claims b b') (hf : Fits b) :
     minted b < cap b := by
-  obtain ⟨k, h1, -, h2, h3, -⟩ := h.counts hf
+  obtain ⟨k, -, h1, -, -, h2, h3, -⟩ := h.counts hf
   omega
 
 /-- **What a claim leaves alone.** On a drop whose lengths fit, a claim changes no byte outside
@@ -619,34 +668,111 @@ theorem History.opened_once {b0 b : List UInt8} (h : History b0 b)
   have em : magic.toNat = 5786934499518530892 := rfl
   omega
 
+/-- Drops with the same terms have the same phases and prices. -/
+theorem prices_of_terms {b b' : List UInt8} (h : terms b = terms b') : prices b = prices b' := by
+  unfold prices phases price price2 price3
+  rw [byteAt_of_terms h 552 (by omega), u64At_of_terms h 24 (by omega),
+    u64At_of_terms h 464 (by omega), u64At_of_terms h 512 (by omega)]
+
+theorem phasesValid_of_terms {b b' : List UInt8} (h : terms b = terms b') :
+    PhasesValid b ↔ PhasesValid b' := by
+  unfold PhasesValid phases start stop start2 start3 cap price price2 price3
+  rw [byteAt_of_terms h 552 (by omega), u64At_of_terms h 272 (by omega),
+    u64At_of_terms h 280 (by omega), u64At_of_terms h 456 (by omega),
+    u64At_of_terms h 504 (by omega), u64At_of_terms h 16 (by omega), u64At_of_terms h 24 (by omega),
+    u64At_of_terms h 464 (by omega), u64At_of_terms h 512 (by omega)]
+
+/-- The phases and their prices are those of the opening. -/
+theorem History.same_prices {b0 b : List UInt8} (h : History b0 b) : prices b = prices b0 :=
+  prices_of_terms h.terms
+
 /-- **The counts.** After any sequence of claims and handings back, a drop has minted no more than its
-cap, and counts as collected exactly its price times what it has minted, as numbers with no largest
-one; its cap is at least 1 and at most 4,294,967,295; and its whole sale, the price times the cap,
-fits in 64 bits, so that no claim on it is refused for the count of lamports collected
-(`LeanDrop.Verify.claimStep_succeeds`). -/
+cap, and counts as collected exactly the sum of the prices it charged, one for each NFT minted, each
+the price of one of its phases (the phase of the claim that minted it), as numbers with no largest
+one; its cap is at least 1 and at most 4,294,967,295; and its first phase's whole sale, the price
+times the cap, fits in 64 bits. -/
 theorem History.counts {b0 b : List UInt8} (h : History b0 b) :
-    minted b ≤ cap b ∧ collected b = price b * minted b ∧
+    minted b ≤ cap b ∧
+    (∃ charged : List Nat, charged.length = minted b ∧ collected b = charged.sum ∧
+      ∀ p ∈ charged, p ∈ prices b) ∧
     0 < cap b ∧ cap b ≤ 4294967295 ∧ price b * cap b < 18446744073709551616 := by
   induction h with
   | opened ho =>
     obtain ⟨hm, hcol, h1, h2, h3, -⟩ := ho.spec
     rw [hm, hcol]
-    exact ⟨Nat.zero_le _, rfl, h1, h2, h3⟩
+    exact ⟨Nat.zero_le _, ⟨[], rfl, rfl, fun _ hp => absurd hp List.not_mem_nil⟩, h1, h2, h3⟩
   | claimed hist hc ih =>
-    obtain ⟨i1, i2, i3, i4, i5⟩ := ih
-    obtain ⟨k, -, -, c1, c2, c3⟩ := hc.counts hist.fits
+    obtain ⟨i1, ⟨charged, j1, j2, j3⟩, i3, i4, i5⟩ := ih
+    obtain ⟨k, p, -, -, hp, c1, c2, c3⟩ := hc.counts hist.fits
     have ht := hc.terms hist.fits
     have ecap : cap _ = cap _ := u64At_of_terms ht 16 (by omega)
     have eprice : price _ = price _ := u64At_of_terms ht 24 (by omega)
-    rw [ecap, eprice, c1, c3, i2, Nat.mul_add, Nat.mul_comm k]
-    exact ⟨by omega, rfl, i3, i4, i5⟩
+    have eprices := prices_of_terms ht
+    rw [ecap, eprice, eprices]
+    refine ⟨by omega, ⟨charged ++ List.replicate k p, ?_, ?_, ?_⟩, i3, i4, i5⟩
+    · rw [List.length_append, List.length_replicate, j1, c1]
+    · rw [c3, List.sum_append, Math.sum_replicate, j2]
+    · intro q hq
+      rcases List.mem_append.mp hq with hq | hq
+      · exact j3 q hq
+      · rw [List.eq_of_mem_replicate hq]; exact hp
   | handedBack _ hb ih =>
     rw [hb.same]
     exact ih
 
-/-- So a drop with a history is sound, in the model's sense. -/
-theorem History.sound {b0 b : List UInt8} (h : History b0 b) : Math.Sound (model b) :=
-  ⟨h.counts.1, h.counts.2.1⟩
+/-- **What is collected is the sum of the prices charged** (`History.counts`, said on its own). -/
+theorem History.collected_is_sum_of_prices {b0 b : List UInt8} (h : History b0 b) :
+    ∃ charged : List Nat, charged.length = minted b ∧ collected b = charged.sum ∧
+      ∀ p ∈ charged, p ∈ prices b :=
+  h.counts.2.1
+
+/-- **On a drop of one phase, what is collected is the price times what is minted**, as it was
+before drops had phases. -/
+theorem History.collected_one_phase {b0 b : List UInt8} (h : History b0 b) (h1 : phases b ≤ 1) :
+    collected b = price b * minted b := by
+  obtain ⟨charged, j1, j2, j3⟩ := h.collected_is_sum_of_prices
+  have hp : prices b = [price b] := by
+    unfold prices Math.phasePrices
+    rw [if_neg (by omega), if_neg (by omega)]
+  have hall : ∀ p ∈ charged, p = price b := fun p hp' => by
+    have := j3 p hp'
+    rw [hp] at this
+    exact List.mem_singleton.mp this
+  rw [j2, List.eq_replicate_iff.mpr ⟨j1, hall⟩, Math.sum_replicate, Nat.mul_comm]
+
+/-- **What is collected is at most the highest phase price times what is minted.** -/
+theorem History.collected_le_max {b0 b : List UInt8} (h : History b0 b) :
+    collected b ≤ maxPrice b * minted b := by
+  obtain ⟨charged, j1, j2, j3⟩ := h.collected_is_sum_of_prices
+  rw [j2, ← j1]
+  exact Math.collected_le_max charged _ fun p hp => Math.le_maxPrice (j3 p hp)
+
+/-- **What is collected never overflows.** Of a drop whose phases are as an opening checks them
+(`PhasesValid`, which every opening leaves: `LeanDrop.VerifyText.openDrop_records_valid_phases`):
+each phase's price times the cap fits in 64 bits; and for any of its prices `p` and any `k` NFTs more
+that the cap leaves room for, what is collected plus `k` times `p` fits in 64 bits too. So no claim on
+it is refused for the count of lamports collected (`LeanDrop.Verify.claimStep_succeeds`). -/
+theorem History.never_overflows {b0 b : List UInt8} (h : History b0 b) (hv : PhasesValid b0) :
+    (∀ p ∈ prices b, p * cap b < 2 ^ 64) ∧
+    ∀ p ∈ prices b, ∀ k : Nat, minted b + k ≤ cap b → collected b + k * p < 2 ^ 64 := by
+  have hv' : PhasesValid b := (phasesValid_of_terms h.terms).mpr hv
+  have hfit : ∀ p ∈ prices b, p * cap b < 2 ^ 64 := fun p hp => Math.phasePrices_fit hv' hp
+  refine ⟨hfit, fun p hp k hk => ?_⟩
+  obtain ⟨m, hm, hmfit⟩ := Math.exists_bound (cap b) (prices b) hfit
+  obtain ⟨charged, j1, j2, j3⟩ := h.collected_is_sum_of_prices
+  have hsum : collected b ≤ m * minted b := by
+    rw [j2, ← j1]
+    exact Math.collected_le_max charged m fun q hq => hm q (j3 q hq)
+  have hkp : k * p ≤ k * m := Nat.mul_le_mul_left _ (hm p hp)
+  have hcap : m * (minted b + k) ≤ m * cap b := Nat.mul_le_mul_left _ hk
+  rw [Nat.mul_add] at hcap
+  rw [Nat.mul_comm k m] at hkp
+  omega
+
+/-- So a drop of one phase with a history is sound, in the model's sense. -/
+theorem History.sound {b0 b : List UInt8} (h : History b0 b) (h1 : phases b ≤ 1) :
+    Math.Sound (model b) :=
+  ⟨h.counts.1, h.collected_one_phase h1⟩
 
 /-! ## The history is the model's -/
 
@@ -673,14 +799,58 @@ theorem claims_go_through (cap price : Nat) : ∀ (k m : Nat), m + k ≤ cap →
     rw [e]
 
 /-- **The history is the model's.** Take the model's drop, opened with the cap and the price this drop
-opened with, and make as many claims on it as this drop has minted. Every one goes through; they mint
-the numbers 1, 2, 3, … up to that count, in order; and they leave the model's drop with exactly the
-four counts this drop's account holds. So whatever `LeanDrop.Math` proves of any number of claims on
-a drop from its opening is true of what the account holds after any history. -/
+opened with, and make on it the claims this drop's history made, each of as many NFTs and at the price
+of the phase it was in (`LeanDrop.Math.claimsAt`). Every one goes through; they mint the numbers 1, 2,
+3, … up to the count this drop has minted, in order; and they leave the model's drop with exactly the
+four counts this drop's account holds. So whatever `LeanDrop.Math` proves of claims at phase prices on
+a drop from its opening (`LeanDrop.Math.collected_is_sum_of_prices`) is true of what the account
+holds after any history. -/
 theorem History.is_the_model's {b0 b : List UInt8} (h : History b0 b) :
+    ∃ steps : List (Nat × Nat), (∀ st ∈ steps, st.2 ∈ prices b0) ∧
+      (Math.claimsAt (Math.opened (cap b0) (price b0)) steps).1 = List.range' 1 (minted b) ∧
+      (Math.claimsAt (Math.opened (cap b0) (price b0)) steps).2.1 = model b := by
+  induction h with
+  | opened ho =>
+    obtain ⟨hm, hcol, -⟩ := ho.spec
+    refine ⟨[], fun _ hs => absurd hs List.not_mem_nil, ?_, ?_⟩
+    · rw [hm]; rfl
+    · unfold model; rw [hm, hcol]; rfl
+  | @claimed b1 b2 hist hc ih =>
+    obtain ⟨steps, h1, h2, h3⟩ := ih
+    obtain ⟨k, p, k1, k5, hp, c1, c2, c3⟩ := hc.counts hist.fits
+    have ht := hc.terms hist.fits
+    have ecap : cap b2 = cap b1 := u64At_of_terms ht 16 (by omega)
+    have eprice : price b2 = price b1 := u64At_of_terms ht 24 (by omega)
+    have hstep : Math.claimAt (model b1) k p = some (List.range' (minted b1 + 1) k, model b2) := by
+      unfold Math.claimAt model
+      rw [if_neg (by dsimp only; omega)]
+      dsimp only
+      rw [c1, c3, ecap, eprice]
+    refine ⟨steps ++ [(k, p)], fun st hst => ?_, ?_, ?_⟩
+    · rcases List.mem_append.mp hst with hst | hst
+      · exact h1 st hst
+      · rw [List.mem_singleton.mp hst]
+        show p ∈ prices b0
+        rw [← hist.same_prices]; exact hp
+    · rw [Math.claimsAt_append, h3, Math.claimsAt_single hstep, h2, c1]
+      dsimp only
+      rw [Nat.add_comm (minted b1) 1, List.range'_append_1]
+    · rw [Math.claimsAt_append, h3, Math.claimsAt_single hstep]
+  | handedBack _ hb ih =>
+    rw [hb.same]
+    exact ih
+
+/-- **And of a drop of one phase, as before**: make as many claims on the model's drop as this drop
+has minted, each of one NFT at the drop's price (`LeanDrop.Math.claims`). They mint 1, 2, 3, … and
+leave the model's drop with exactly the four counts this drop's account holds. -/
+theorem History.is_the_model's_one_phase {b0 b : List UInt8} (h : History b0 b)
+    (h1 : phases b0 ≤ 1) :
     Math.claims (Math.opened (cap b0) (price b0)) (minted b)
       = (List.range' 1 (minted b), model b) := by
-  obtain ⟨hle, hcol, -⟩ := h.counts
+  have h1' : phases b ≤ 1 := by
+    rw [show phases b = phases b0 from byteAt_of_terms h.terms 552 (by omega)]; exact h1
+  have hle := h.counts.1
+  have hcol := h.collected_one_phase h1'
   obtain ⟨ecap, eprice⟩ := h.cap_and_price
   have := claims_go_through (cap b0) (price b0) (minted b) 0 (by omega)
   rw [Nat.zero_add, Nat.zero_add] at this
@@ -736,7 +906,7 @@ theorem Steps.numbers {b b' : List UInt8} {ns : List Nat} (h : Steps b ns b') (h
   | refl => exact ⟨(Nat.add_zero _).symm, rfl⟩
   | @claimed ns0 b1 b2 hs hc ih =>
     obtain ⟨i1, i2⟩ := ih
-    obtain ⟨k, -, -, c1, -, -⟩ := hc.counts (hs.fits hf)
+    obtain ⟨k, -, -, -, -, c1, -, -⟩ := hc.counts (hs.fits hf)
     have hk : minted b2 - minted b1 = k := by omega
     rw [hk, List.length_append, List.length_range']
     refine ⟨by omega, ?_⟩
@@ -752,24 +922,26 @@ theorem Steps.numbers {b b' : List UInt8} {ns : List Nat} (h : Steps b ns b') (h
 /-- **The claims in a history minted 1, 2, 3, …, each number once.** Of a drop that opened holding
 `b0`, after steps whose claims minted the numbers `ns`: there were as many claims as the drop has
 minted; the numbers are 1, 2, 3, … up to that count, in the order of the claims, so none was issued
-twice and each is between 1 and the cap; and they are the numbers the model's drop mints over that
-many claims (`LeanDrop.Math.numbered_from_one`, `numbers_distinct`, `numbers_within_cap`). -/
+twice and each is between 1 and the cap; and they are the numbers the model's drop mints over the
+same claims, each at its phase's price (`History.is_the_model's`). -/
 theorem History.numbered {b0 b : List UInt8} {ns : List Nat} (ho : Opens b0) (hs : Steps b0 ns b) :
     ns.length = minted b ∧ ns = List.range' 1 (minted b) ∧ ns.Nodup ∧
     (∀ n ∈ ns, 1 ≤ n ∧ n ≤ cap b0) ∧
-    ns = (Math.claims (Math.opened (cap b0) (price b0)) (minted b)).1 := by
+    ∃ steps : List (Nat × Nat), (∀ st ∈ steps, st.2 ∈ prices b0) ∧
+      ns = (Math.claimsAt (Math.opened (cap b0) (price b0)) steps).1 := by
   have h : History b0 b := (History.opened ho).and_then hs
   obtain ⟨n1, n2⟩ := hs.numbers ho.spec.2.2.2.2.2.2
   rw [ho.spec.1, Nat.zero_add] at n1 n2
   have e : ns = List.range' 1 (minted b) := by rw [n1]; exact n2
-  have hmodel : (Math.claims (Math.opened (cap b0) (price b0)) (minted b)).1
-      = List.range' 1 (minted b) := congrArg Prod.fst h.is_the_model's
-  have hm : ns = (Math.claims (Math.opened (cap b0) (price b0)) (minted b)).1 := e.trans hmodel.symm
-  refine ⟨n1.symm, e, ?_, ?_, hm⟩
-  · rw [hm]; exact Math.numbers_distinct _ _ _
+  obtain ⟨steps, hst, hmodel, -⟩ := h.is_the_model's
+  have hle := h.counts.1
+  have ecap := h.cap_and_price.1
+  refine ⟨n1.symm, e, ?_, ?_, steps, hst, e.trans hmodel.symm⟩
+  · rw [e]; exact List.nodup_range'
   · intro n hn
-    rw [hm] at hn
-    exact Math.numbers_within_cap _ _ _ n hn
+    rw [e, List.mem_range'] at hn
+    obtain ⟨i, hi, rfl⟩ := hn
+    omega
 
 /-- **Once a drop has minted its cap, its account never changes again.** Whatever claims and handings
 back go through on it from then on, there is no claim among them (`Claims.not_sold_out`), and a
@@ -883,7 +1055,7 @@ theorem entrypoint_step (input : Ptr) (s s' : SvmState) (h : entrypoint input s 
             Opens (s'.readBytes (AccountView.dataPtr o.drop) 560))) ∨
        (s.readU8 ix.ptr = 1 ∧ ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧
           ∀ sp : Splits, SplitChecked s c sp → (Setting s c sp → ManySetting s c n →
-            (SystemModelled s ∨ (s.readU64 (AccountView.dataPtr c.drop + offPrice) = 0 ∧
+            (SystemModelled s ∨ (VerifyWindow.priceNow s (AccountView.dataPtr c.drop) = 0 ∧
               NoSweep s c n)) →
             Claims (s.readBytes (AccountView.dataPtr c.drop) 560)
               (s'.readBytes (AccountView.dataPtr c.drop) 560))) ∨

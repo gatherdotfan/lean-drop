@@ -30,7 +30,9 @@ anywhere yet.
 2. **A drop's page** (`/d/<drop address>`), which is the link buyers open. It shows the image, the name,
    the price, how many are left, when claims open or close, the per-wallet limit, and a mint button
    with a choice of how many to mint at once, one to five (no more than are left or than one wallet may
-   have). One transaction mints them all, numbered one after another, or none.
+   have). One transaction mints them all, numbered one after another, or none. A drop that sells in
+   phases shows the phase it is in and its price, when the next starts and at what price, and every
+   phase in its facts.
    It says plainly that the creator can take control of the collection once the drop is over.
 3. **My drops.** The drops the connected wallet created, each with how many were minted and how much
    was collected, and a "take back the collection" button once a drop is sold out or past its end.
@@ -41,10 +43,10 @@ Not in the first version: allowlists, royalties, a public gallery of all drops, 
 
 | In the app | In the contract |
 |---|---|
-| Create | `OpenDrop`, in one transaction with the creation of the drop's account. The treasury and the creator are both the connected wallet. No allowlist, no royalties. |
+| Create | `OpenDrop`, in one transaction with the creation of the drop's account. The treasury and the creator are both the connected wallet. "Sell in phases" adds up to two later phases, each from its own start at its own price. No allowlist, no royalties. |
 | Mint | `Claim`, with a new keypair made in the browser for each NFT it mints: the first in the claim's sixth account, the others after all its other accounts. On a drop with a per-wallet limit, the buyer's receipt account is created first, in the same transaction, if it does not exist. |
 | Take back the collection | `HandBack`, offered when the drop has minted its cap or its end time has passed. |
-| A drop's numbers | Read from the drop's 560-byte account: cap, price, minted, collected, limit, start, stop, and the wallets the price is split among. |
+| A drop's numbers | Read from the drop's 560-byte account: cap, price, minted, collected, limit, start, stop, the wallets the price is split among, and the phases. |
 | My drops | The program's accounts whose recorded creator is the connected wallet. |
 
 The NFT a claim makes is named with the drop's name prefix and its number, and its metadata address is

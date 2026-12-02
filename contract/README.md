@@ -11,7 +11,8 @@ Metaplex Core create the next numbered NFT in the collection, owned by them.
   the collection's authority, and does not take Core's word for the result: it reads the NFT back and
   refuses the claim unless it is the one it asked for.
 - **Proven counts.** Lean's kernel checks that, over any sequence of instructions, a drop never mints more than
-  its cap, counts exactly price × minted as collected, and numbers its NFTs 1, 2, 3, … with no number
+  its cap, counts as collected exactly what each NFT sold for (price × minted, on a drop of one
+  phase), and numbers its NFTs 1, 2, 3, … with no number
   issued twice.
 - **No admin.** Nothing about a drop can be changed after it opens.
 - **The drop makes its own collection,** at an address nobody holds a key for. While the drop runs,
@@ -27,11 +28,13 @@ Metaplex Core create the next numbered NFT in the collection, owned by them.
 - **Up to five in one claim,** numbered one after another, each paid for and counted as a claim of one
   would be; a claim gets all it asked for or nothing.
 - **A start and a stop,** if the drop wants them: claims are taken only between the two.
+- **Phases,** up to three, each from its own start at its own price and with its own allowlist; one
+  limit per wallet across them all.
 - **A limit per wallet,** if the drop wants one, counted on chain in an account only this program can
   write to.
 - **An allowlist,** if the drop wants one: the root of a Merkle tree of wallets is recorded at the
   opening, and each claim proves its buyer is in the tree. The list itself stays off chain.
-- **Small.** 31 KB of sBPF, no heap allocation. A claim costs about 14,900 compute units, nearly all of it
+- **Small.** 32 KB of sBPF, no heap allocation. A claim costs about 14,900 compute units, nearly all of it
   Metaplex Core's, and about 600 more on a drop with a limit per wallet.
 
 > **Experimental and unaudited.** lean-svm describes itself as for educational and research use only,
@@ -280,6 +283,33 @@ the program was called, so walking to the next entry from one that has grown sin
 wrong place. The differential test ([below](#the-compiled-program-beside-the-lean-definition)) caught
 an early version that did, on claims of three or more.
 
+### Phases
+
+A drop can sell in up to three phases (`maxPhases`), each with a time it starts, a price and an
+allowlist of its own. The first is the drop's own: its `start`, its `price` and its allowlist's root.
+The opening gives the second and third after the treasuries: for each, its start, its price and its
+root (zeros for anyone), 48 bytes, and then how many phases there are, 1 to 3. They are copied into the
+drop (bytes 456 to 553 of its account) and cannot be changed.
+
+- **What an opening takes.** Each phase starts after the one before, and if the drop stops, it stops
+  after its last phase starts. Each phase's price, times the drop's cap, fits in 64 bits, as the first
+  phase's must. Anything else is refused (`InvalidArgument`).
+- **Which phase a claim is in.** The last one that has started (`phaseAt`). A phase lasts until the next
+  one starts; the last until the drop's stop, if it has one. A claim before the first phase's start is
+  refused with error 6003, and one at or after the stop with 6004, as on a drop of one phase.
+- **What a claim pays.** The price of the phase it is in, for each NFT it mints, split among the
+  treasuries as any price is. On a phase with an allowlist, the claim carries the buyer's proof for
+  that phase's root; a wallet on one phase's list is not on another's unless that list has it too.
+- **What is counted.** The drop counts what each NFT was sold for, in whichever phase. The limit per
+  wallet is one for the whole drop: a wallet that has claimed its limit in one phase can claim no more
+  in the next.
+
+A drop of one phase, which is every drop opened with 1 there, does not read the bytes of the others.
+
+On a drop of more than one phase the time is checked as the phase is found, before the counts: a
+claim before the first phase's start is refused with 6003 even when the drop is sold out, where a
+drop of one phase checks the counts first and refuses with 6001.
+
 ### The call into Metaplex Core
 
 lean-svm ships helpers for the System and Token programs only. `coreCreateSigned` in
@@ -310,6 +340,10 @@ go through or are refused:
 - `never_over_cap`: the count minted never passes the cap.
 - `collected_is_price_times_minted`: what it counts as collected is exactly the price times the count
   minted.
+- `phaseOf_spec`, `collected_is_sum_of_prices`, `collected_le_max`, `collected_fits_phases`: on a drop
+  that sells in phases, a claim is in the last phase that has started and is charged its price; what
+  the drop counts as collected is exactly the sum of what each NFT was charged, at most the dearest
+  phase's price times the count minted, and never past 2^64.
 - `numbered_from_one`, `numbers_distinct`, `numbers_within_cap`: the NFTs are numbered 1, 2, 3, … in the
   order they are claimed, so no number is issued twice and none is above the cap.
 - `claimK_eq_claims`, `claimK_sound`, `claimK_refused_iff`: a claim of `k` NFTs, one to five, is `k`
@@ -515,6 +549,13 @@ additions to the files above).
   with error 6004 at or after the stop.
 - `windowRule_ok`: the time checked is the one the clock gives, and asking it writes only 40 bytes of
   stack.
+- `phaseNow_eq`, `priceNow_eq`, `rootNow_eq`, `priceRule_not_started`, `priceRule_stopped`: on a drop of
+  more than one phase the time is checked as the phase is found (`phaseRule`, `priceRule`). The claim
+  is priced at, and checked against the allowlist of, the last phase whose start the clock has
+  reached; before the first phase's start it is refused with 6003 and at or after the stop with 6004.
+- `checkPhases_ok`, `openDrop_records_phases`, `openDrop_records_valid_phases`: an opening records the
+  phases it was given, and only phases that each start after the one before, with any stop after the
+  last start and each price times the cap within 64 bits.
 - `claim_was_in_the_window`: a claim that goes through was made while the drop was open. At the time
   Solana's clock gave, the drop had started, if it has a start, and had not stopped, if it has a stop.
 - `never_open_after_stop` (the model): once the time has reached a drop's stop, the drop is never open
@@ -618,10 +659,14 @@ any order, each one starting from the bytes the last one left.
   opening left it: the cap, the price, the treasury, the collection, the prefixes, the limit per wallet,
   the start and stop, the creator, the allowlist's root, and the other treasuries and the shares
   (`History.split`).
-- `History.counts`: at every point of every history, the drop has minted no more than its cap, and what
-  it counts as collected is exactly its price times what it has minted.
-- `History.is_the_model's`, `History.numbered`: the drop is where the model says a drop with that cap and
-  price is after as many claims, and the NFTs its claims minted are numbered 1, 2, 3, … in order, no
+- `History.counts`, `History.collected_is_sum_of_prices`: at every point of every history, the drop has
+  minted no more than its cap, and what it counts as collected is exactly the sum of what each NFT it
+  minted was charged, each a price of one of its phases. `History.collected_one_phase`: on a drop of one
+  phase that is its price times what it has minted. `History.collected_le_max`,
+  `History.never_overflows`: it is at most the dearest phase's price times the count, and never wraps.
+- `History.is_the_model's`, `History.numbered`: the drop is where the model says a drop with that cap is
+  after as many claims, each at the price of one of its phases (`History.is_the_model's_one_phase`: at
+  its one price, on a drop of one phase), and the NFTs its claims minted are numbered 1, 2, 3, … in order, no
   number twice and none above the cap.
 - `History.fits`: the prefix lengths stay in range, derived from the history and not assumed.
 - `Steps.sold_out`: once a drop has minted its cap, no later instruction changes a byte of it.
@@ -740,7 +785,7 @@ claims. What differs is the money:
   hold, and less the other treasuries' parts once for each NFT. Its own part is not in that sum.
 - `claim_counts_the_price`: the drop still counts one more minted and the price more collected for each
   NFT. So
-  what a drop counts as collected is the price times the claims, not lamports that moved.
+  what a drop counts as collected is what each NFT was charged, not lamports that moved.
 - `checked_setting_can_hold`: the assumptions of these can all hold at once, shown on a written-out
   input with seven full accounts, each with an address of its own, and the eight bytes of the repeat.
 
@@ -916,6 +961,10 @@ each a small function of its own:
 - `the_triple_claim_is_ready`, `the_triple_claim_is_of_three`, `the_triple_claim_goes_through`,
   `the_triple_claim_mints_three`: and one claim of three NFTs, which the kernel computes to be ready, to
   go through, and to mint NFTs numbered 1, 2 and 3, leaving the drop's count at 3.
+- `the_phase_claim_is_ready`, `the_phase_claim_pays_the_second_price`,
+  `the_phase_claim_collects_the_second_price`: and one in a drop's second phase, which the kernel
+  computes to be ready, to pay the treasury the second phase's price of 2,000 and not the drop's own
+  1,000, and to count 2,000 collected.
 - `claim_finds_its_split`: every claim that goes through has its other treasuries as the program found
   them, so the theorems that take them (`∀ sp, SplitChecked …`) are about every claim, not none.
 
@@ -1011,6 +1060,13 @@ version of Agave's crates knows: one newer than those is not seen until the crat
   the same root and the same claim data as the tree the tests make, a drop opened with its root takes a
   claim with its data from that wallet and from no other, and it refuses a wallet not on the list, a
   wallet named twice and an empty list.
+- **Phases**: a drop in three phases, the first a presale with a list. Nobody claims before it; in it
+  a wallet not on its list is refused, even with the listed wallet's proof, and the listed wallet pays
+  the presale's price; once the second phase starts anyone claims at its price, then at the third's,
+  and the drop counts the 0.06 SOL the three sold for; at the stop the last phase ends. Openings
+  refused: a second phase that starts with the first or before it, a third before the second, a stop
+  before the last phase starts, a price that times the supply does not fit, and four phases. A free
+  first phase pays nothing and a paid one after it 0.1 SOL.
 - **Lamports sent to a new NFT's address beforehand**: on a drop with a price and on a free one, a claim
   whose new address someone sent a lamport to, or 5 SOL, goes through, and its buyer ends with exactly
   what was sent more than after a claim nobody interfered with.

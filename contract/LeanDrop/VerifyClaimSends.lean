@@ -405,7 +405,7 @@ begins in: once for each of the drop's four treasuries it pays (each owed someth
 `paidTo`), and once more if there are lamports at the new asset's address to sweep. -/
 def transfers (s : SvmState) (c : ClaimAccounts) (sp : Splits) : Nat :=
   let d := AccountView.dataPtr c.drop
-  let price := s.readU64 (d + offPrice)
+  let price := VerifyWindow.priceNow s d
   (if paidTo c c.treasury (restIn s d price) = 0 then 0 else 1) +
   (if paidTo c sp.t2 (cutIn s d price 1) = 0 then 0 else 1) +
   (if paidTo c sp.t3 (cutIn s d price 2) = 0 then 0 else 1) +
@@ -432,24 +432,24 @@ split by the shares it records (`restIn`, `cutIn`):
   instruction's data, is as it was. -/
 structure Paid (s : SvmState) (c : ClaimAccounts) (sp : Splits) (mem : UInt64 → UInt8) : Prop where
   asset : memReadU64 mem (c.asset + ABI.accLamportsOffset) = 0
-  had : paidAll s c sp (s.readU64 (AccountView.dataPtr c.drop + offPrice))
+  had : paidAll s c sp (VerifyWindow.priceNow s (AccountView.dataPtr c.drop))
     ≤ (s.readU64 (c.buyer + ABI.accLamportsOffset)).toNat
   buyer : (memReadU64 mem (c.buyer + ABI.accLamportsOffset)).toNat
-      + paidAll s c sp (s.readU64 (AccountView.dataPtr c.drop + offPrice))
+      + paidAll s c sp (VerifyWindow.priceNow s (AccountView.dataPtr c.drop))
     = (s.readU64 (c.buyer + ABI.accLamportsOffset)).toNat
       + (s.readU64 (c.asset + ABI.accLamportsOffset)).toNat
   treasury : c.treasury ≠ c.buyer → (memReadU64 mem (c.treasury + ABI.accLamportsOffset)).toNat
     = (s.readU64 (c.treasury + ABI.accLamportsOffset)).toNat
-      + (restIn s (AccountView.dataPtr c.drop) (s.readU64 (AccountView.dataPtr c.drop + offPrice))).toNat
+      + (restIn s (AccountView.dataPtr c.drop) (VerifyWindow.priceNow s (AccountView.dataPtr c.drop))).toNat
   t2 : sp.t2 ≠ c.buyer → (memReadU64 mem (sp.t2 + ABI.accLamportsOffset)).toNat
     = (s.readU64 (sp.t2 + ABI.accLamportsOffset)).toNat
-      + (cutIn s (AccountView.dataPtr c.drop) (s.readU64 (AccountView.dataPtr c.drop + offPrice)) 1).toNat
+      + (cutIn s (AccountView.dataPtr c.drop) (VerifyWindow.priceNow s (AccountView.dataPtr c.drop)) 1).toNat
   t3 : sp.t3 ≠ c.buyer → (memReadU64 mem (sp.t3 + ABI.accLamportsOffset)).toNat
     = (s.readU64 (sp.t3 + ABI.accLamportsOffset)).toNat
-      + (cutIn s (AccountView.dataPtr c.drop) (s.readU64 (AccountView.dataPtr c.drop + offPrice)) 2).toNat
+      + (cutIn s (AccountView.dataPtr c.drop) (VerifyWindow.priceNow s (AccountView.dataPtr c.drop)) 2).toNat
   t4 : sp.t4 ≠ c.buyer → (memReadU64 mem (sp.t4 + ABI.accLamportsOffset)).toNat
     = (s.readU64 (sp.t4 + ABI.accLamportsOffset)).toNat
-      + (cutIn s (AccountView.dataPtr c.drop) (s.readU64 (AccountView.dataPtr c.drop + offPrice)) 3).toNat
+      + (cutIn s (AccountView.dataPtr c.drop) (VerifyWindow.priceNow s (AccountView.dataPtr c.drop)) 3).toNat
   rest : ∀ x : UInt64, s.stackSp.toNat ≤ x.toNat →
     (x.toNat < c.buyer.toNat + 72 ∨ c.buyer.toNat + 80 ≤ x.toNat) →
     (x.toNat < c.treasury.toNat + 72 ∨ c.treasury.toNat + 80 ≤ x.toNat) →
@@ -461,22 +461,22 @@ structure Paid (s : SvmState) (c : ClaimAccounts) (sp : Splits) (mem : UInt64 �
 /-- `Paid`, of the memory of a state. -/
 theorem Paid.of_state {s v : SvmState} {c : ClaimAccounts} {sp : Splits}
     (h1 : v.readU64 (c.asset + ABI.accLamportsOffset) = 0)
-    (h2 : paidAll s c sp (s.readU64 (AccountView.dataPtr c.drop + offPrice)) ≤ (s.readU64 (c.buyer + ABI.accLamportsOffset)).toNat)
-    (h3 : (v.readU64 (c.buyer + ABI.accLamportsOffset)).toNat + paidAll s c sp (s.readU64 (AccountView.dataPtr c.drop + offPrice))
+    (h2 : paidAll s c sp (VerifyWindow.priceNow s (AccountView.dataPtr c.drop)) ≤ (s.readU64 (c.buyer + ABI.accLamportsOffset)).toNat)
+    (h3 : (v.readU64 (c.buyer + ABI.accLamportsOffset)).toNat + paidAll s c sp (VerifyWindow.priceNow s (AccountView.dataPtr c.drop))
       = (s.readU64 (c.buyer + ABI.accLamportsOffset)).toNat
         + (s.readU64 (c.asset + ABI.accLamportsOffset)).toNat)
     (h4 : c.treasury ≠ c.buyer → (v.readU64 (c.treasury + ABI.accLamportsOffset)).toNat
       = (s.readU64 (c.treasury + ABI.accLamportsOffset)).toNat
-        + (restIn s (AccountView.dataPtr c.drop) (s.readU64 (AccountView.dataPtr c.drop + offPrice))).toNat)
+        + (restIn s (AccountView.dataPtr c.drop) (VerifyWindow.priceNow s (AccountView.dataPtr c.drop))).toNat)
     (h5 : sp.t2 ≠ c.buyer → (v.readU64 (sp.t2 + ABI.accLamportsOffset)).toNat
       = (s.readU64 (sp.t2 + ABI.accLamportsOffset)).toNat
-        + (cutIn s (AccountView.dataPtr c.drop) (s.readU64 (AccountView.dataPtr c.drop + offPrice)) 1).toNat)
+        + (cutIn s (AccountView.dataPtr c.drop) (VerifyWindow.priceNow s (AccountView.dataPtr c.drop)) 1).toNat)
     (h6 : sp.t3 ≠ c.buyer → (v.readU64 (sp.t3 + ABI.accLamportsOffset)).toNat
       = (s.readU64 (sp.t3 + ABI.accLamportsOffset)).toNat
-        + (cutIn s (AccountView.dataPtr c.drop) (s.readU64 (AccountView.dataPtr c.drop + offPrice)) 2).toNat)
+        + (cutIn s (AccountView.dataPtr c.drop) (VerifyWindow.priceNow s (AccountView.dataPtr c.drop)) 2).toNat)
     (h7 : sp.t4 ≠ c.buyer → (v.readU64 (sp.t4 + ABI.accLamportsOffset)).toNat
       = (s.readU64 (sp.t4 + ABI.accLamportsOffset)).toNat
-        + (cutIn s (AccountView.dataPtr c.drop) (s.readU64 (AccountView.dataPtr c.drop + offPrice)) 3).toNat)
+        + (cutIn s (AccountView.dataPtr c.drop) (VerifyWindow.priceNow s (AccountView.dataPtr c.drop)) 3).toNat)
     (h8 : ∀ x : UInt64, s.stackSp.toNat ≤ x.toNat →
       (x.toNat < c.buyer.toNat + 72 ∨ c.buyer.toNat + 80 ≤ x.toNat) →
       (x.toNat < c.treasury.toNat + 72 ∨ c.treasury.toNat + 80 ≤ x.toNat) →
@@ -688,13 +688,13 @@ theorem claim_run (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : 
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧ ∀ sp : Splits, SplitChecked s c sp →
       Setting s c sp → Lengths s (AccountView.dataPtr c.drop) →
       (∃ (t s3 : SvmState) (number : UInt64),
-        payAndMint c sp number (s.readU64 (AccountView.dataPtr c.drop + offPrice)) t = .ok () s3 ∧
+        payAndMint c sp number (VerifyWindow.priceNow s (AccountView.dataPtr c.drop)) t = .ok () s3 ∧
         number.toNat = (s.readU64 (AccountView.dataPtr c.drop + offMinted)).toNat + 1 ∧
         t.stackSp.toNat ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ t.stackSp.toNat + 272 ∧
         t.cpiHandler = s.cpiHandler ∧
         (∀ y : UInt64, s.stackSp.toNat ≤ y.toNat → t.mem y = s.mem y)) ∧
       ∃ (aL : AccountView) (numL : UInt64) (tL uL : SvmState),
-        payAndMint { c with asset := aL } sp numL (s.readU64 (AccountView.dataPtr c.drop + offPrice))
+        payAndMint { c with asset := aL } sp numL (VerifyWindow.priceNow s (AccountView.dataPtr c.drop))
           tL = .ok () uL ∧
         s'.readU64 (AccountView.dataPtr c.drop + offMinted) = numL ∧
         AfterMint s c uL.mem s'.mem := by
@@ -751,7 +751,7 @@ to it made, it reaches the minting in a state `m` whose memory is `BeforeCore`; 
 sweep have taken at most 1000 bytes of stack, and the model of the other programs is as it was. -/
 theorem payAndMint_before_mint {c : ClaimAccounts} {sp : Splits} {number : UInt64}
     {s t s3 : SvmState}
-    (hpm : payAndMint c sp number (s.readU64 (AccountView.dataPtr c.drop + offPrice)) t = .ok () s3)
+    (hpm : payAndMint c sp number (VerifyWindow.priceNow s (AccountView.dataPtr c.drop)) t = .ok () s3)
     (L : Layout s c sp) (hstack : s.stackSp.toNat ≤ c.buyer.toNat)
     (tsp1 : t.stackSp.toNat ≤ s.stackSp.toNat) (hroom : 1000 ≤ t.stackSp.toNat)
     (th : t.cpiHandler = s.cpiHandler)
@@ -790,7 +790,7 @@ theorem payAndMint_before_mint {c : ClaimAccounts} {sp : Splits} {number : UInt6
     obtain ⟨m, hmint, msp1, msp2, hhas, ht1, ht2, ht3, ht4, hb, hz, hfr, mh⟩ :=
       payAndMint_moves_to_mint hpm (L.of_frame hupB) hroom (by omega)
       (isSystem_of_frame hsys (by omega) fun y hy _ => hup y (by omega)) (hmod.of_handler th)
-    obtain ⟨er, e1, e2, e3, ep⟩ := cuts_of_frame L hupB (s.readU64 (AccountView.dataPtr c.drop + offPrice))
+    obtain ⟨er, e1, e2, e3, ep⟩ := cuts_of_frame L hupB (VerifyWindow.priceNow s (AccountView.dataPtr c.drop))
     rw [er] at ht1
     rw [e1] at ht2
     rw [e2] at ht3
@@ -810,7 +810,7 @@ theorem payAndMint_before_mint {c : ClaimAccounts} {sp : Splits} {number : UInt6
   · -- with at most one call to it, whatever it does it writes only what it was given
     have once : transfers s c sp ≤ 1 := hm.resolve_left hmod
     obtain ⟨s1, s2, s3', s4, s5, p1, p2, p3, p4, hsweep, hmint⟩ := payAndMint_steps hpm
-    obtain ⟨er, e1, e2, e3, -⟩ := cuts_of_frame L hupB (s.readU64 (AccountView.dataPtr c.drop + offPrice))
+    obtain ⟨er, e1, e2, e3, -⟩ := cuts_of_frame L hupB (VerifyWindow.priceNow s (AccountView.dataPtr c.drop))
     rw [er] at p1
     rw [e1] at p2
     rw [e2] at p3
@@ -876,16 +876,16 @@ theorem payAndMint_before_mint {c : ClaimAccounts} {sp : Splits} {number : UInt6
           rcases L.sysProg with h6 | ⟨h61, h62, h63, h64, h65, h66⟩ <;>
             rcases hA with rfl | rfl | rfl | rfl <;> omega
     by_cases q1 : paidTo c c.treasury (restIn s (AccountView.dataPtr c.drop)
-      (s.readU64 (AccountView.dataPtr c.drop + offPrice))) = 0
+      (VerifyWindow.priceNow s (AccountView.dataPtr c.drop))) = 0
     · obtain rfl := p1.none q1
       by_cases q2 : paidTo c sp.t2 (cutIn s (AccountView.dataPtr c.drop)
-        (s.readU64 (AccountView.dataPtr c.drop + offPrice)) 1) = 0
+        (VerifyWindow.priceNow s (AccountView.dataPtr c.drop)) 1) = 0
       · obtain rfl := p2.none q2
         by_cases q3 : paidTo c sp.t3 (cutIn s (AccountView.dataPtr c.drop)
-          (s.readU64 (AccountView.dataPtr c.drop + offPrice)) 2) = 0
+          (VerifyWindow.priceNow s (AccountView.dataPtr c.drop)) 2) = 0
         · obtain rfl := p3.none q3
           by_cases q4 : paidTo c sp.t4 (cutIn s (AccountView.dataPtr c.drop)
-            (s.readU64 (AccountView.dataPtr c.drop + offPrice)) 3) = 0
+            (VerifyWindow.priceNow s (AccountView.dataPtr c.drop)) 3) = 0
           · obtain rfl := p4.none q4
             -- no payment: the sweep, if any, is the one call
             rcases hsweep with ⟨-, rfl⟩ | ⟨-, hsw⟩
@@ -903,7 +903,7 @@ theorem payAndMint_before_mint {c : ClaimAccounts} {sp : Splits} {number : UInt6
               fun x hx q0 _ _ _ q4 _ => kfr x hx q0 q4, fun h => absurd h hmod⟩
         · obtain ⟨ksp, kh, ka, kfr⟩ := one rfl (by simp) (pay p3 q3)
           have q4 : paidTo c sp.t4 (cutIn s (AccountView.dataPtr c.drop)
-              (s.readU64 (AccountView.dataPtr c.drop + offPrice)) 3) = 0 := by
+              (VerifyWindow.priceNow s (AccountView.dataPtr c.drop)) 3) = 0 := by
             rw [if_pos q1, if_pos q2, if_neg q3] at once
             refine Decidable.byContradiction fun hne => ?_; rw [if_neg hne] at once; omega
           obtain rfl := p4.none q4
@@ -915,11 +915,11 @@ theorem payAndMint_before_mint {c : ClaimAccounts} {sp : Splits} {number : UInt6
             fun x hx q0 _ _ q3 _ _ => kfr x hx q0 q3, fun h => absurd h hmod⟩
       · obtain ⟨ksp, kh, ka, kfr⟩ := one rfl (by simp) (pay p2 q2)
         have q3 : paidTo c sp.t3 (cutIn s (AccountView.dataPtr c.drop)
-            (s.readU64 (AccountView.dataPtr c.drop + offPrice)) 2) = 0 := by
+            (VerifyWindow.priceNow s (AccountView.dataPtr c.drop)) 2) = 0 := by
           rw [if_pos q1, if_neg q2] at once
           refine Decidable.byContradiction fun hne => ?_; rw [if_neg hne] at once; omega
         have q4 : paidTo c sp.t4 (cutIn s (AccountView.dataPtr c.drop)
-            (s.readU64 (AccountView.dataPtr c.drop + offPrice)) 3) = 0 := by
+            (VerifyWindow.priceNow s (AccountView.dataPtr c.drop)) 3) = 0 := by
           rw [if_pos q1, if_neg q2] at once
           refine Decidable.byContradiction fun hne => ?_; rw [if_neg hne] at once; omega
         obtain rfl := p3.none q3
@@ -936,11 +936,11 @@ theorem payAndMint_before_mint {c : ClaimAccounts} {sp : Splits} {number : UInt6
         refine Decidable.byContradiction fun hne => ?_; rw [if_neg hne] at h; exact absurd h (by decide)
       rw [if_neg q1] at once
       have q2 := r (by omega : (if paidTo c sp.t2 (cutIn s (AccountView.dataPtr c.drop)
-        (s.readU64 (AccountView.dataPtr c.drop + offPrice)) 1) = 0 then 0 else 1) = 0)
+        (VerifyWindow.priceNow s (AccountView.dataPtr c.drop)) 1) = 0 then 0 else 1) = 0)
       have q3 := r (by omega : (if paidTo c sp.t3 (cutIn s (AccountView.dataPtr c.drop)
-        (s.readU64 (AccountView.dataPtr c.drop + offPrice)) 2) = 0 then 0 else 1) = 0)
+        (VerifyWindow.priceNow s (AccountView.dataPtr c.drop)) 2) = 0 then 0 else 1) = 0)
       have q4 := r (by omega : (if paidTo c sp.t4 (cutIn s (AccountView.dataPtr c.drop)
-        (s.readU64 (AccountView.dataPtr c.drop + offPrice)) 3) = 0 then 0 else 1) = 0)
+        (VerifyWindow.priceNow s (AccountView.dataPtr c.drop)) 3) = 0 then 0 else 1) = 0)
       obtain rfl := p2.none q2
       obtain rfl := p3.none q3
       obtain rfl := p4.none q4
@@ -1000,7 +1000,7 @@ theorem claim_sends (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen 
           BeforeCore s c sp mem ∧
           Called s.cpiHandler mem inv mem' ∧
           ((n = fixedOf s c ∨ (ManySetting s c n ∧ (SystemModelled s ∨
-              (s.readU64 (AccountView.dataPtr c.drop + offPrice) = 0 ∧ NoSweep s c n)))) →
+              (VerifyWindow.priceNow s (AccountView.dataPtr c.drop) = 0 ∧ NoSweep s c n)))) →
             ∃ (memL : UInt64 → UInt8) (invL : CpiInvocation) (memL' : UInt64 → UInt8),
               Called s.cpiHandler memL invL memL' ∧ AfterCore s c memL' s'.mem) ∧
           asked mem inv =
@@ -1137,7 +1137,7 @@ theorem claim_sends (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen 
   -- the last call: the one above for a claim of one NFT, and the last of its others' for a claim of
   -- more
   have hlast : (n = fixedOf s c ∨ (ManySetting s c n ∧ (SystemModelled s ∨
-      (s.readU64 (AccountView.dataPtr c.drop + offPrice) = 0 ∧ NoSweep s c n)))) →
+      (VerifyWindow.priceNow s (AccountView.dataPtr c.drop) = 0 ∧ NoSweep s c n)))) →
       ∃ (memL : UInt64 → UInt8) (invL : CpiInvocation) (memL' : UInt64 → UInt8),
         Called s.cpiHandler memL invL memL' ∧ AfterCore s c memL' s'.mem := by
     intro hcase
@@ -1161,7 +1161,7 @@ theorem claim_sends (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen 
       Kept.last_call hP hm'' hc.system hc.core hkl hl xs' s7' s' (List.suffix_refl xs') hK hmints'
         hx0
     have hmt' : (IsSystem t' (AccountView.keyPtr c.sysProg) ∧ SystemModelled t') ∨
-        (s.readU64 (AccountView.dataPtr c.drop + offPrice) = 0 ∧
+        (VerifyWindow.priceNow s (AccountView.dataPtr c.drop) = 0 ∧
           t'.readU64 (c.asset + ABI.accLamportsOffset) = 0) := by
       rcases hmod with hm1 | ⟨hp0, hz, -⟩
       · exact Or.inl ⟨isSystem_of_frame hc.system (by omega) fun y hy _ => hup' y (by omega),
@@ -1246,7 +1246,7 @@ theorem claim_asks_for_the_recorded_collection (a0 : AccountView) (n : UInt64) (
           BeforeCore s c sp mem ∧
           Called s.cpiHandler mem inv mem' ∧
           ((n = fixedOf s c ∨ (ManySetting s c n ∧ (SystemModelled s ∨
-              (s.readU64 (AccountView.dataPtr c.drop + offPrice) = 0 ∧ NoSweep s c n)))) →
+              (VerifyWindow.priceNow s (AccountView.dataPtr c.drop) = 0 ∧ NoSweep s c n)))) →
             ∃ (memL : UInt64 → UInt8) (invL : CpiInvocation) (memL' : UInt64 → UInt8),
               Called s.cpiHandler memL invL memL' ∧ AfterCore s c memL' s'.mem) ∧
           asked mem inv =

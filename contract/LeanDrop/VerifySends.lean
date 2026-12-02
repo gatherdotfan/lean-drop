@@ -1135,6 +1135,7 @@ theorem openDrop_to_its_call (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UI
   -- the writes to the drop's account
   obtain ⟨_, c1, hc1, h⟩ := bind_ok h
   obtain ⟨_, cs, hcs, h⟩ := bind_ok h
+  obtain ⟨_, cp, hcp, h⟩ := bind_ok h
   obtain ⟨_, c2, hc2, h⟩ := bind_ok h
   obtain ⟨_, cr, hcr, h⟩ := bind_ok h
   obtain ⟨_, c3, hc3, h⟩ := bind_ok h
@@ -1171,6 +1172,10 @@ theorem openDrop_to_its_call (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UI
     have e101 : (101 : UInt64).toNat = 101 := rfl
     have CS := memcpy_touch hcs (by rw [e352, e101]; omega)
     rw [e352, e101] at CS
+    have e456 : (d + offPhase2).toNat = d.toNat + 456 := by show (d + 456).toNat = _; aw
+    have e97 : (97 : UInt64).toNat = 97 := rfl
+    have CP := memcpy_touch hcp (by rw [e456, e97]; omega)
+    rw [e456, e97] at CP
     obtain ⟨C1, -⟩ := VerifyAllowlist.pubkeyCopy_run hc1 (by omega)
     obtain ⟨C2, -⟩ := VerifyAllowlist.pubkeyCopy_run hc2 (by omega)
     obtain ⟨CR, -⟩ := VerifyAllowlist.pubkeyCopy_run hcr (by omega)
@@ -1184,7 +1189,8 @@ theorem openDrop_to_its_call (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UI
     rw [e112] at M1
     rw [e144] at M2
     have W : Touch t c5 d.toNat (d.toNat + 560) :=
-      ((((((C1.mono (by omega) (by omega)).trans (CS.mono (by omega) (by omega))).trans
+      ((((((C1.mono (by omega) (by omega)).trans
+        ((CS.mono (by omega) (by omega)).trans (CP.mono (by omega) (by omega)))).trans
         (C2.mono (by omega) (by omega))).trans
         (CR.mono (by omega) (by omega))).trans (C3.mono (by omega) (by omega))).trans
         (M1.mono (by omega) (by omega))).trans (M2.mono (by omega) (by omega))

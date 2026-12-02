@@ -29,6 +29,18 @@ whose clock is the state's five clock fields, the time being `unixTimestamp`.
   but the 40 bytes of stack the clock was written to. `handBackRule_not_over`: of a drop that is not
   over it refuses, with `errNotOver`. `handBackRule_succeeds`: of one that is, it passes.
 
+* Phases. On a drop of more than one phase a claim finds its price and its allowlist's root with
+  `phaseRule`, which always asks the clock and checks the drop's start and stop with `windowStep`,
+  before anything else. `priceRule` and `timeRule` are how a claim chooses between the two rules.
+  `priceRule_timeRule_ok`: if both pass at `s`, the drop is open at the time of `s`, nothing changed
+  but 40 bytes of stack, and the price and root found are those of the claim's phase, `priceNow` and
+  `rootNow`. `phaseNow_eq`, `priceNow_eq`, `rootNow_eq`: that phase is `LeanDrop.Math.phaseOf`, the
+  last that has started (`LeanDrop.Math.phaseOf_spec`), its price `LeanDrop.Math.priceAt`, one of the
+  drop's phases' prices (`priceNow_mem`); on a drop of one phase, the drop's own price and root
+  (`priceNow_one`). `phaseRule_not_started`, `phaseRule_stopped`, `priceRule_not_started`,
+  `priceRule_stopped`: before the first phase's start a claim is refused with `errNotStarted` (6003),
+  and at or after the stop with `errStopped` (6004).
+
 The one assumption is that there are 40 bytes of stack to take (for the theorems that run a rule
 forward, more than 40: lean-svm's clock refuses to write at address 0).
 
@@ -518,5 +530,319 @@ theorem ReceiptChecked.before_clock {s t : SvmState} (T : TookClock s t) {n : Na
       T.readBytes (hr.part ABI.accKeyOffset 32 (by decide)) hn
     rw [← e, ← T.readBytes hb hn, ← T.readBytes hd hn, ← T.readBytes hp hn]
     exact ha
+
+/-! ## Phases
+
+A drop sells in one to three phases (`offPhases`). On a drop of one, a claim pays the drop's price and
+checks the drop's allowlist, and asks the time only if the drop has a start or a stop (`windowRule`).
+On a drop of more, it always asks the time (`phaseRule`): before the first phase's start it is
+refused as not started, at or after the stop as stopped, and otherwise it is in the last phase that
+has started (`phaseAt`), whose price it pays and whose allowlist it checks. -/
+
+/-- How many phases the drop whose data is at `d` has, as its byte at `offPhases` says. -/
+def phasesOf (s : SvmState) (d : Ptr) : UInt64 := (s.readU8 (d + offPhases)).toUInt64
+
+/-- The phase a claim at the time of `s` is in, on the drop whose data is at `d`: 1 on a drop of one
+phase; otherwise the last that has started (`phaseAt`). -/
+def phaseNow (s : SvmState) (d : Ptr) : UInt64 :=
+  if phasesOf s d ≤ 1 then 1
+  else phaseAt (phasesOf s d) (s.readU64 (d + offStart)) (s.readU64 (d + offPhase2))
+    (s.readU64 (d + offPhase3)) s.unixTimestamp
+
+/-- **The price a claim at the time of `s` pays for each NFT**: its phase's. -/
+def priceNow (s : SvmState) (d : Ptr) : UInt64 :=
+  if phaseNow s d = 3 then s.readU64 (d + (offPhase3 + 8))
+  else if phaseNow s d = 2 then s.readU64 (d + (offPhase2 + 8))
+  else s.readU64 (d + offPrice)
+
+/-- And where its phase's allowlist's root is, in the drop's data. -/
+def rootNow (s : SvmState) (d : Ptr) : UInt64 :=
+  if phaseNow s d = 3 then offPhase3 + 16
+  else if phaseNow s d = 2 then offPhase2 + 16
+  else offRoot
+
+/-- On a drop of one phase, a claim pays the drop's price and checks its allowlist. -/
+theorem priceNow_one {s : SvmState} {d : Ptr} (h : phasesOf s d ≤ 1) :
+    priceNow s d = s.readU64 (d + offPrice) ∧ rootNow s d = offRoot := by
+  unfold priceNow rootNow phaseNow
+  rw [if_pos h]
+  exact ⟨rfl, rfl⟩
+
+/-- The root's 32 bytes are within the drop's data, whatever the phase. -/
+theorem rootNow_le (s : SvmState) (d : Ptr) : (rootNow s d).toNat + 32 ≤ 560 := by
+  unfold rootNow
+  split
+  · decide
+  · split <;> decide
+
+/-- How a claim finds its price and its allowlist's root: on a drop of one phase, the drop's own; on
+a drop of more, by the time (`phaseRule`). -/
+def priceRule (d : Ptr) (phases : UInt64) : SolanaM (UInt64 × UInt64) :=
+  if phases ≤ 1 then (do let p ← loadU64 d offPrice; pure (p, offRoot)) else phaseRule d phases
+
+/-- And the time, on a drop of one phase: `windowRule`. (On a drop of more, `phaseRule` asked it.) -/
+def timeRule (d : Ptr) (phases : UInt64) : SolanaM Unit :=
+  if phases ≤ 1 then windowRule d else pure ()
+
+/-- `phaseRule`, step by step: 40 bytes of stack were taken, the clock was asked, `windowStep` passed
+on the drop's start and stop and the time of the state it began in, and it gave the price and the
+root of the phase `phaseAt` says, read after the clock was written. -/
+theorem phaseRule_run {d : Ptr} {count : UInt64} {r : UInt64 × UInt64} {s s' : SvmState}
+    (h : phaseRule d count s = .ok r s') (hsp : 40 ≤ s.stackSp.toNat) :
+    s'.stackSp.toNat + 40 = s.stackSp.toNat ∧ TookClock s s' ∧
+      windowStep (s.readU64 (d + offStart)) (s.readU64 (d + offStop)) s.unixTimestamp s' = .ok () s' ∧
+      r = (if phaseAt count (s.readU64 (d + offStart)) (s'.readU64 (d + offPhase2))
+              (s'.readU64 (d + offPhase3)) s.unixTimestamp = 3 then
+            (s'.readU64 (d + (offPhase3 + 8)), offPhase3 + 16)
+          else if phaseAt count (s.readU64 (d + offStart)) (s'.readU64 (d + offPhase2))
+              (s'.readU64 (d + offPhase3)) s.unixTimestamp = 2 then
+            (s'.readU64 (d + (offPhase2 + 8)), offPhase2 + 16)
+          else (s'.readU64 (d + offPrice), offRoot)) := by
+  unfold phaseRule at h
+  obtain ⟨start, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU64_ok h1
+  obtain ⟨stop, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU64_ok h1
+  clear h1
+  obtain ⟨clock, s1, ha, h⟩ := bind_ok h
+  obtain ⟨hb, hsp1, hmem1, hh1⟩ := stackAlloc_ok (k := 40) ha (by decide) rfl hsp
+  have C1 := stackAlloc_clock ha
+  clear ha
+  have hlt := s.stackSp.toNat_lt
+  obtain ⟨rc, s2, hclk, h⟩ := bind_ok h
+  obtain ⟨T, C2, hnow⟩ := getClock_run hclk (by omega)
+  clear hclk
+  obtain ⟨_, s3, hreq, h⟩ := bind_ok h
+  obtain ⟨hrc, rfl⟩ := require_ok' hreq
+  obtain ⟨now, s3, hl, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU64_ok hl
+  clear hl hreq
+  rw [hnow (by simpa using hrc), C1.time] at h
+  obtain ⟨_, s4, hw, h⟩ := bind_ok h
+  have hsame := (windowStep_ok _ _ _ _ _ hw).2.2.2
+  subst s4
+  obtain ⟨x2, s5, hl, h⟩ := bind_ok h
+  obtain ⟨rfl, hs5⟩ := loadU64_ok hl
+  subst s5
+  obtain ⟨x3, s6, hl, h⟩ := bind_ok h
+  obtain ⟨rfl, hs6⟩ := loadU64_ok hl
+  subst s6
+  clear hl
+  have key : r = (if phaseAt count (s.readU64 (d + offStart)) (s2.readU64 (d + offPhase2))
+              (s2.readU64 (d + offPhase3)) s.unixTimestamp = 3 then
+            (s2.readU64 (d + (offPhase3 + 8)), offPhase3 + 16)
+          else if phaseAt count (s.readU64 (d + offStart)) (s2.readU64 (d + offPhase2))
+              (s2.readU64 (d + offPhase3)) s.unixTimestamp = 2 then
+            (s2.readU64 (d + (offPhase2 + 8)), offPhase2 + 16)
+          else (s2.readU64 (d + offPrice), offRoot)) ∧ s2 = s' := by
+    dsimp only at h
+    split at h
+    · next h3 =>
+      obtain ⟨p, s7, hl, h⟩ := bind_ok h
+      obtain ⟨rfl, hs7⟩ := loadU64_ok hl
+      subst s7
+      obtain ⟨rfl, hs⟩ := pure_ok' h
+      exact ⟨by rw [if_pos (by simpa using h3)], hs⟩
+    · next h3 =>
+      split at h
+      · next h2 =>
+        obtain ⟨p, s7, hl, h⟩ := bind_ok h
+        obtain ⟨rfl, hs7⟩ := loadU64_ok hl
+        subst s7
+        obtain ⟨rfl, hs⟩ := pure_ok' h
+        exact ⟨by rw [if_neg (by simpa using h3), if_pos (by simpa using h2)], hs⟩
+      · next h2 =>
+        obtain ⟨p, s7, hl, h⟩ := bind_ok h
+        obtain ⟨rfl, hs7⟩ := loadU64_ok hl
+        subst s7
+        obtain ⟨rfl, hs⟩ := pure_ok' h
+        exact ⟨by rw [if_neg (by simpa using h3), if_neg (by simpa using h2)], hs⟩
+  obtain ⟨hr, rfl⟩ := key
+  have TC : TookClock s s2 := ⟨by rw [T.sp, hsp1]; omega, by rw [T.sp, hsp1]; omega,
+    T.handler.trans hh1, C1.trans C2, fun x hx => (T.frame x (by omega)).trans (by rw [hmem1])⟩
+  exact ⟨by rw [T.sp, hsp1]; exact hb, TC, hw, hr⟩
+
+/-- **The price and the allowlist a claim finds, and the time.** If `priceRule d phases` (with
+`phases` the drop's count, read from `s`) and then `timeRule d phases` pass, from a state `s` with
+40 bytes of stack to take, then: nothing changed but the 40 bytes of stack below the stack pointer
+(`TookClock`); the drop is open at the time of `s` (`LeanDrop.Math.Open`, of its start and stop); and,
+when the drop's 560 bytes are none of those 40 bytes of stack, the price found is the price of the
+claim's phase (`priceNow`) and the root's place its phase's (`rootNow`). -/
+theorem priceRule_timeRule_ok {d : Ptr} {s s1 s2 : SvmState} {price rootOff : UInt64}
+    (hp : priceRule d (phasesOf s d) s = .ok (price, rootOff) s1)
+    (ht : timeRule d (phasesOf s d) s1 = .ok () s2) (hsp : 40 ≤ s.stackSp.toNat) :
+    TookClock s s2 ∧
+      Math.Open (s.readU64 (d + offStart)).toNat (s.readU64 (d + offStop)).toNat
+        s.unixTimestamp.toNat ∧
+      (OffStackOf s 40 d 560 → price = priceNow s d ∧ rootOff = rootNow s d) := by
+  unfold priceRule at hp
+  unfold timeRule at ht
+  by_cases h1 : phasesOf s d ≤ 1
+  · rw [if_pos h1] at hp ht
+    obtain ⟨p, t, hl, hp⟩ := bind_ok hp
+    obtain ⟨rfl, rfl⟩ := loadU64_ok hl
+    obtain ⟨he, rfl⟩ := pure_ok' hp
+    simp only [Prod.mk.injEq] at he
+    obtain ⟨rfl, rfl⟩ := he
+    obtain ⟨hopen, -, T⟩ := windowRule_ok ht hsp
+    obtain ⟨e1, e2⟩ := priceNow_one h1
+    exact ⟨T, hopen, fun _ => ⟨e1.symm, e2.symm⟩⟩
+  · rw [if_neg h1] at hp ht
+    obtain ⟨-, rfl⟩ := pure_ok' ht
+    obtain ⟨-, T, hw, hr⟩ := phaseRule_run hp hsp
+    obtain ⟨hopen, -, -, -⟩ := windowStep_ok _ _ _ _ _ hw
+    refine ⟨T, hopen, fun hoff => ?_⟩
+    have rd : ∀ (o : UInt64), o.toNat + 8 ≤ 560 → s1.readU64 (d + o) = s.readU64 (d + o) :=
+      fun o ho => T.readU64 (hoff.part o 8 ho) (Nat.le_refl _)
+    have e2 : s1.readU64 (d + offPhase2) = s.readU64 (d + offPhase2) := rd _ (by decide)
+    have e3 : s1.readU64 (d + offPhase3) = s.readU64 (d + offPhase3) := rd _ (by decide)
+    have p2 : s1.readU64 (d + (offPhase2 + 8)) = s.readU64 (d + (offPhase2 + 8)) := rd _ (by decide)
+    have p3 : s1.readU64 (d + (offPhase3 + 8)) = s.readU64 (d + (offPhase3 + 8)) := rd _ (by decide)
+    have p1 : s1.readU64 (d + offPrice) = s.readU64 (d + offPrice) := rd _ (by decide)
+    rw [e2, e3, p2, p3, p1] at hr
+    unfold priceNow rootNow phaseNow
+    rw [if_neg h1]
+    split at hr
+    · next h3 => rw [if_pos h3, if_pos h3]; simp only [Prod.mk.injEq] at hr; exact hr
+    · next h3 =>
+      split at hr
+      · next h2 =>
+        rw [if_neg h3, if_pos h2, if_neg h3, if_pos h2]; simp only [Prod.mk.injEq] at hr; exact hr
+      · next h2 =>
+        rw [if_neg h3, if_neg h2, if_neg h3, if_neg h2]; simp only [Prod.mk.injEq] at hr; exact hr
+
+/-! ## The phase a claim is in -/
+
+/-- The phase a claim is in is `LeanDrop.Math.phaseOf` of the drop's count of phases, the starts of
+its phases and the time: on a drop of one phase, 1. -/
+theorem phaseNow_eq (s : SvmState) (d : Ptr) :
+    (phaseNow s d).toNat = Math.phaseOf (phasesOf s d).toNat (s.readU64 (d + offStart)).toNat
+      (s.readU64 (d + offPhase2)).toNat (s.readU64 (d + offPhase3)).toNat s.unixTimestamp.toNat := by
+  unfold phaseNow
+  split
+  · next h =>
+    have h1 : (phasesOf s d).toNat ≤ 1 := UInt64.le_iff_toNat_le.mp h
+    unfold Math.phaseOf
+    rw [if_neg (by omega), if_neg (by omega)]
+    rfl
+  · exact phaseAt_eq _ _ _ _ _
+
+theorem toNat_ne_of_ne {a b : UInt64} (h : a ≠ b) : a.toNat ≠ b.toNat :=
+  fun e => h (UInt64.toNat_inj.mp e)
+
+/-- **The price a claim pays for each NFT is its phase's**: `LeanDrop.Math.priceAt` of the drop's
+phases, prices and the time, which is the price of the last phase that has started
+(`LeanDrop.Math.phaseOf_spec`). -/
+theorem priceNow_eq (s : SvmState) (d : Ptr) :
+    (priceNow s d).toNat = Math.priceAt (phasesOf s d).toNat (s.readU64 (d + offStart)).toNat
+      (s.readU64 (d + offPhase2)).toNat (s.readU64 (d + offPhase3)).toNat
+      (s.readU64 (d + offPrice)).toNat (s.readU64 (d + (offPhase2 + 8))).toNat
+      (s.readU64 (d + (offPhase3 + 8))).toNat s.unixTimestamp.toNat := by
+  unfold priceNow Math.priceAt
+  rw [← phaseNow_eq]
+  by_cases h3 : phaseNow s d = 3
+  · rw [if_pos h3, if_pos (show (phaseNow s d).toNat = 3 by rw [h3]; rfl)]
+  · rw [if_neg h3, if_neg (show ¬ (phaseNow s d).toNat = 3 from toNat_ne_of_ne h3)]
+    by_cases h2 : phaseNow s d = 2
+    · rw [if_pos h2, if_pos (show (phaseNow s d).toNat = 2 by rw [h2]; rfl)]
+    · rw [if_neg h2, if_neg (show ¬ (phaseNow s d).toNat = 2 from toNat_ne_of_ne h2)]
+
+/-- **And the allowlist it is checked against is its phase's**: the root at `offRoot` in phase 1, at
+`offPhase2 + 16` in phase 2 and at `offPhase3 + 16` in phase 3. -/
+theorem rootNow_eq (s : SvmState) (d : Ptr) :
+    rootNow s d = if (phaseNow s d).toNat = 3 then offPhase3 + 16
+      else if (phaseNow s d).toNat = 2 then offPhase2 + 16 else offRoot := by
+  unfold rootNow
+  by_cases h3 : phaseNow s d = 3
+  · rw [if_pos h3, if_pos (show (phaseNow s d).toNat = 3 by rw [h3]; rfl)]
+  · rw [if_neg h3, if_neg (show ¬ (phaseNow s d).toNat = 3 from toNat_ne_of_ne h3)]
+    by_cases h2 : phaseNow s d = 2
+    · rw [if_pos h2, if_pos (show (phaseNow s d).toNat = 2 by rw [h2]; rfl)]
+    · rw [if_neg h2, if_neg (show ¬ (phaseNow s d).toNat = 2 from toNat_ne_of_ne h2)]
+
+/-- So the price a claim pays is one of the drop's phases' prices. -/
+theorem priceNow_mem (s : SvmState) (d : Ptr) :
+    (priceNow s d).toNat ∈ Math.phasePrices (phasesOf s d).toNat (s.readU64 (d + offPrice)).toNat
+      (s.readU64 (d + (offPhase2 + 8))).toNat (s.readU64 (d + (offPhase3 + 8))).toNat := by
+  rw [priceNow_eq]
+  exact Math.priceAt_mem ..
+
+/-! ## The rule of phases, run forward -/
+
+/-- `phaseRule` from a state with more than 40 bytes of stack: after the stack is taken and the clock
+written, in a state `t`, it runs `windowStep` on the drop's start and stop and the time of the state it
+began in; so if that refuses, the rule refuses with the same error. -/
+theorem phaseRule_err {d : Ptr} {count : UInt64} {s : SvmState} (hsp : 40 < s.stackSp.toNat) :
+    ∃ t : SvmState, ∀ e : UInt64,
+      windowStep (s.readU64 (d + offStart)) (s.readU64 (d + offStop)) s.unixTimestamp t = .err e t →
+      phaseRule d count s = .err e t := by
+  obtain ⟨clock, s1, ha⟩ : ∃ p s1, stackAlloc 40 s = .ok p s1 := ⟨_, _, rfl⟩
+  obtain ⟨hb, hsp1, -, -⟩ := stackAlloc_ok (k := 40) ha (by decide) rfl (by omega)
+  have C1 := stackAlloc_clock ha
+  have hlt := s.stackSp.toNat_lt
+  have hclock : (clock == 0) = false := by
+    rw [beq_eq_false_iff_ne]
+    intro h0
+    rw [h0] at hb
+    have : (0 : UInt64).toNat = 0 := rfl
+    omega
+  obtain ⟨s2, hclk⟩ : ∃ s2, getClock clock s1 = .ok 0 s2 := by
+    unfold getClock sysGetClock
+    rw [hclock]
+    exact ⟨_, rfl⟩
+  obtain ⟨-, -, hnow⟩ := getClock_run hclk (by omega)
+  refine ⟨s2, fun e he => ?_⟩
+  unfold phaseRule
+  refine ok_bind (show loadU64 d offStart s = .ok (s.readU64 (d + offStart)) s from rfl) ?_
+  refine ok_bind (show loadU64 d offStop s = .ok (s.readU64 (d + offStop)) s from rfl) ?_
+  refine ok_bind ha ?_
+  refine ok_bind hclk ?_
+  refine ok_bind (show SolanaM.require ((0 : UInt64) == 0) Err.unsupportedSysvar s2 = .ok () s2
+    from rfl) ?_
+  refine ok_bind (show loadU64 clock 32 s2 = .ok (s2.readU64 (clock + 32)) s2 from rfl) ?_
+  rw [hnow rfl, C1.time]
+  simp only [Bind.bind, SolanaM.bind, he]
+
+/-- **On a drop of phases, a claim before the first phase's start is refused**, with
+`errNotStarted` (6003). (On a drop of one phase, `windowRule_not_started`.) -/
+theorem phaseRule_not_started {d : Ptr} {count : UInt64} {s : SvmState}
+    (hsp : 40 < s.stackSp.toNat)
+    (hearly : s.unixTimestamp.toNat < (s.readU64 (d + offStart)).toNat) :
+    ∃ t, phaseRule d count s = .err errNotStarted t := by
+  obtain ⟨t, he⟩ := phaseRule_err (d := d) (count := count) hsp
+  exact ⟨t, he _ (windowStep_not_started _ _ _ t hearly)⟩
+
+/-- **And a claim at or after the stop is refused**, with `errStopped` (6004), on a drop that has
+started. (On a drop of one phase, `windowRule_stopped`.) -/
+theorem phaseRule_stopped {d : Ptr} {count : UInt64} {s : SvmState} (hsp : 40 < s.stackSp.toNat)
+    (hstart : s.readU64 (d + offStart) = 0 ∨
+      (s.readU64 (d + offStart)).toNat ≤ s.unixTimestamp.toNat)
+    (h0 : s.readU64 (d + offStop) ≠ 0)
+    (hlate : (s.readU64 (d + offStop)).toNat ≤ s.unixTimestamp.toNat) :
+    ∃ t, phaseRule d count s = .err errStopped t := by
+  obtain ⟨t, he⟩ := phaseRule_err (d := d) (count := count) hsp
+  exact ⟨t, he _ (windowStep_stopped _ _ _ t hstart h0 hlate)⟩
+
+/-- So a claim on a drop of phases, before the first phase's start, is refused where it looks for its
+price, with `errNotStarted`. -/
+theorem priceRule_not_started {d : Ptr} {phases : UInt64} {s : SvmState} (hph : ¬ phases ≤ 1)
+    (hsp : 40 < s.stackSp.toNat)
+    (hearly : s.unixTimestamp.toNat < (s.readU64 (d + offStart)).toNat) :
+    ∃ t, priceRule d phases s = .err errNotStarted t := by
+  unfold priceRule
+  rw [if_neg hph]
+  exact phaseRule_not_started hsp hearly
+
+/-- And at or after its stop, with `errStopped`. -/
+theorem priceRule_stopped {d : Ptr} {phases : UInt64} {s : SvmState} (hph : ¬ phases ≤ 1)
+    (hsp : 40 < s.stackSp.toNat)
+    (hstart : s.readU64 (d + offStart) = 0 ∨
+      (s.readU64 (d + offStart)).toNat ≤ s.unixTimestamp.toNat)
+    (h0 : s.readU64 (d + offStop) ≠ 0)
+    (hlate : (s.readU64 (d + offStop)).toNat ≤ s.unixTimestamp.toNat) :
+    ∃ t, priceRule d phases s = .err errStopped t := by
+  unfold priceRule
+  rw [if_neg hph]
+  exact phaseRule_stopped hsp hstart h0 hlate
 
 end LeanDrop.VerifyWindow
