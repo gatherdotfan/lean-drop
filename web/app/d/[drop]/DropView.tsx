@@ -499,7 +499,7 @@ export function DropView() {
               <>
                 <p>
                   Random pictures are proven only in part. What is proven: the pictures are loaded once, in order, and add up to
-                  the supply; each draw picks one of the drop's pictures that has some left; no mint goes through until every
+                  the supply; each draw picks one of the drop’s pictures that has some left; no mint goes through until every
                   picture is loaded, or beside another program. Most of the theorems about a whole mint are still only about drops
                   of one picture. The <a href={REPOSITORY}>repository</a> says exactly what is proven and what is tested instead.
                 </p>
