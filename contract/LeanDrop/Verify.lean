@@ -34,6 +34,12 @@ of them: they take the definitions the program is compiled from and step through
   with a stop and at or past it. That is `Math.Over`. `handBackStep_not_over`: of a drop that is not,
   it is refused, with `errNotOver`. `handBackStep_succeeds`: of one that is, it is not refused, so the
   check passes exactly when `Math.Over` holds (`handBackStep_succeeds_iff`).
+* `splitStep_ok`: the treasuries a drop opens with are a split of the model's (`Math.Split`): one to
+  four, each with a share of at least one percent, the shares adding up to 100. `splitStep_succeeds`:
+  every such split is accepted. `shareOf_toNat`: what the program works out as a treasury's share of
+  the price is the share rounded down, exactly, with nothing wrapped (`Math.cut`); `shareOf_le`: it is
+  no more than the price. `split_amounts`: and what a claim leaves the first treasury is `Math.rest`,
+  so that the four add up to the price (`Math.split_adds_up`).
 * `over_mints_no_more`: on a drop that passed that check, a claim at that time or any later one is
   refused: by `claimStep`, for the drop being sold out, or by `windowStep`, for the time. So no claim
   passes both (`over_no_claim_passes`): a drop whose collection can be handed back mints no more.
@@ -242,6 +248,149 @@ theorem receiptStep_succeeds (count limit : UInt64) (s : SvmState)
   refine ⟨count + 1, ?_⟩
   unfold receiptStep
   simp only [Bind.bind, SolanaM.bind, SolanaM.require, hltU, ite_true, SolanaM.pure, Pure.pure]
+
+/-! ## The price, split -/
+
+/-- **A share of the price, as the program works it out, is the share of it rounded down, exactly.**
+`shareOf price share` is `price / 100 * share + price % 100 * share / 100` in 64 bits; for a share of
+at most 100 percent nothing in it wraps, and it is `price * share / 100` as natural numbers
+(`Math.cut`). -/
+theorem shareOf_toNat (price share : UInt64) (h : share.toNat ≤ 100) :
+    (shareOf price share).toNat = Math.cut price.toNat share.toNat := by
+  unfold shareOf Math.cut
+  have hp := price.toNat_lt
+  have e100 : (100 : UInt64).toNat = 100 := rfl
+  have hq : (price / 100).toNat = price.toNat / 100 := by rw [UInt64.toNat_div, e100]
+  have hr : (price % 100).toNat = price.toNat % 100 := by rw [UInt64.toNat_mod, e100]
+  -- the two products, as natural numbers
+  have hQ : (price / 100 * share).toNat = price.toNat / 100 * share.toNat := by
+    rw [UInt64.toNat_mul, hq]
+    apply Nat.mod_eq_of_lt
+    have : price.toNat / 100 * share.toNat ≤ price.toNat / 100 * 100 := Nat.mul_le_mul_left _ h
+    omega
+  have hR : (price % 100 * share).toNat = price.toNat % 100 * share.toNat := by
+    rw [UInt64.toNat_mul, hr]
+    apply Nat.mod_eq_of_lt
+    have : price.toNat % 100 * share.toNat ≤ 99 * 100 :=
+      Nat.mul_le_mul (by omega) h
+    omega
+  have hR' : (price % 100 * share / 100).toNat = price.toNat % 100 * share.toNat / 100 := by
+    rw [UInt64.toNat_div, hR, e100]
+  -- `price * share` is `100 * (price / 100) * share + price % 100 * share`
+  have hsplit : price.toNat * share.toNat
+      = 100 * (price.toNat / 100 * share.toNat) + price.toNat % 100 * share.toNat := by
+    conv => lhs; rw [← Nat.div_add_mod price.toNat 100]
+    rw [Nat.add_mul, Nat.mul_assoc]
+  have hb1 : price.toNat / 100 * share.toNat ≤ price.toNat / 100 * 100 := Nat.mul_le_mul_left _ h
+  have hb2 : price.toNat % 100 * share.toNat ≤ 99 * 100 := Nat.mul_le_mul (by omega) h
+  have hb3 : price.toNat * share.toNat ≤ price.toNat * 100 := Nat.mul_le_mul_left _ h
+  rw [UInt64.toNat_add, hQ, hR']
+  rw [hsplit] at hb3 ⊢
+  omega
+
+/-- And so a share of at most 100 percent is no more than the price. -/
+theorem shareOf_le (price share : UInt64) (h : share.toNat ≤ 100) :
+    (shareOf price share).toNat ≤ price.toNat := by
+  rw [shareOf_toNat price share h]
+  unfold Math.cut
+  exact Nat.div_le_of_le_mul (by rw [Nat.mul_comm 100]; exact Nat.mul_le_mul_left _ h)
+
+/-- **A split an opening accepts is one of `Math.Split`.** The program's check (`splitStep`) of a count
+and four shares, each a byte as an opening reads them: if it passes, they are a split of the model's,
+read as unbounded numbers: nothing wrapped in the sum of the shares, each below 256. -/
+theorem splitStep_ok (count s1 s2 s3 s4 : UInt64) (s s' : SvmState)
+    (h1 : s1.toNat < 256) (h2 : s2.toNat < 256) (h3 : s3.toNat < 256)
+    (h4 : s4.toNat < 256) (h : splitStep count s1 s2 s3 s4 s = .ok () s') :
+    Math.Split count.toNat s1.toNat s2.toNat s3.toNat s4.toNat ∧ s' = s := by
+  unfold splitStep at h
+  obtain ⟨_, s1', k1, hA⟩ := bind_ok h
+  clear h
+  obtain ⟨hcount, rfl⟩ := require_ok k1
+  obtain ⟨_, s2', k2, hB⟩ := bind_ok hA
+  clear hA
+  obtain ⟨hshares, rfl⟩ := require_ok k2
+  obtain ⟨hsum, rfl⟩ := require_ok hB
+  refine ⟨?_, rfl⟩
+  simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hcount hshares hsum
+  have l : ∀ a b : UInt64, a ≤ b ↔ a.toNat ≤ b.toNat := fun a b => UInt64.le_iff_toNat_le
+  have e1 : (1 : UInt64).toNat = 1 := rfl
+  have e2 : (2 : UInt64).toNat = 2 := rfl
+  have e3 : (3 : UInt64).toNat = 3 := rfl
+  have e4 : (4 : UInt64).toNat = 4 := rfl
+  have hsumN : s1.toNat + s2.toNat + s3.toNat + s4.toNat = 100 := by
+    have := congrArg UInt64.toNat hsum
+    rw [UInt64.toNat_add, UInt64.toNat_add, UInt64.toNat_add] at this
+    have e100 : (100 : UInt64).toNat = 100 := rfl
+    rw [e100] at this
+    omega
+  simp only [decide_eq_decide] at hshares
+  obtain ⟨⟨⟨ha, hb⟩, hc'⟩, hd⟩ := hshares
+  rw [ge_iff_le, ge_iff_le, l, l, e1, e2] at hb
+  rw [ge_iff_le, ge_iff_le, l, l, e1, e3] at hc'
+  rw [ge_iff_le, ge_iff_le, l, l, e1, e4] at hd
+  rw [ge_iff_le, l, e1] at ha
+  obtain ⟨hlo, hhi⟩ := hcount
+  rw [ge_iff_le, l, e1] at hlo
+  rw [l] at hhi
+  exact ⟨hlo, hhi, ha, hb, hc', hd, hsumN⟩
+
+/-- And it accepts every split of the model's. -/
+theorem splitStep_succeeds (count s1 s2 s3 s4 : UInt64) (s : SvmState)
+    (h : Math.Split count.toNat s1.toNat s2.toNat s3.toNat s4.toNat) :
+    splitStep count s1 s2 s3 s4 s = .ok () s := by
+  obtain ⟨hlo, hhi, ha, hb, hc, hd, hsum⟩ := h
+  have l : ∀ a b : UInt64, a ≤ b ↔ a.toNat ≤ b.toNat := fun a b => UInt64.le_iff_toNat_le
+  have e1 : (1 : UInt64).toNat = 1 := rfl
+  have e2 : (2 : UInt64).toNat = 2 := rfl
+  have e3 : (3 : UInt64).toNat = 3 := rfl
+  have e4 : (4 : UInt64).toNat = 4 := rfl
+  have c1 : (count >= 1 && count <= maxTreasuries) = true := by
+    simp only [Bool.and_eq_true, decide_eq_true_eq, ge_iff_le, l, e1]
+    exact ⟨hlo, hhi⟩
+  have c2 : (s1 >= 1 && (s2 >= 1) == (count >= 2) && (s3 >= 1) == (count >= 3) &&
+      (s4 >= 1) == (count >= 4)) = true := by
+    simp only [Bool.and_eq_true, decide_eq_true_eq, ge_iff_le, l, e1, e2, e3, e4, beq_iff_eq,
+      decide_eq_decide]
+    exact ⟨⟨⟨ha, hb⟩, hc⟩, hd⟩
+  have c3 : (s1 + s2 + s3 + s4 == 100) = true := by
+    simp only [beq_iff_eq]
+    apply UInt64.toNat_inj.mp
+    rw [UInt64.toNat_add, UInt64.toNat_add, UInt64.toNat_add]
+    have e100 : (100 : UInt64).toNat = 100 := rfl
+    rw [e100]
+    omega
+  unfold splitStep
+  simp only [Bind.bind, SolanaM.bind, SolanaM.require, c1, c2, c3, ite_true, SolanaM.pure]
+
+/-- **What a claim pays each treasury, as the program works it out, is the model's.** Of the price and
+three shares of a split (`Math.Split`), the program's `shareOf` for each of the second, third and
+fourth is `Math.cut`, and what it leaves the first, `price - a2 - a3 - a4` in 64 bits, is `Math.rest`:
+nothing wraps. With `Math.split_adds_up` the four add up to the price. -/
+theorem split_amounts {count s1 s2 s3 s4 : UInt64} (price : UInt64)
+    (h : Math.Split count.toNat s1.toNat s2.toNat s3.toNat s4.toNat) :
+    (shareOf price s2).toNat = Math.cut price.toNat s2.toNat ∧
+    (shareOf price s3).toNat = Math.cut price.toNat s3.toNat ∧
+    (shareOf price s4).toNat = Math.cut price.toNat s4.toNat ∧
+    (price - shareOf price s2 - shareOf price s3 - shareOf price s4).toNat
+      = Math.rest price.toNat s2.toNat s3.toNat s4.toNat := by
+  have hle := Math.cuts_le h price.toNat
+  obtain ⟨-, -, -, -, -, -, hsum⟩ := h
+  have e2 := shareOf_toNat price s2 (by omega)
+  have e3 := shareOf_toNat price s3 (by omega)
+  have e4 := shareOf_toNat price s4 (by omega)
+  refine ⟨e2, e3, e4, ?_⟩
+  unfold Math.rest
+  rw [UInt64.toNat_sub_of_le, UInt64.toNat_sub_of_le, UInt64.toNat_sub_of_le, e2, e3, e4]
+  · rw [UInt64.le_iff_toNat_le, e2]; omega
+  · rw [UInt64.le_iff_toNat_le, UInt64.toNat_sub_of_le, e2, e3]
+    · omega
+    · rw [UInt64.le_iff_toNat_le, e2]; omega
+  · rw [UInt64.le_iff_toNat_le, UInt64.toNat_sub_of_le, UInt64.toNat_sub_of_le, e2, e3, e4]
+    · omega
+    · rw [UInt64.le_iff_toNat_le, e2]; omega
+    · rw [UInt64.le_iff_toNat_le, UInt64.toNat_sub_of_le, e2, e3]
+      · omega
+      · rw [UInt64.le_iff_toNat_le, e2]; omega
 
 /-! ## A time to start and a time to stop -/
 

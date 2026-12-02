@@ -115,7 +115,7 @@ The name is the drop's name prefix and `number` in decimal, the URI its URI pref
 the collection's as they are in `t`. (The two together are no more than 205 bytes.) Nothing is assumed
 of the program called: this is for every `cpiHandler`. -/
 theorem mint_leaves_the_nft {c : ClaimAccounts} {number : UInt64} {t s' : SvmState}
-    {name uri : List UInt8} (h : mint c number t = .ok () s') (L : Layout t c)
+    {name uri : List UInt8} {sp : Splits} (h : mint c number t = .ok () s') (L : Layout t c sp)
     (hroom : 880 ≤ t.stackSp.toNat) (hstack : t.stackSp.toNat ≤ c.buyer.toNat)
     (hl : Lengths t (AccountView.dataPtr c.drop))
     (hname : name = t.readBytes (AccountView.dataPtr c.drop + offName)
@@ -143,7 +143,7 @@ theorem mint_leaves_the_nft {c : ClaimAccounts} {number : UInt64} {t s' : SvmSta
     simp only [createV1, List.length_append, List.length_cons, List.length_nil, le32] at this
     omega
   -- the accounts are in `u` as they were in `t`
-  have Lu : Layout u c := L.of_frame fun x hx => hupu x (by omega)
+  have Lu : Layout u c sp := L.of_frame fun x hx => hupu x (by omega)
   have m1 := Lu.drop
   have m2 := Lu.auth
   have m3 := Lu.treasury
@@ -222,13 +222,14 @@ theorem mint_leaves_the_nft {c : ClaimAccounts} {number : UInt64} {t s' : SvmSta
 
 /-! ## A claim -/
 
-/-- A claim that does not call the System program: there is no one to pay, because the drop is free
-or the treasury is the buyer, and there are no lamports at the new asset's address to sweep. The price
-is the one the drop records, and the lamports are the asset's, in the state the claim begins in.
-(`LeanDrop.VerifyFrame.payAndMint_unpaid_eq_mint`: such a claim's `payAndMint` is the minting
-alone.) -/
-def NoTransfer (s : SvmState) (c : ClaimAccounts) : Prop :=
-  (s.readU64 (AccountView.dataPtr c.drop + offPrice) = 0 ∨ c.treasury = c.buyer) ∧
+/-- A claim that does not call the System program: there is no one to pay, because each of the drop's
+treasuries (`sp`, beside the first) is the buyer or is owed nothing (`paidAll` is 0: the drop is free,
+or it has one treasury and that is the buyer), and there are no lamports at the new asset's address to
+sweep. The price is the one the drop records, and the shares and the lamports are as they are in the
+state the claim begins in. (`LeanDrop.VerifyFrame.payAndMint_unpaid_eq_mint`: such a claim's
+`payAndMint` is the minting alone.) -/
+def NoTransfer (s : SvmState) (c : ClaimAccounts) (sp : Splits) : Prop :=
+  paidAll s c sp (s.readU64 (AccountView.dataPtr c.drop + offPrice)) = 0 ∧
     s.readU64 (c.asset + ABI.accLamportsOffset) = 0
 
 /-- **The NFT a claim leaves, whatever Metaplex Core does.** On the machine a claim runs on
@@ -256,9 +257,9 @@ does not call it (`NoTransfer`: no one to pay and nothing to sweep). See the hea
 a claim that calls an arbitrary System program even once is not covered, in lean-svm's machine. -/
 theorem claim_leaves_the_nft (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : UInt64)
     (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
-    ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧
-      (Setting s c → Lengths s (AccountView.dataPtr c.drop) →
-        (SystemModelled s ∨ NoTransfer s c) →
+    ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧ ∀ sp : Splits, SplitChecked s c sp →
+      (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) →
+        (SystemModelled s ∨ NoTransfer s c sp) →
         IsCore s' (AccountView.ownerPtr c.asset) ∧
         (s'.readU64 (c.asset + ABI.accDataLenOffset)).toNat
           = 75 + (nftName s (AccountView.dataPtr c.drop)).length
@@ -269,11 +270,11 @@ theorem claim_leaves_the_nft (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr
           = assetV1 (s.readBytes (AccountView.keyPtr c.buyer) 32)
               (s.readBytes (AccountView.keyPtr c.collection) 32)
               (nftName s (AccountView.dataPtr c.drop)) (nftUri s (AccountView.dataPtr c.drop))) := by
-  obtain ⟨c, hc, t, s3, number, hpm, hnum, hrun⟩ :=
-    claim_around_its_calls a0 n progId ixPtr ixLen s s' h
-  refine ⟨c, hc, fun hs hl hm => ?_⟩
-  obtain ⟨Lt, hroom, hstack, hlt', wh, hup, -, hafter⟩ := hrun hs hl
-  have L := layout hc hs
+  obtain ⟨c, hc, hrun⟩ := claim_around_its_calls a0 n progId ixPtr ixLen s s' h
+  refine ⟨c, hc, fun sp hsp hs hl hm => ?_⟩
+  obtain ⟨t, s3, number, hpm, hnum, Lt, hroom, hstack, hlt', wh, hup, -, hafter, -⟩ :=
+    hrun sp hsp hs hl
+  have L := layout hc hsp hs
   have l1 := L.drop
   have l2 := L.auth
   have l3 := L.treasury
@@ -284,31 +285,53 @@ theorem claim_leaves_the_nft (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr
   have l8 := L.top
   have hlt := c.auth.toNat_lt
   have hd := dataPtr_toNat (A := c.drop) (by omega)
-  -- the payment and the sweep, if there are any, change only the lamports of three accounts
+  -- the payments and the sweep, if there are any, change only the lamports of six accounts
   obtain ⟨t0, hmint, hsp1, hsp2, hpre⟩ : ∃ t0 : SvmState, mint c number t0 = .ok () s3 ∧
-      t0.stackSp.toNat ≤ t.stackSp.toNat ∧ t.stackSp.toNat ≤ t0.stackSp.toNat + 400 ∧
+      t0.stackSp.toNat ≤ t.stackSp.toNat ∧ t.stackSp.toNat ≤ t0.stackSp.toNat + 1000 ∧
       ∀ x : UInt64, c.buyer.toNat ≤ x.toNat →
         (x.toNat < c.buyer.toNat + 72 ∨ c.buyer.toNat + 80 ≤ x.toNat) →
         (x.toNat < c.treasury.toNat + 72 ∨ c.treasury.toNat + 80 ≤ x.toNat) →
+        (x.toNat < sp.t2.toNat + 72 ∨ sp.t2.toNat + 80 ≤ x.toNat) →
+        (x.toNat < sp.t3.toNat + 72 ∨ sp.t3.toNat + 80 ≤ x.toNat) →
+        (x.toNat < sp.t4.toNat + 72 ∨ sp.t4.toNat + 80 ≤ x.toNat) →
         (x.toNat < c.asset.toNat + 72 ∨ c.asset.toNat + 80 ≤ x.toNat) → t0.mem x = s.mem x := by
     rcases hm with hmodel | ⟨hfree, hnone⟩
-    · obtain ⟨t0, hmint, hsp1, hsp2, -, hfr⟩ := payAndMint_to_mint hpm Lt (by omega) hstack
+    · obtain ⟨t0, hmint, hsp1, hsp2, -, -, hfr⟩ := payAndMint_to_mint hpm Lt (by omega) hstack
         (isSystem_of_frame hc.system (by omega) fun y hy _ => hup y (by omega))
         (hmodel.of_handler wh)
       exact ⟨t0, hmint, hsp1, hsp2,
-        fun x hx h1 h2 h3 => (hfr x (by omega) h1 h2 h3).trans (hup x hx)⟩
+        fun x hx g1 g2 g3 g4 g5 g6 => (hfr x (by omega) g1 g2 g3 g4 g5 g6).trans (hup x hx)⟩
     · have hnone' : t.readU64 (c.asset + ABI.accLamportsOffset) = 0 := by
         rw [← hnone]
         exact lamports_congr (by omega) fun y hy _ => hup y (by omega)
-      have hcond : (s.readU64 (AccountView.dataPtr c.drop + offPrice) != 0
-          && c.treasury != c.buyer) = false := by
-        rcases hfree with h0 | h0 <;> simp [h0]
-      rw [payAndMint_unpaid_eq_mint hcond hnone'] at hpm
-      exact ⟨t, hpm, Nat.le_refl _, by omega, fun x hx _ _ _ => hup x hx⟩
+      have hfree' : paidAll t c sp (s.readU64 (AccountView.dataPtr c.drop + offPrice)) = 0 := by
+        rw [(VerifyPayment.cuts_of_frame L hup _).2.2.2.2]; exact hfree
+      rw [payAndMint_unpaid_eq_mint hfree' hnone'] at hpm
+      exact ⟨t, hpm, Nat.le_refl _, by omega, fun x hx _ _ _ _ _ _ => hup x hx⟩
   -- so the accounts are laid out as they were, and the drop's data is as it was
-  have Lt0 : Layout t0 c := VerifyCore.Layout.of_lamports L hpre
-  have hdrop : ∀ x : UInt64, c.drop.toNat + 88 ≤ x.toNat → x.toNat < c.drop.toNat + 440 →
-      t0.mem x = s.mem x := fun x h1 h2 => hpre x (by omega) (by omega) (by omega) (by omega)
+  have Lt0 := VerifyCore.Layout.of_lamports L hpre
+  have far : ∀ A ∈ [sp.t2, sp.t3, sp.t4], ∀ x : UInt64, c.buyer.toNat ≤ x.toNat →
+      x.toNat < c.coreProg.toNat + (s.readU64 (c.coreProg + ABI.accDataLenOffset)).toNat + 10336 →
+      (x.toNat < c.buyer.toNat + 72 ∨ c.buyer.toNat + 80 ≤ x.toNat) →
+      (x.toNat < A.toNat + 72 ∨ A.toNat + 80 ≤ x.toNat) := by
+    intro A hA x hx0 hx hxb
+    by_cases e : A.toNat = c.buyer.toNat
+    · rw [e]; exact hxb
+    · have m2 := L.t2
+      have m3 := L.t3
+      have m4 := L.t4
+      simp only [List.mem_cons, List.mem_nil_iff, or_false] at hA
+      rcases hA with rfl | rfl | rfl <;> omega
+  have hpre8 : ∀ x : UInt64, c.buyer.toNat ≤ x.toNat →
+      x.toNat < c.coreProg.toNat + (s.readU64 (c.coreProg + ABI.accDataLenOffset)).toNat + 10336 →
+      (x.toNat < c.buyer.toNat + 72 ∨ c.buyer.toNat + 80 ≤ x.toNat) →
+      (x.toNat < c.treasury.toNat + 72 ∨ c.treasury.toNat + 80 ≤ x.toNat) →
+      (x.toNat < c.asset.toNat + 72 ∨ c.asset.toNat + 80 ≤ x.toNat) → t0.mem x = s.mem x :=
+    fun x hx hx' g1 g2 g6 => hpre x hx g1 g2 (far _ (by simp) x hx hx' g1)
+      (far _ (by simp) x hx hx' g1) (far _ (by simp) x hx hx' g1) g6
+  have hdrop : ∀ x : UInt64, c.drop.toNat + 88 ≤ x.toNat → x.toNat < c.drop.toNat + 648 →
+      t0.mem x = s.mem x := fun x h1 h2 => hpre8 x (by omega) (by omega) (by omega) (by omega)
+        (by omega)
   have e9 : (AccountView.dataPtr c.drop + offNameLen).toNat = c.drop.toNat + 97 := by
     show (c.drop + 88 + 9).toNat = _; aw
   have e10 : (AccountView.dataPtr c.drop + offUriLen).toNat = c.drop.toNat + 98 := by
@@ -345,11 +368,13 @@ theorem claim_leaves_the_nft (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr
   have kb : t0.readBytes (AccountView.keyPtr c.buyer) 32
       = s.readBytes (AccountView.keyPtr c.buyer) 32 :=
     readBytes_eq_of_mem_eq (a := c.buyer + 8) (by aw) fun x h1 h2 =>
-      hpre x (by revert h1; aw) (by revert h1 h2; aw) (by revert h1 h2; aw) (by revert h1 h2; aw)
+      hpre8 x (by revert h1; aw) (by revert h1 h2; aw) (by revert h1 h2; aw) (by revert h1 h2; aw)
+        (by revert h1 h2; aw)
   have kc : t0.readBytes (AccountView.keyPtr c.collection) 32
       = s.readBytes (AccountView.keyPtr c.collection) 32 :=
     readBytes_eq_of_mem_eq (a := c.collection + 8) (by aw) fun x h1 h2 =>
-      hpre x (by revert h1; aw) (by revert h1 h2; aw) (by revert h1 h2; aw) (by revert h1 h2; aw)
+      hpre8 x (by revert h1; aw) (by revert h1 h2; aw) (by revert h1 h2; aw) (by revert h1 h2; aw)
+        (by revert h1 h2; aw)
   rw [kb, kc] at mdata
   -- after the check a claim writes the drop's two counts and the receipt's, and the asset's account
   -- is neither
@@ -378,8 +403,8 @@ number. -/
 theorem claim_leaves_an_nft_of_the_drop (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
     (ixLen : UInt64) (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧ c.buyer = a0 ∧ Signed s c.buyer ∧
-      (Setting s c → Lengths s (AccountView.dataPtr c.drop) →
-        (SystemModelled s ∨ NoTransfer s c) →
+      ∀ sp : Splits, SplitChecked s c sp → (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) →
+        (SystemModelled s ∨ NoTransfer s c sp) →
         IsCore s' (AccountView.ownerPtr c.asset) ∧
         (s'.readU64 (c.asset + ABI.accDataLenOffset)).toNat
           = 75 + (nftName s (AccountView.dataPtr c.drop)).length
@@ -391,8 +416,8 @@ theorem claim_leaves_an_nft_of_the_drop (a0 : AccountView) (n : UInt64) (progId 
               (s.readBytes (AccountView.dataPtr c.drop + offCollection) 32)
               (nftName s (AccountView.dataPtr c.drop)) (nftUri s (AccountView.dataPtr c.drop))) := by
   obtain ⟨c, hc, k⟩ := claim_leaves_the_nft a0 n progId ixPtr ixLen s s' h
-  refine ⟨c, hc, hc.buyer.1, hc.signed, fun hs hl hm => ?_⟩
+  refine ⟨c, hc, hc.buyer.1, hc.signed, fun sp hsp hs hl hm => ?_⟩
   rw [sameKey_bytes hc.collection_recorded]
-  exact k hs hl hm
+  exact k sp hsp hs hl hm
 
 end LeanDrop.VerifyNft

@@ -34,6 +34,7 @@ import {
   openDropInstructions,
   programError,
   receiptAddress,
+  splitOf,
 } from '../lib/lean-drop';
 
 const mode = process.argv[2];
@@ -240,6 +241,48 @@ async function main() {
     const err = programError(e);
     check('its collection cannot be taken back while it runs', err?.code === 6005, err ? `error ${err.code}` : String(e).slice(0, 200));
   }
+
+  // ---- a drop of three whose price is split: 70 and 30 percent, then a price that does not divide
+  const partner = await generateKeyPairSigner();
+  await client.sendTransaction([getTransferSolInstruction({ source: payer, destination: partner.address, amount: lamports(10_000_000n) })]);
+  const splitKey = await generateKeyPairSigner();
+  await client.sendTransaction(
+    await openDropInstructions({
+      program,
+      drop: splitKey,
+      payer,
+      treasury: treasury.address,
+      others: [{ address: partner.address, share: 30 }],
+      creator: payer.address,
+      cap: 3n,
+      price: 1_000_001n,
+      namePrefix: 'Split #',
+      uriPrefix: 'https://example.com/split/',
+      collectionName: 'Split',
+      collectionUri: 'https://example.com/split/collection.json',
+      dropRent,
+    }),
+  );
+  const splitDrop = splitKey.address;
+  let splitState = await readDrop(splitDrop);
+  check(
+    'a drop opens with its price split 70 and 30 percent, and reads back so',
+    splitState.treasuryShare === 70 && splitState.others.length === 1 && splitState.others[0]?.address === partner.address && splitState.others[0]?.share === 30,
+  );
+  const shares = splitOf(splitState);
+  const firstBefore = (await data(treasury.address))!.lamports;
+  const secondBefore = (await data(partner.address))!.lamports;
+  const splitAsset = await generateKeyPairSigner();
+  await client.sendTransaction(await claimInstructions({ program, drop: splitDrop, state: splitState, buyer, asset: splitAsset }));
+  const firstGot = (await data(treasury.address))!.lamports - firstBefore;
+  const secondGot = (await data(partner.address))!.lamports - secondBefore;
+  check(
+    'a claim pays 1,000,001 lamports as 700,001 and 300,000, as the library works it out',
+    firstGot === 700_001n && secondGot === 300_000n && shares[0]?.amount === firstGot && shares[1]?.amount === secondGot,
+    `${firstGot} and ${secondGot}`,
+  );
+  splitState = await readDrop(splitDrop);
+  check('and the drop counts the whole price', splitState.collected === 1_000_001n && splitState.minted === 1n);
 
   console.log(`\n${passed} passed, ${failed} failed`);
   if (mode === 'devnet') {

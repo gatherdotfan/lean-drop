@@ -71,7 +71,7 @@ state's `cpiHandler` to the memory and to the call as `decodeCpiInvocation` read
   stack pointer up is as it was in `s`; for an opening, every such byte but those the sweep of the
   collection's address could change (`BeforeCore`);
 * `mem'` is tied to the state `s'` the instruction ended in: for a handing back it is `s'`'s memory;
-  for an opening `s'` differs from it only in the 352 bytes of the drop's data, which the opening
+  for an opening `s'` differs from it only in the 560 bytes of the drop's data, which the opening
   writes after the call.
 
 So the memory an instruction ends with is that one application's answer, `s.cpiHandler mem inv`,
@@ -1057,7 +1057,7 @@ call to Core (`coreCreateCollectionSigned`, from `t` to `t'`) with
   and of its royalty, as they were in `s`;
 * the memory `BeforeCore`.
 
-And from `t'` to the end it wrote only the 352 bytes of the drop's data. -/
+And from `t'` to the end it wrote only the 560 bytes of the drop's data. -/
 theorem openDrop_to_its_call (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64)
     (s s' : SvmState) (h : openDrop a0 progId ixPtr ixLen s = .ok () s') :
     ∃ o : OpenArgs, OpenChecked s a0 progId ixPtr ixLen o ∧
@@ -1076,7 +1076,7 @@ theorem openDrop_to_its_call (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UI
           dataLen.toNat ≤ 349 ∧
           BeforeCore s o t.mem ∧
           (∀ x : UInt64, (x.toNat < (AccountView.dataPtr o.drop).toNat ∨
-            (AccountView.dataPtr o.drop).toNat + 352 ≤ x.toNat) → s'.mem x = t'.mem x)) := by
+            (AccountView.dataPtr o.drop).toNat + 560 ≤ x.toNat) → s'.mem x = t'.mem x)) := by
   unfold openDrop at h
   obtain ⟨o, s1, h1, h⟩ := bind_ok h
   obtain ⟨rfl, ho⟩ := openChecks_ok _ _ _ _ _ _ _ h1
@@ -1134,6 +1134,7 @@ theorem openDrop_to_its_call (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UI
   clear hplain h1
   -- the writes to the drop's account
   obtain ⟨_, c1, hc1, h⟩ := bind_ok h
+  obtain ⟨_, cs, hcs, h⟩ := bind_ok h
   obtain ⟨_, c2, hc2, h⟩ := bind_ok h
   obtain ⟨_, cr, hcr, h⟩ := bind_ok h
   obtain ⟨_, c3, hc3, h⟩ := bind_ok h
@@ -1153,19 +1154,23 @@ theorem openDrop_to_its_call (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UI
   have hlow := hs.low
   have hnl := ho.name_fits
   have hul := ho.uri_fits
-  -- from the call to the end, only the drop's 352 bytes are written
+  -- from the call to the end, only the drop's 560 bytes are written
   have hafter : ∀ x : UInt64, (x.toNat < (AccountView.dataPtr o.drop).toNat ∨
-      (AccountView.dataPtr o.drop).toNat + 352 ≤ x.toNat) → s'.mem x = t.mem x := by
+      (AccountView.dataPtr o.drop).toNat + 560 ≤ x.toNat) → s'.mem x = t.mem x := by
     have hdn := dataPtr_toNat (A := o.drop) (by omega)
     clear hcall hauth hcoll hsweep ha hcd ha2 w0 w1 w2 w3 w4
     generalize AccountView.dataPtr o.drop = d at *
-    have hd352 : d.toNat + 352 ≤ 2 ^ 64 := by omega
+    have hd352 : d.toNat + 560 ≤ 2 ^ 64 := by omega
     have e48 : (d + offTreasury).toNat = d.toNat + 48 := by show (d + 48).toNat = _; aw
     have e288 : (d + offCreator).toNat = d.toNat + 288 := by show (d + 288).toNat = _; aw
     have e320 : (d + offRoot).toNat = d.toNat + 320 := by show (d + 320).toNat = _; aw
     have e80 : (d + offCollection).toNat = d.toNat + 80 := by show (d + 80).toNat = _; aw
     have e112 : (d + offName).toNat = d.toNat + 112 := by show (d + 112).toNat = _; aw
     have e144 : (d + offUri).toNat = d.toNat + 144 := by show (d + 144).toNat = _; aw
+    have e352 : (d + offTreasury2).toNat = d.toNat + 352 := by show (d + 352).toNat = _; aw
+    have e101 : (101 : UInt64).toNat = 101 := rfl
+    have CS := memcpy_touch hcs (by rw [e352, e101]; omega)
+    rw [e352, e101] at CS
     obtain ⟨C1, -⟩ := VerifyAllowlist.pubkeyCopy_run hc1 (by omega)
     obtain ⟨C2, -⟩ := VerifyAllowlist.pubkeyCopy_run hc2 (by omega)
     obtain ⟨CR, -⟩ := VerifyAllowlist.pubkeyCopy_run hcr (by omega)
@@ -1178,11 +1183,12 @@ theorem openDrop_to_its_call (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UI
     rw [e80] at C3
     rw [e112] at M1
     rw [e144] at M2
-    have W : Touch t c5 d.toNat (d.toNat + 352) :=
-      (((((C1.mono (by omega) (by omega)).trans (C2.mono (by omega) (by omega))).trans
+    have W : Touch t c5 d.toNat (d.toNat + 560) :=
+      ((((((C1.mono (by omega) (by omega)).trans (CS.mono (by omega) (by omega))).trans
+        (C2.mono (by omega) (by omega))).trans
         (CR.mono (by omega) (by omega))).trans (C3.mono (by omega) (by omega))).trans
         (M1.mono (by omega) (by omega))).trans (M2.mono (by omega) (by omega))
-    have S1 : Touch c5 d3 d.toNat (d.toNat + 352) :=
+    have S1 : Touch c5 d3 d.toNat (d.toNat + 560) :=
       (((((storeU8_touch hb1 (by show _ ≤ (d + 8).toNat; aw) (by show (d + 8).toNat + 1 ≤ _; aw)).trans
         (storeU8_touch hb2 (by show _ ≤ (d + 9).toNat; aw) (by show (d + 9).toNat + 1 ≤ _; aw))).trans
         (storeU8_touch hb3 (by show _ ≤ (d + 10).toNat; aw)
@@ -1193,7 +1199,7 @@ theorem openDrop_to_its_call (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UI
           (by omega))).trans
         (storeU64_touch hB (by show _ ≤ (d + 280).toNat; aw) (by show (d + 280).toNat + 8 ≤ _; aw)
           (by omega))
-    have S2 : Touch d3 s' d.toNat (d.toNat + 352) :=
+    have S2 : Touch d3 s' d.toNat (d.toNat + 560) :=
       ((((storeU64_touch h3 (by show _ ≤ (d + 0).toNat; aw) (by show (d + 0).toNat + 8 ≤ _; aw)
           (by omega)).trans
         (storeU64_touch h4 (by show _ ≤ (d + 16).toNat; aw) (by show (d + 16).toNat + 8 ≤ _; aw)
@@ -1210,7 +1216,7 @@ theorem openDrop_to_its_call (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UI
   have z1 := hs.sizes o.collection (by simp)
   have z2 := hs.sizes o.authority (by simp)
   have z3 := hs.sizes o.payer (by simp)
-  have z0 : lenOf s o.drop = 352 := by rw [ho.size]; rfl
+  have z0 : lenOf s o.drop = 560 := by rw [ho.size]; rfl
   have hroom := hs.room
   have hstack := hs.stack
   have b1 := follows_bounds ho.collection.1 ho.drop.2 (by omega)
@@ -1258,8 +1264,8 @@ theorem openDrop_to_its_call (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UI
   have hdl := hs.data_low
   have hda := hs.data_above
   have hsrc : (ixPtr + ixHeader + o.nameLen + o.uriLen).toNat
-      = ixPtr.toNat + 144 + o.nameLen.toNat + o.uriLen.toNat := by
-    show (ixPtr + 144 + o.nameLen + o.uriLen).toNat = _
+      = ixPtr.toNat + 352 + o.nameLen.toNat + o.uriLen.toNat := by
+    show (ixPtr + 352 + o.nameLen + o.uriLen).toNat = _
     aw
   have hcl := ho.coll_name_fits
   have hcu := ho.coll_uri_fits
@@ -1336,7 +1342,7 @@ through at a state `s` passed its checks and made one call to Core (`Called`): t
 the other programs, `s.cpiHandler`, was applied to a memory `mem` and a call `inv`, it answered 0, and
 that left the memory `mem'`. `mem` is `BeforeCore`: from the stack pointer up, as it was in `s`
 outside what the sweep of the collection's address could change, and, with the System program as
-lean-svm models it, `Swept`. The memory the opening ends with, `s'.mem`, is `mem'` outside the 352
+lean-svm models it, `Swept`. The memory the opening ends with, `s'.mem`, is `mem'` outside the 560
 bytes of the drop's data, which is all an opening writes after its call
 (`LeanDrop.VerifyWrites.openDrop_ok` and the theorems after it say what it writes there). And what the
 call asks (`asked`) is exactly:
@@ -1362,7 +1368,7 @@ theorem openDrop_sends (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) 
           BeforeCore s o mem ∧
           Called s.cpiHandler mem inv mem' ∧
           (∀ x : UInt64, (x.toNat < (AccountView.dataPtr o.drop).toNat ∨
-            (AccountView.dataPtr o.drop).toNat + 352 ≤ x.toNat) → s'.mem x = mem' x) ∧
+            (AccountView.dataPtr o.drop).toNat + 560 ≤ x.toNat) → s'.mem x = mem' x) ∧
           asked mem inv =
             { program := coreAddress
               metas := [(s.readBytes (AccountView.keyPtr o.collection) 32, true, true),
@@ -1380,7 +1386,7 @@ theorem openDrop_sends (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) 
   have z2 := hs.sizes o.authority (by simp)
   have z3 := hs.sizes o.payer (by simp)
   have z4 := hcs.sys_size
-  have z0 : lenOf s o.drop = 352 := by rw [ho.size]; rfl
+  have z0 : lenOf s o.drop = 560 := by rw [ho.size]; rfl
   have hlow := hs.low
   have hstack := hs.stack
   have hroom := hcs.room
@@ -1489,7 +1495,7 @@ theorem openDrop_asks_for_its_authority (a0 : AccountView) (progId ixPtr : Ptr) 
           BeforeCore s o mem ∧
           Called s.cpiHandler mem inv mem' ∧
           (∀ x : UInt64, (x.toNat < (AccountView.dataPtr o.drop).toNat ∨
-            (AccountView.dataPtr o.drop).toNat + 352 ≤ x.toNat) → s'.mem x = mem' x) ∧
+            (AccountView.dataPtr o.drop).toNat + 560 ≤ x.toNat) → s'.mem x = mem' x) ∧
           asked mem inv =
             { program := coreAddress
               metas := [(s.readBytes (AccountView.keyPtr o.collection) 32, true, true),
@@ -1534,7 +1540,7 @@ theorem openDrop_asks_for_its_collection (a0 : AccountView) (progId ixPtr : Ptr)
           BeforeCore s o mem ∧
           Called s.cpiHandler mem inv mem' ∧
           (∀ x : UInt64, (x.toNat < (AccountView.dataPtr o.drop).toNat ∨
-            (AccountView.dataPtr o.drop).toNat + 352 ≤ x.toNat) → s'.mem x = mem' x) ∧
+            (AccountView.dataPtr o.drop).toNat + 560 ≤ x.toNat) → s'.mem x = mem' x) ∧
           asked mem inv =
             { program := coreAddress
               metas := [(Sha256.hash (collTag ++ s.readBytes (AccountView.keyPtr o.drop) 32

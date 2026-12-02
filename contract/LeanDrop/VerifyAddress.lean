@@ -29,7 +29,7 @@ where it is kept: the drop's own account.
   calls; it copied it from the collection's entry after them
   (`LeanDrop.VerifyWrites.openDrop_records_collection`); and the entry held the same address then.
 * Over a drop's life (`LeanDrop.VerifyHistory.History`): `recordedCollection` is the address a drop's
-  352 bytes record as its collection's. `openDrop_leaves_its_own_collection`: an opening on the
+  560 bytes record as its collection's. `openDrop_leaves_its_own_collection`: an opening on the
   machine an opening runs on is a first step of a history, and leaves that address the hash.
   `History.collection`: no later step changes it. `History.own_collection`: so after any sequence of
   claims and handings back it is still the hash. A claim and a handing back each require the
@@ -64,7 +64,7 @@ address the collection's is, by the program's own hashing.
 
 `History.own_collection` takes that the opening left the hash as a hypothesis, as
 `LeanDrop.VerifyHistory.History.text` does of the prefixes, and for the same reason:
-`LeanDrop.VerifyHistory.Opens` assumes of the machine only that the drop's 352 bytes do not wrap,
+`LeanDrop.VerifyHistory.Opens` assumes of the machine only that the drop's 560 bytes do not wrap,
 which is less than following an address through an opening's calls takes.
 `openDrop_leaves_its_own_collection` is the hypothesis, of an opening on the machine an opening runs
 on. And a history is a chain of contents, not of addresses (`LeanDrop.VerifyHistory`): the drop's
@@ -101,7 +101,7 @@ program (Solana puts it after all the accounts): an opening that goes through le
 was when it began, if `x` is
 
 * from the stack pointer up, which is where the six accounts and the instruction's data are;
-* outside the 352 bytes of the drop's data, which the opening writes;
+* outside the 560 bytes of the drop's data, which the opening writes;
 * and, for each of the five accounts the opening hands to Metaplex Core (the collection, the
   authority, the payer, the System program and Core's own), either before byte 40 of its entry or
   after its data and the 10240 bytes that may grow by: outside what lean-svm's bound on a called
@@ -116,7 +116,7 @@ theorem openDrop_keeps_what_no_callee_may_write (a0 : AccountView) (progId ixPtr
         o.coreProg.toNat + 88 + lenOf s o.coreProg + 10240 ≤ ixPtr.toNat →
         ∀ x : UInt64, s.stackSp.toNat ≤ x.toNat →
           (x.toNat < (AccountView.dataPtr o.drop).toNat ∨
-            (AccountView.dataPtr o.drop).toNat + 352 ≤ x.toNat) →
+            (AccountView.dataPtr o.drop).toNat + 560 ≤ x.toNat) →
           (∀ A ∈ [o.collection, o.authority, o.payer, o.sysProg, o.coreProg],
             x.toNat < A.toNat + 40 ∨ A.toNat + 88 + lenOf s A + 10240 ≤ x.toNat) →
           s'.mem x = s.mem x) := by
@@ -133,7 +133,7 @@ theorem openDrop_keeps_what_no_callee_may_write (a0 : AccountView) (progId ixPtr
   have z2 := hs.sizes o.authority (by simp)
   have z3 := hs.sizes o.payer (by simp)
   have z4 := hcs.sys_size
-  have z0 : lenOf s o.drop = 352 := by rw [ho.size]; rfl
+  have z0 : lenOf s o.drop = 560 := by rw [ho.size]; rfl
   have hlow := hs.low
   have hdl := hs.data_low
   have hstack := hs.stack
@@ -189,7 +189,7 @@ theorem openDrop_keeps_the_collection's_address (a0 : AccountView) (progId ixPtr
   have z2 := hs.sizes o.authority (by simp)
   have z3 := hs.sizes o.payer (by simp)
   have z4 := hcs.sys_size
-  have z0 : lenOf s o.drop = 352 := by rw [ho.size]; rfl
+  have z0 : lenOf s o.drop = 560 := by rw [ho.size]; rfl
   have hlow := hs.low
   have hstack := hs.stack
   have b1 := follows_bounds ho.collection.1 ho.drop.2 (by omega)
@@ -221,7 +221,7 @@ theorem openDrop_keeps_the_drop's_address (a0 : AccountView) (progId ixPtr : Ptr
   have z2 := hs.sizes o.authority (by simp)
   have z3 := hs.sizes o.payer (by simp)
   have z4 := hcs.sys_size
-  have z0 : lenOf s o.drop = 352 := by rw [ho.size]; rfl
+  have z0 : lenOf s o.drop = 560 := by rw [ho.size]; rfl
   have hlow := hs.low
   have hstack := hs.stack
   have b1 := follows_bounds ho.collection.1 ho.drop.2 (by omega)
@@ -275,7 +275,7 @@ theorem openDrop_records_its_own_collection (a0 : AccountView) (progId ixPtr : P
   obtain rfl := openChecked_unique ho ho2
   refine ⟨o, ho, fun hs hcs hsys hafter hc => ?_⟩
   have z1 := hs.sizes o.collection (by simp)
-  have z0 : lenOf s o.drop = 352 := by rw [ho.size]; rfl
+  have z0 : lenOf s o.drop = 560 := by rw [ho.size]; rfl
   have hlow := hs.low
   have b1 := follows_bounds ho.collection.1 ho.drop.2 (by omega)
   have hd := dataPtr_toNat (A := o.drop) (by omega)
@@ -287,14 +287,14 @@ theorem openDrop_records_its_own_collection (a0 : AccountView) (progId ixPtr : P
 
 /-! ## Over a drop's whole life -/
 
-/-- The address a drop's 352 bytes record as its collection's: bytes 80 to 112 (`offCollection`). -/
+/-- The address a drop's 560 bytes record as its collection's: bytes 80 to 112 (`offCollection`). -/
 def recordedCollection (b : List UInt8) : List UInt8 := (b.drop 80).take 32
 
 /-- `recordedCollection` of a drop's bytes is the 32 bytes at `offCollection` of its data, read from
 the state they were read in. -/
 theorem recordedCollection_readBytes (s : SvmState) (d : UInt64) :
-    recordedCollection (s.readBytes d 352) = s.readBytes (d + offCollection) 32 := by
-  show ((s.readBytes d 352).drop 80).take 32 = s.readBytes (d + UInt64.ofNat 80) 32
+    recordedCollection (s.readBytes d 560) = s.readBytes (d + offCollection) 32 := by
+  show ((s.readBytes d 560).drop 80).take 32 = s.readBytes (d + UInt64.ofNat 80) 32
   rw [drop_readBytes s d (by omega), take_readBytes _ _ (by omega)]
 
 /-- **An opening leaves its own collection.** On the machine an opening runs on (what
@@ -308,19 +308,19 @@ theorem openDrop_leaves_its_own_collection (a0 : AccountView) (progId ixPtr : Pt
       (OpenSetting s o ixPtr → OpenCallSetting s o ixPtr → SystemModelled s →
         o.coreProg.toNat + 88 + lenOf s o.coreProg + 10240 ≤ ixPtr.toNat →
         CollectionSetting s o progId →
-        Opens (s'.readBytes (AccountView.dataPtr o.drop) 352) ∧
-        recordedCollection (s'.readBytes (AccountView.dataPtr o.drop) 352) =
+        Opens (s'.readBytes (AccountView.dataPtr o.drop) 560) ∧
+        recordedCollection (s'.readBytes (AccountView.dataPtr o.drop) 560) =
           Sha256.hash (collTag ++ s.readBytes (AccountView.keyPtr o.drop) 32
             ++ [s.readU8 (ixPtr + ixCollBump)] ++ s.readBytes progId 32 ++ pdaMarker)) := by
   obtain ⟨o, ho, hown⟩ := openDrop_records_its_own_collection a0 progId ixPtr ixLen s s' h
   refine ⟨o, ho, fun hs hcs hsys hafter hc => ?_⟩
   have z1 := hs.sizes o.collection (by simp)
-  have z0 : lenOf s o.drop = 352 := by rw [ho.size]; rfl
+  have z0 : lenOf s o.drop = 560 := by rw [ho.size]; rfl
   have hlow := hs.low
   have b1 := follows_bounds ho.collection.1 ho.drop.2 (by omega)
   have hd := dataPtr_toNat (A := o.drop) (by omega)
-  have hd352 : (AccountView.dataPtr o.drop).toNat + 352 ≤ 2 ^ 64 := by omega
-  exact ⟨⟨a0, progId, ixPtr, ixLen, s, s', o, h, ho, hd352, rfl⟩,
+  have hd560 : (AccountView.dataPtr o.drop).toNat + 560 ≤ 2 ^ 64 := by omega
+  exact ⟨⟨a0, progId, ixPtr, ixLen, s, s', o, h, ho, hd560, rfl⟩,
     (recordedCollection_readBytes s' _).trans (hown hs hcs hsys hafter hc)⟩
 
 /-- **The collection a drop records never changes**: after any sequence of claims and handings back
@@ -341,7 +341,7 @@ what the step before left.
 That the opening left it so is a hypothesis here, and `openDrop_leaves_its_own_collection` is where
 it comes from, with `key` the drop's address and `prog` the program's as the opening had them. It is
 not derived from `History b0 b` alone: `LeanDrop.VerifyHistory.Opens` assumes of the machine only
-that the drop's 352 bytes do not wrap around `2^64`, which says nothing of where the stack and the
+that the drop's 560 bytes do not wrap around `2^64`, which says nothing of where the stack and the
 accounts are, and following an address through an opening's two calls takes that. -/
 theorem _root_.LeanDrop.VerifyHistory.History.own_collection {b0 b : List UInt8}
     (h : History b0 b) {key prog : List UInt8} {bump : UInt8}

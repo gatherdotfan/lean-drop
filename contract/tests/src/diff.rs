@@ -264,6 +264,15 @@ impl World {
             if i % 3 == 0 {
                 d.treasury = wallets[i % 4];
             }
+            // a third split their price: with one, two or three wallets besides the treasury
+            if i % 3 == 1 {
+                let others: Vec<Address> = (1..6).map(|k| wallets[(i + k) % 6]).filter(|w| *w != d.treasury).collect();
+                d.others = match i % 9 {
+                    1 => vec![(others[0], 50)],
+                    4 => vec![(others[0], 33), (others[1], 33)],
+                    _ => vec![(others[0], 1), (others[1], 9), (others[2], 40)],
+                };
+            }
             // each has one of the wallets as its creator, but for one that has none
             d.creator = if i == 5 { Address::default() } else { wallets[i % 5] };
             // and three have a list: of some of the wallets, of one, and of many others besides
@@ -386,11 +395,25 @@ impl World {
         if n > 1 && rng.below(4) == 0 {
             creators[1].0 = creators[0].0;
         }
+        // the split: most often none; one to three wallets besides the treasury; and now and then one
+        // that is not a split (shares that do not add up, a share of 0, a wallet named twice)
+        let treasury = self.wallets[rng.below(self.wallets.len() as u64) as usize];
+        let besides: Vec<Address> = self.wallets.iter().copied().filter(|w| *w != treasury).collect();
+        let k = [0, 0, 0, 1, 2, 3][rng.below(6) as usize];
+        let mut others: Vec<(Address, u8)> = (0..k).map(|j| (besides[j], [1u8, 20, 33][rng.below(3) as usize])).collect();
+        if k > 0 && odd(rng) {
+            match rng.below(3) {
+                0 => others[0].1 = 0,
+                1 => others[0].0 = treasury,
+                _ => others[0].1 = 100,
+            }
+        }
         let d = super::Drop {
             key: key.pubkey(),
             auth: if odd(rng) { self.pick(rng) } else { auth },
             bump: if odd(rng) { rng.below(256) as u8 } else { bump },
-            treasury: self.wallets[rng.below(self.wallets.len() as u64) as usize],
+            treasury,
+            others,
             creator: if odd(rng) { Address::default() } else { self.wallets[rng.below(self.wallets.len() as u64) as usize] },
             list: if rng.below(3) == 0 { self.wallets[..1 + rng.below(4) as usize].to_vec() } else { vec![] },
             collection: if odd(rng) { self.pick(rng) } else { collection },

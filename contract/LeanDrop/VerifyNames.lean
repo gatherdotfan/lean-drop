@@ -760,7 +760,7 @@ Metaplex Core's `CreateV1` for the name `prefix ++ number` and the URI `prefix +
 the number in decimal; and the drop's account data is untouched.
 
 The hypotheses: no address wraps around `2^64`, and the three regions do not overlap: the 224 bytes at
-`data`, the drop's 352 bytes at `d`, and the 24 bytes of scratch that `stackAlloc 24` takes just below
+`data`, the first 352 bytes of the drop's data at `d` (all of it that is read), and the 24 bytes of scratch that `stackAlloc 24` takes just below
 `s.stackSp`. In the program `data` is what `stackAlloc 224` has just returned, so `s.stackSp = data`
 and the scratch is the 24 bytes just below `data`, which `hsd` allows. -/
 theorem createData_spec (data d number len : UInt64) (s s' : SvmState)

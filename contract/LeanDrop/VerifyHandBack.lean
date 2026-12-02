@@ -20,7 +20,7 @@ machine state `SvmState`.
 * `coreUpdateCollectionSigned_keeps`: the call to Metaplex Core changes no byte that is outside its
   own 496 bytes of stack and clear of the five accounts it passes. Nothing is assumed of what Core
   does: the theorem is about every `cpiHandler`.
-* `handBack_keeps_the_drop`: a handing back that goes through changes no byte of the drop's 352 bytes
+* `handBack_keeps_the_drop`: a handing back that goes through changes no byte of the drop's 560 bytes
   of data. The program itself writes nothing there, and the drop's account is not given to Core.
 * `handBack_keeps_lengths`: so it keeps the lengths the drop records for its two prefixes within what
   a drop opens with (`LeanDrop.VerifyNames.Lengths`), as a claim does
@@ -399,7 +399,7 @@ local macro "lenOf" s:term:max A:term:max : term =>
 
 /-- What is assumed of the machine a handing back runs on, beyond what its checks establish. -/
 structure HandBackSetting (s : SvmState) (b : HandBackAccounts) : Prop where
-  /-- no account's data is longer than 10 MiB, which is Solana's limit (the drop's own is 352
+  /-- no account's data is longer than 10 MiB, which is Solana's limit (the drop's own is 560
   bytes, which a handing back checks) -/
   sizes : ∀ A ∈ [b.creator, b.auth, b.collection, b.sysProg, b.coreProg],
     (s.readU64 (A + ABI.accDataLenOffset)).toNat ≤ 10485760
@@ -416,7 +416,7 @@ data and the 10240 bytes the data may grow by) ending before the next begins, an
 around `2^64`. -/
 structure HandBackLayout (s : SvmState) (b : HandBackAccounts) : Prop where
   drop : b.creator.toNat + lenOf s b.creator + 10336 ≤ b.drop.toNat
-  auth : b.drop.toNat + 352 + 10336 ≤ b.auth.toNat
+  auth : b.drop.toNat + 560 + 10336 ≤ b.auth.toNat
   collection : b.auth.toNat + lenOf s b.auth + 10336 ≤ b.collection.toNat
   sysProg : b.collection.toNat + lenOf s b.collection + 10336 ≤ b.sysProg.toNat
   coreProg : b.sysProg.toNat + lenOf s b.sysProg + 10336 ≤ b.coreProg.toNat
@@ -430,7 +430,7 @@ theorem handBack_layout {s : SvmState} {a0 : AccountView} {progId : Ptr} {b : Ha
   have z4 := hs.sizes b.collection (by simp)
   have z5 := hs.sizes b.sysProg (by simp)
   have z6 := hs.sizes b.coreProg (by simp)
-  have z2 : lenOf s b.drop = 352 := by rw [hc.open_drop.size]; rfl
+  have z2 : lenOf s b.drop = 560 := by rw [hc.open_drop.size]; rfl
   have hlow := hs.low
   have b1 := follows_bounds hc.drop.1 hc.creator.2 (by omega)
   have b2 := follows_bounds hc.auth.1 hc.drop.2 (by omega)
@@ -445,7 +445,7 @@ write of it. -/
 theorem HandBackLayout.clear {s : SvmState} {b : HandBackAccounts} (L : HandBackLayout s b) {sp : Nat}
     (hstack : sp ≤ b.creator.toNat) {x : UInt64}
     (hx : (b.creator.toNat + 8 ≤ x.toNat ∧ x.toNat < b.creator.toNat + 40) ∨
-      (b.drop.toNat + 88 ≤ x.toNat ∧ x.toNat < b.drop.toNat + 440)) :
+      (b.drop.toNat + 88 ≤ x.toNat ∧ x.toNat < b.drop.toNat + 648)) :
     ∀ A ∈ [b.coreProg, b.collection, b.creator, b.auth, b.sysProg], Clear s 0 sp A x := by
   obtain ⟨l1, l2, l3, l4, l5, l6⟩ := L
   intro A hA
@@ -455,7 +455,7 @@ theorem HandBackLayout.clear {s : SvmState} {b : HandBackAccounts} (L : HandBack
 /-! ## What a handing back leaves alone, and whose the collection is after -/
 
 /-- **A handing back changes nothing of the drop.** A handing back that goes through passed its
-checks, and every byte of the drop's 352 bytes of data is after it as it was before: the program
+checks, and every byte of the drop's 560 bytes of data is after it as it was before: the program
 itself writes nothing there, the check that the drop is over writes only the clock to the stack, and
 the drop's account is not among the five given to Metaplex Core, which the runtime keeps inside the
 accounts it was given. This is for any model of Core. -/
@@ -464,7 +464,7 @@ theorem handBack_keeps_the_drop (a0 : AccountView) (progId : Ptr) (s s' : SvmSta
     ∃ b : HandBackAccounts, HandBackChecked s a0 progId b ∧
       (HandBackSetting s b →
         ∀ x : UInt64, (AccountView.dataPtr b.drop).toNat ≤ x.toNat →
-          x.toNat < (AccountView.dataPtr b.drop).toNat + 352 → s'.mem x = s.mem x) := by
+          x.toNat < (AccountView.dataPtr b.drop).toNat + 560 → s'.mem x = s.mem x) := by
   obtain ⟨b, s1, t0, accs, hc, -, -, -, hkeep, -⟩ := handBack_run a0 progId s s' h
   refine ⟨b, hc, fun hs x hx1 hx2 => ?_⟩
   have L := handBack_layout hc hs

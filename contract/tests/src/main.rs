@@ -22,9 +22,9 @@ use {
 const CORE: Address = address!("CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d");
 const SYSTEM: Address = address!("11111111111111111111111111111111");
 const TOKEN: Address = address!("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
-const DROP_SIZE: usize = 352;
+const DROP_SIZE: usize = 560;
 /// Where an opening's name prefix begins in its data, after what has a fixed place.
-const OPEN_HEADER: usize = 144;
+const OPEN_HEADER: usize = 352;
 const SOL: u64 = 1_000_000_000;
 
 // ---------------------------------------------------------------- the chain
@@ -255,6 +255,9 @@ struct Drop {
     auth: Address,
     bump: u8,
     treasury: Address,
+    /// the treasuries the price is split with besides the first, with their shares in percent; the
+    /// first has what is left of 100 (none: the first has it all)
+    others: Vec<(Address, u8)>,
     /// who may take the collection once the drop is over (zeros: no one)
     creator: Address,
     /// the wallets that may claim (none: anyone)
@@ -302,6 +305,17 @@ fn open_data(d: &Drop) -> Vec<u8> {
     data.extend_from_slice(d.treasury.as_ref());
     data.extend_from_slice(d.creator.as_ref());
     data.extend_from_slice(&allow_root(&d.list));
+    // the other treasuries, the four shares, and how many treasuries; then bytes not used yet
+    for i in 0..3 {
+        data.extend_from_slice(d.others.get(i).map(|(a, _)| a.as_ref()).unwrap_or(&[0u8; 32]));
+    }
+    let first = 100 - d.others.iter().map(|(_, s)| *s as u32).sum::<u32>().min(100);
+    data.push(first as u8);
+    for i in 0..3 {
+        data.push(d.others.get(i).map(|(_, s)| *s).unwrap_or(0));
+    }
+    data.push(1 + d.others.len() as u8);
+    data.resize(OPEN_HEADER, 0);
     data.extend_from_slice(d.name.as_bytes());
     data.extend_from_slice(d.uri.as_bytes());
     data.extend_from_slice(d.coll_name.as_bytes());
@@ -427,6 +441,7 @@ fn prepare(c: &mut Chain, cap: u64, price: u64, name: &str, uri: &str) -> (Drop,
         auth,
         bump,
         treasury,
+        others: vec![],
         creator: c.payer.pubkey(),
         list: vec![],
         collection,
@@ -532,6 +547,9 @@ fn claim_ix_for(c: &Chain, d: &Drop, buyer: &Address, asset: &Address) -> Instru
     }
     if d.limit > 0 {
         ix.accounts.push(AccountMeta::new(receipt_address(c, d, buyer), false));
+    }
+    for (other, _) in &d.others {
+        ix.accounts.push(AccountMeta::new(*other, false));
     }
     ix
 }
@@ -1795,6 +1813,103 @@ fn checks_the_nft(r: &mut Report, drop_so: &[u8], core_so: &[u8], stand_in_so: &
     r.check("and with the right NFT for number 3 the claim goes through", res.is_ok() && counts(&c, &d).0 == 3, res.err().unwrap_or_default());
 }
 
+/// A drop whose price is split among several wallets.
+fn split(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
+    println!("--- the price split among wallets");
+    let mut c = Chain::new(drop_so, core_so);
+    let buyer = c.funded(10 * SOL);
+    let wallets: Vec<Keypair> = (0..4).map(|_| c.funded(SOL)).collect();
+    let balances = |c: &Chain| wallets.iter().map(|w| c.balance(&w.pubkey())).collect::<Vec<u64>>();
+    let (mut d, key) = prepare(&mut c, 10, SOL / 10, "Split #", "u/");
+    d.treasury = wallets[0].pubkey();
+    d.others = vec![(wallets[1].pubkey(), 30), (wallets[2].pubkey(), 15), (wallets[3].pubkey(), 5)];
+    let res = open(&mut c, &d, &key);
+    let data = c.data(&d.key);
+    r.check(
+        "a drop opens with its price split four ways, 50, 30, 15 and 5 percent, and records them",
+        res.is_ok() && data.len() == DROP_SIZE && data[352..384] == *wallets[1].pubkey().as_ref() && data[448..453] == [50, 30, 15, 5, 4],
+        res.err().unwrap_or_default(),
+    );
+    let before = balances(&c);
+    let res = claim(&mut c, &d, &buyer);
+    let after = balances(&c);
+    let got: Vec<u64> = after.iter().zip(&before).map(|(a, b)| a - b).collect();
+    r.check(
+        "a claim pays each wallet its share of 0.1 SOL, to the lamport",
+        res.is_ok() && got == vec![SOL / 20, 3 * SOL / 100, 15 * SOL / 1000, 5 * SOL / 1000],
+        format!("{got:?}"),
+    );
+    r.check("and the drop counts the whole price collected", counts(&c, &d) == (1, SOL / 10), String::new());
+
+    // a price that does not divide: what rounding leaves goes to the first wallet
+    let (mut d2, key) = prepare(&mut c, 10, 101, "Odd #", "u/");
+    d2.treasury = wallets[0].pubkey();
+    d2.others = vec![(wallets[1].pubkey(), 33), (wallets[2].pubkey(), 33)];
+    open(&mut c, &d2, &key).expect("the drop does not open");
+    let before = balances(&c);
+    let res = claim(&mut c, &d2, &buyer);
+    let after = balances(&c);
+    let got: Vec<u64> = after.iter().zip(&before).map(|(a, b)| a - b).collect();
+    r.check(
+        "a price of 101 lamports split 34, 33 and 33 percent: 35, 33 and 33, which add up to 101",
+        res.is_ok() && got == vec![35, 33, 33, 0],
+        format!("{got:?}"),
+    );
+
+    // one of the wallets claims: it pays its own share to no one, and the others theirs
+    let buyer_too = &wallets[1];
+    let before = balances(&c);
+    let res = claim(&mut c, &d, buyer_too);
+    let after = balances(&c);
+    let nft = res.as_ref().map(|(a, _)| c.balance(a)).unwrap_or(0);
+    r.check(
+        "the second wallet claims: it pays the others their shares and itself nothing",
+        res.is_ok() && after[0] - before[0] == SOL / 20 && after[2] - before[2] == 15 * SOL / 1000 && after[3] - before[3] == 5 * SOL / 1000
+            && before[1] - after[1] == SOL / 20 + 15 * SOL / 1000 + 5 * SOL / 1000 + nft,
+        res.err().unwrap_or_default(),
+    );
+
+    // what an opening refuses
+    let refuse = |c: &mut Chain, what: &str, r: &mut Report, change: &dyn Fn(&mut Drop, &mut Vec<u8>)| {
+        let (mut d, key) = prepare(c, 10, SOL / 10, "No #", "u/");
+        d.treasury = wallets[0].pubkey();
+        d.others = vec![(wallets[1].pubkey(), 40)];
+        let mut data = open_data(&d);
+        change(&mut d, &mut data);
+        let rent = c.svm.minimum_balance_for_rent_exemption(DROP_SIZE);
+        let make = create_account_ix(&c.payer.pubkey(), &d.key, rent, DROP_SIZE as u64, &c.program);
+        let mut ix = open_ix(c, &d);
+        ix.data = data;
+        let res = c.send(&[make, ix], &[&key]);
+        r.refused_with(what, res, "InvalidArgument");
+    };
+    refuse(&mut c, "an opening whose shares add up to 99", r, &|_, data| data[240] -= 1);
+    refuse(&mut c, "one whose shares add up to 101", r, &|_, data| data[240] += 1);
+    refuse(&mut c, "one with a second wallet at 0 percent", r, &|_, data| {
+        data[240] = 100;
+        data[241] = 0
+    });
+    refuse(&mut c, "one that says one wallet but gives two shares", r, &|_, data| data[244] = 1);
+    refuse(&mut c, "one with no wallet at all", r, &|_, data| data[244] = 0);
+    refuse(&mut c, "one with five", r, &|_, data| data[244] = 5);
+    refuse(&mut c, "one that names the same wallet twice", r, &|d, data| data[144..176].copy_from_slice(d.treasury.as_ref()));
+
+    // what a claim refuses
+    let attempt = |c: &mut Chain, r: &mut Report, what: &str, error: &str, change: &dyn Fn(&mut Instruction)| {
+        let asset = Keypair::new();
+        let mut ix = claim_ix_for(c, &d, &buyer.pubkey(), &asset.pubkey());
+        change(&mut ix);
+        let res = c.send(&[ix], &[&buyer, &asset]);
+        r.refused_with(what, res, error);
+    };
+    attempt(&mut c, r, "a claim that leaves out the last wallet", "NotEnoughAccountKeys", &|ix| { ix.accounts.pop(); });
+    attempt(&mut c, r, "one that names another wallet in its place", "InvalidAccountData", &|ix| {
+        ix.accounts[8] = AccountMeta::new(Keypair::new().pubkey(), false)
+    });
+    attempt(&mut c, r, "one that names two of the wallets the other way round", "InvalidAccountData", &|ix| ix.accounts.swap(8, 9));
+    r.check("none of those was counted", counts(&c, &d).0 == 2, String::new());
+}
+
 /// A limit per wallet.
 fn wallet_limit(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
     println!("--- a limit per wallet: 10 NFTs, 2 to a wallet");
@@ -2148,6 +2263,7 @@ fn main() {
     sent_beforehand(&mut r, &drop_so, &core_so);
     own_drop(&mut r, &drop_so, &core_so);
     checks_the_nft(&mut r, &drop_so, &core_so, &stand_in_so);
+    split(&mut r, &drop_so, &core_so);
     wallet_limit(&mut r, &drop_so, &core_so);
     after_the_claim(&mut r, &drop_so, &core_so);
     core_counts_in_32_bits(&mut r, &drop_so, &core_so);
