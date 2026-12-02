@@ -701,8 +701,9 @@ theorem claim_run (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : 
         AfterMint s c uL.mem s'.mem := by
   obtain ⟨c, hc, hrun⟩ := claim_around_its_calls a0 n progId ixPtr ixLen s s' h
   refine ⟨c, hc, fun sp hsp hs hl => ?_⟩
-  obtain ⟨pp, t, s3, s7, number, hpp0, hpm, hnum, -, -, -, -, wh, -, -, -, -, ⟨tsp1, tsp2, hup⟩, hafter,
+  obtain ⟨pp, t, s3, s7, number, hpr0, hpm, hnum, -, -, -, -, wh, -, -, -, -, ⟨tsp1, tsp2, hup⟩, hafter,
     ⟨-, -, hm7, -⟩, -, -, xs, rd, hlen, -, -, hmints, -⟩ := hrun sp hsp hs hl
+  have hpp0 := hpr0.none
   refine ⟨pp, hpp0, ⟨t, s3, number, hpm, hnum, tsp1, tsp2, wh, hup⟩, ?_⟩
   by_cases hx : xs = []
   · subst hx
@@ -1022,8 +1023,9 @@ theorem claim_sends (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen 
   obtain ⟨c2, hc2, hparts⟩ := claim_parts a0 n progId ixPtr ixLen s s' h
   obtain rfl := claimChecked_unique hc hc2
   refine ⟨c, hc, fun sp hsp hs hl hnp hm => ?_⟩
-  obtain ⟨pp, t, s3, s7, number, hpp0, hpm, hnum, -, -, -, -, th, -, -, -, -, ⟨tsp1, tsp2, hup⟩,
+  obtain ⟨pp, t, s3, s7, number, hpr0, hpm, hnum, -, -, -, -, th, -, -, -, -, ⟨tsp1, tsp2, hup⟩,
     hafter7, -, -, -, xs, rd, hlen, -, -, hmints, -⟩ := hrun sp hsp hs hl
+  have hpp0 := hpr0.none
   have hpp := hpp0 hnp
   -- a claim of one NFT ends with what it wrote after its one call
   have hafter : n = fixedOf s c → AfterMint s c s3.mem s'.mem := by

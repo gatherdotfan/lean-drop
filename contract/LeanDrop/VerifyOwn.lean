@@ -189,7 +189,8 @@ theorem claim_moves_nothing (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
           ∀ x : UInt64, c.buyer.toNat ≤ x.toNat → t.mem x = s.mem x) := by
   obtain ⟨c, hc, hrun⟩ := claim_around_its_calls a0 n progId ixPtr ixLen s s' h
   refine ⟨c, hc, fun sp hsp hs hl hnp hpaid hnone => ?_⟩
-  obtain ⟨pp, t0, s3, _s7, number, hpp0, hpm, -, Lt, hroom, hstack, hlt', wh, hup, -⟩ := hrun sp hsp hs hl
+  obtain ⟨pp, t0, s3, _s7, number, hpr0, hpm, -, Lt, hroom, hstack, hlt', wh, hup, -⟩ := hrun sp hsp hs hl
+  have hpp0 := hpr0.none
   have hpp := hpp0 hnp
   have L := layout hc hsp hs
   have l1 := L.drop

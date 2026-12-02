@@ -2835,6 +2835,22 @@ theorem others_length {count : UInt64} (sp : Splits) (h1 : 1 ≤ count.toNat) (h
 
 /-! ## A claim -/
 
+/-- What a claim's rule on pictures found, `pp`, in the state `s` the claim began in, on a claim given
+`n` accounts (`LeanDrop.pictureRule`, on the drop's count of pictures). -/
+def PicturesFound (s : SvmState) (c : ClaimAccounts) (n : UInt64) (progId : Ptr) (pp : Pictures) :
+    Prop :=
+  ∃ s1 : SvmState, pictureRule c n (s.readU8 (AccountView.dataPtr c.drop + offPictures)).toUInt64
+    progId s = .ok pp s1
+
+/-- On a drop with no pictures, it found none. -/
+theorem PicturesFound.none {s : SvmState} {c : ClaimAccounts} {n : UInt64} {progId : Ptr}
+    {pp : Pictures} (h : PicturesFound s c n progId pp) :
+    (s.readU8 (AccountView.dataPtr c.drop + offPictures)).toUInt64 = 0 → pp.count = 0 := fun h0 => by
+  obtain ⟨s1, hpr⟩ := h
+  rcases VerifyPictures.pictureRule_run hpr with ⟨-, rfl, -⟩ | P
+  · rfl
+  · exact absurd h0 P.some
+
 /-- A claim that goes through, around its calls: it passed its checks; and, of the other treasuries
 its checks found (`SplitChecked`), on the machine a claim runs on (`Setting`) and on a drop whose
 lengths are a drop's (`Lengths`): it reached `payAndMint` in a state `t` with those treasuries and left
@@ -2862,7 +2878,7 @@ theorem claim_around_its_calls (a0 : AccountView) (n : UInt64) (progId ixPtr : P
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧ ∀ sp : Splits, SplitChecked s c sp →
       Setting s c sp → Lengths s (AccountView.dataPtr c.drop) →
       ∃ (pp : Pictures) (t s3 s7 : SvmState) (number : UInt64),
-        ((s.readU8 (AccountView.dataPtr c.drop + offPictures)).toUInt64 = 0 → pp.count = 0) ∧
+        PicturesFound s c n progId pp ∧
         payAndMint c sp pp number (priceNow s (AccountView.dataPtr c.drop)) t = .ok () s3 ∧
         number.toNat = (s.readU64 (AccountView.dataPtr c.drop + offMinted)).toNat + 1 ∧
         Layout t c sp ∧ 1880 ≤ t.stackSp.toNat ∧ t.stackSp.toNat ≤ c.buyer.toNat ∧
@@ -2925,6 +2941,7 @@ theorem claim_around_its_calls (a0 : AccountView) (n : UInt64) (progId ixPtr : P
       rcases VerifyPictures.pictureRule_run hpr with ⟨-, rfl, -⟩ | P
       · rfl
       · exact absurd h0 P.some
+  have hPF : PicturesFound s c n progId pp := ⟨_, hpr⟩
   unfold claimRest at h
   obtain ⟨_, sa, hallow, h⟩ := bind_ok h
   obtain ⟨limit, s1, h2, h⟩ := bind_ok h
@@ -3058,7 +3075,7 @@ theorem claim_around_its_calls (a0 : AccountView) (n : UInt64) (progId ixPtr : P
       ((s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 - 1) = fixedOf s c := rfl
   rw [hfixed] at hmints hex
   have hlen := extraList_length ex (n - fixedOf s c)
-  refine ⟨pp, t, s3, s6, number, hpp0, hpm, (claimStep_ok _ _ _ _ _ _ _ _ h1).2.1, L.of_frame hup, by omega,
+  refine ⟨pp, t, s3, s6, number, hPF, hpm, (claimStep_ok _ _ _ _ _ _ _ _ h1).2.1, L.of_frame hup, by omega,
     by omega, hlt', wh, hup, ?_⟩
   -- after its calls a claim writes the buyer's count and the drop's two, and nothing else: the
   -- receipt is past all eight accounts and before the other treasuries
@@ -4915,8 +4932,9 @@ theorem claim_one (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : 
 
   obtain ⟨c, hc, hrun⟩ := claim_around_its_calls a0 n progId ixPtr ixLen s s' h
   refine ⟨c, hc, fun sp hsp hs hl hone => ?_⟩
-  obtain ⟨pp, t, s3, s7, number, hpp0, hpm, hnum, Lt, hroom, hstack, hlt, wh, hup, f1, f2, f3, f4, f5,
+  obtain ⟨pp, t, s3, s7, number, hpr0, hpm, hnum, Lt, hroom, hstack, hlt, wh, hup, f1, f2, f3, f4, f5,
     -, -, -, xs, rd, hlen, -, -, hmints, -⟩ := hrun sp hsp hs hl
+  have hpp0 := hpr0.none
   have hx : xs = [] := by
     rw [hone, UInt64.sub_self] at hlen
     exact List.length_eq_zero_iff.mp (by simpa using hlen)
@@ -4971,9 +4989,10 @@ theorem claim_parts (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen 
             ∀ A ∈ xs, s.readU64 (A + ABI.accLamportsOffset) = 0))) := by
   obtain ⟨c, hc, hrun⟩ := claim_around_its_calls a0 n progId ixPtr ixLen s s' h
   refine ⟨c, hc, fun sp hsp hs hl hnp hmany hmod => ?_⟩
-  obtain ⟨pp, t, s3, s7, number, hpp0, hpm, hnum, Lt, hroomT, hstkT, hlt, wh, hup, -, -, -, ⟨hsp1, hsp2, -⟩,
+  obtain ⟨pp, t, s3, s7, number, hpr0, hpm, hnum, Lt, hroomT, hstkT, hlt, wh, hup, -, -, -, ⟨hsp1, hsp2, -⟩,
     hafterM, ⟨newCollected, hstep, hm7, hc7⟩, hsp7, hh7, xs, rd, hlen, hfew, hEC, hmints, hrcp⟩ :=
     hrun sp hsp hs hl
+  have hpp0 := hpr0.none
   have hpp := hpp0 hnp
   obtain ⟨L, hlo, hfirst⟩ := layout_low hc hsp hs
   have hroom := hs.room
@@ -5125,9 +5144,10 @@ theorem claim_steps (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen 
           (s'.readU64 (AccountView.dataPtr receipt)).toNat ≤ limit.toNat) := by
   obtain ⟨c, hc, hrun⟩ := claim_around_its_calls a0 n progId ixPtr ixLen s s' h
   refine ⟨c, hc, fun sp hsp hs hl hnp hmany hmod => ?_⟩
-  obtain ⟨pp, t, s3, s7, number, hpp0, hpm, hnum, Lt, hroomT, hstkT, hlt, wh, hup, -, -, -, ⟨hsp1, hsp2, -⟩,
+  obtain ⟨pp, t, s3, s7, number, hpr0, hpm, hnum, Lt, hroomT, hstkT, hlt, wh, hup, -, -, -, ⟨hsp1, hsp2, -⟩,
     hafterM, ⟨newCollected, hstep, hm7, hc7⟩, hsp7, hh7, xs, rd, hlen, hfew, hEC, hmints, hrcp⟩ :=
     hrun sp hsp hs hl
+  have hpp0 := hpr0.none
   have hpp := hpp0 hnp
   obtain ⟨L, hlo, hfirst⟩ := layout_low hc hsp hs
   have hroom := hs.room
@@ -5314,7 +5334,8 @@ theorem claim_sweeps_the_asset (a0 : AccountView) (n : UInt64) (progId ixPtr : P
           t.readU64 (c.asset + ABI.accLamportsOffset) = 0) := by
   obtain ⟨c, hc, hrun⟩ := claim_around_its_calls a0 n progId ixPtr ixLen s s' h
   refine ⟨c, hc, fun sp hsp hs hl hnp hm => ?_⟩
-  obtain ⟨pp, t0, s3, -, number, hpp0, hpm, -, Lt, hroom, hstack, hlt', wh, hup, -⟩ := hrun sp hsp hs hl
+  obtain ⟨pp, t0, s3, -, number, hpr0, hpm, -, Lt, hroom, hstack, hlt', wh, hup, -⟩ := hrun sp hsp hs hl
+  have hpp0 := hpr0.none
   have hpp := hpp0 hnp
   have L := layout hc hsp hs
   have l1 := L.drop
@@ -5451,7 +5472,8 @@ theorem claim_names_the_nft (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
               ++ dotJson)) := by
   obtain ⟨c, hc, hrun⟩ := claim_around_its_calls a0 n progId ixPtr ixLen s s' h
   refine ⟨c, hc, fun sp hsp hs hl hnp hm => ?_⟩
-  obtain ⟨pp, t0, s3, -, number, hpp0, hpm, hnum, Lt, hroom, hstack, hlt', wh, hup, -⟩ := hrun sp hsp hs hl
+  obtain ⟨pp, t0, s3, -, number, hpr0, hpm, hnum, Lt, hroom, hstack, hlt', wh, hup, -⟩ := hrun sp hsp hs hl
+  have hpp0 := hpr0.none
   have hpp := hpp0 hnp
   have L := layout hc hsp hs
   have l1 := L.drop

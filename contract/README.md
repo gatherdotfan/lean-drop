@@ -390,7 +390,7 @@ wrapper) are passed as Core's own address, which is how Core reads an absent acc
 
 ## What is proven
 
-Twenty-four layers, all checked by Lean, with no `sorry` and no axiom of our own: 736 theorems. Every
+Twenty-four layers, all checked by Lean, with no `sorry` and no axiom of our own: 743 theorems. Every
 theorem rests on Lean's `propext`, `Quot.sound` and `Classical.choice` at most: `make proofs` prints
 what each rests on and fails if any names another axiom ([`scripts/axioms.py`](scripts/axioms.py)), and
 CI runs it.
@@ -1062,8 +1062,9 @@ the real chain refuses one it calls good (below).
 **Random pictures** ([`LeanDrop/VerifyPictures.lean`](LeanDrop/VerifyPictures.lean),
 [`LeanDrop/VerifyAddPictures.lean`](LeanDrop/VerifyAddPictures.lean),
 [`LeanDrop/VerifyDraw.lean`](LeanDrop/VerifyDraw.lean),
-[`LeanDrop/VerifyRandom.lean`](LeanDrop/VerifyRandom.lean)). Of those functions and instructions as
-lean-svm runs them:
+[`LeanDrop/VerifyRandom.lean`](LeanDrop/VerifyRandom.lean),
+[`LeanDrop/VerifyPictureMint.lean`](LeanDrop/VerifyPictureMint.lean)). Of those functions and
+instructions as lean-svm runs them:
 
 - `openPictures_ok`, `openDrop_records_pictures`: an opening of a drop of pictures had seven accounts,
   the seventh its pictures account, this program's, at the address the System program derives from the
@@ -1087,15 +1088,35 @@ lean-svm runs them:
 - `claim_checks_its_pictures`, `claim_waits_for_every_picture`: a claim that goes through on a drop of
   pictures was given its own pictures account, writable, with every picture added when the claim began,
   and the SlotHashes and Instructions sysvars, and was alone in its transaction.
+- `pictureData_run`, `pictureCreateData_run`: the data a claim on a drop of pictures builds for an NFT
+  is Core's `CreateV1` of the name `<the picture's name> #<number>` and the URI
+  `<the drop's URI prefix><the picture's index>.json` (`pictureName`, `pictureUri`).
+- `mint_run_pics`, `mint_keeps_pics`, `payAndMint_call_pics`: minting an NFT of a drop of pictures
+  draws its picture, counts it, and calls Core with that data; it takes 408 bytes of stack to the call
+  (112 more than on a drop with none: 88 for the draw, 48 for the two numbers, less the 24 a drop with
+  none takes for its one), and writes nothing above the stack but the lamports a claim moves and the 4
+  bytes of the drawn picture's count.
+- `claim_names_its_picture`: so a claim on a drop of pictures asks Core, for its first NFT, for an
+  asset with that name and URI, of a picture that had some left, read as the drop and its pictures
+  account were when the claim began.
+- `claim_counts_its_picture`, `claim_keeps_what_is_left`: a claim of one NFT on a drop of pictures adds
+  one to the drawn picture's count, one to the drop's count minted, and changes no other byte of the
+  pictures; so what the pictures have left between them and what the drop has minted add up to what
+  they did, and a drop whose pictures had left its cap less what it had minted still does; and the
+  picture drawn has minted no more than its supply.
+  These take where the pictures account is as given (`PicsSetting`: after the claim's accounts and
+  before a receipt's data, with room for its entries, and every picture's name no longer than 32
+  bytes, as every picture added has).
 
 **Not proven yet of drops of pictures**, and tested instead (`make test`, `make diff`):
 
-- what a whole claim on one writes and leaves alone, the lamports it moves and what it sends Core;
-- the NFT's name and URI (the picture's name, ` #` and the number; the URI prefix, the picture's index
-  and `.json`): the bytes are built by `pictureData`, of which nothing is proven;
-- that the stack a claim on one takes fits in the room assumed;
-- that no picture ever mints more than its supply over a drop's whole life: it is proven of each draw
-  and of the last adding of pictures, and not yet carried through whole claims and histories;
+- what a whole claim on one writes and leaves alone beyond the pictures, and the lamports it moves;
+- of a claim of more than one NFT: what it asks Core for past the first, and its counts of pictures;
+- that the stack a whole claim on one takes, 10,320 bytes at the most for five NFTs, fits in the room
+  assumed (10,440): it is proven of each NFT's minting (408 to its call);
+- that no picture ever mints more than its supply over a drop's whole life: it is proven of each draw,
+  of the last adding of pictures and of each claim of one NFT, and not yet of claims of several or of
+  histories;
 - that a claim on one for which `claimReady` is true goes through, and a written-out claim on one that
   Lean's kernel computes to go through;
 - that a claim before every picture is added is refused with 6009 in particular: what is proven is that

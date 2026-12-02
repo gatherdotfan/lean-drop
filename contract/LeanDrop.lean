@@ -31,3 +31,4 @@ import LeanDrop.Ready
 import LeanDrop.VerifyReady
 import LeanDrop.VerifyMany
 import LeanDrop.VerifyRandom
+import LeanDrop.VerifyPictureMint

@@ -28,6 +28,7 @@ import LeanDrop.VerifyLife
 import LeanDrop.VerifyReady
 import LeanDrop.VerifyMany
 import LeanDrop.VerifyRandom
+import LeanDrop.VerifyPictureMint
 -- What each theorem rests on: Lean's own axioms at most, and no `sorryAx` anywhere.
 -- The model (LeanDrop.Math): any sequence of claims on a drop
 #print axioms LeanDrop.Math.claim_sound
@@ -971,3 +972,11 @@ import LeanDrop.VerifyRandom
 #print axioms LeanDrop.VerifyWrites.when5_ok
 #print axioms LeanDrop.VerifyAddPictures.leftSum_of_added
 #print axioms LeanDrop.VerifyAddPictures.addPictures_sets_what_is_left
+-- A claim on a drop of pictures: its NFT's data, its draw, and the count of its picture
+#print axioms LeanDrop.VerifyFrame.PicturesFound.none
+#print axioms LeanDrop.VerifyPictureMint.claim_counts_its_picture
+#print axioms LeanDrop.VerifyPictureMint.claim_keeps_what_is_left
+#print axioms LeanDrop.VerifyPictureMint.claim_names_its_picture
+#print axioms LeanDrop.VerifyPictureMint.mint_keeps_pics
+#print axioms LeanDrop.VerifyPictureMint.mint_run_pics
+#print axioms LeanDrop.VerifyPictureMint.payAndMint_call_pics
