@@ -12,6 +12,7 @@ import {
   compileTransaction,
   createTransactionMessage,
   fetchEncodedAccount,
+  getSignatureFromTransaction,
   isTransactionModifyingSigner,
   pipe,
   sendAndConfirmTransactionFactory,
@@ -20,6 +21,7 @@ import {
   setTransactionMessageLifetimeUsingBlockhash,
 } from '@solana/kit';
 import type { AppClient } from '@/app/providers';
+import { send as sendOne, settle } from './chain';
 import { PROGRAM } from './config';
 import { idbGet } from './idb';
 import { type PictureInput, type Pictures, addPicturesInstructions, decodePictures, picturesAddress } from './lean-drop';
@@ -131,7 +133,11 @@ export async function finishLoading(client: AppClient, drop: Address, list: Pict
           onStep({ kind: 'send', batch: i + 1, batches: batches.length });
           assertIsFullySignedTransaction(tx);
           assertIsTransactionWithBlockhashLifetime(tx);
-          await send(tx, { commitment: 'confirmed' });
+          try {
+            await send(tx, { commitment: 'confirmed' });
+          } catch (e) {
+            await settle(client, e, getSignatureFromTransaction(tx));
+          }
         }
       } catch (e) {
         // signed too long ago: what is left goes one batch at a time, from where it stopped
@@ -144,6 +150,6 @@ export async function finishLoading(client: AppClient, drop: Address, list: Pict
 
   for (const [i, ix] of batches.entries()) {
     onStep({ kind: 'approve', batch: i + 1, batches: batches.length, all: false });
-    await client.sendTransaction([ix]);
+    await sendOne(client, [ix]);
   }
 }

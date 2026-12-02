@@ -1,5 +1,5 @@
 /** Reading drops from the chain, for the pages. */
-import { type Address, type Base58EncodedBytes, fetchEncodedAccount, getBase64Encoder } from '@solana/kit';
+import { type Address, type Base58EncodedBytes, type Signature, fetchEncodedAccount, getBase64Encoder } from '@solana/kit';
 import type { AppClient } from '@/app/providers';
 import { CORE, DROP_SIZE, type Collection, type Drop, type Pictures, decodeCollection, decodeDrop, decodePictures, picturesAddress } from './lean-drop';
 import { PROGRAM } from './config';
@@ -66,6 +66,52 @@ export async function rentFor(client: AppClient, bytes: bigint): Promise<bigint>
 }
 
 /** What went wrong, in words a person can act on. */
+/** Everything an error and its causes say, as text. */
+function allOf(e: unknown): string {
+  const seen = new Set<unknown>();
+  let all = String((e as Error)?.message ?? e);
+  for (let cur: unknown = e; cur && typeof cur === 'object' && !seen.has(cur); ) {
+    seen.add(cur);
+    all += ' ' + String((cur as Error).message ?? '') + ' ' + JSON.stringify(cur, (_, v) => (typeof v === 'bigint' ? v.toString() : v));
+    cur = (cur as { cause?: unknown }).cause ?? (cur as { context?: unknown }).context;
+  }
+  return all;
+}
+
+/**
+ * A transaction is sent over HTTP and its confirmation awaited over a websocket. Devnet's public
+ * server sometimes drops the websocket after the transaction is sent, and the send then fails
+ * although the transaction may well have landed. In that case only, this asks the server over HTTP
+ * what became of the transaction, for up to a minute: resolves if it went through, throws its own
+ * error (a program error the pages can explain) if it failed, and throws `e` if it is not found.
+ */
+export async function settle(client: AppClient, e: unknown, signature?: string): Promise<void> {
+  const all = allOf(e);
+  if (!/WebSocket/i.test(all)) throw e;
+  const sig = signature ?? /Failed to send transaction \(([1-9A-HJ-NP-Za-km-z]{64,90})\)/.exec(all)?.[1];
+  if (!sig) throw e;
+  for (let i = 0; i < 30; i++) {
+    try {
+      const { value: [status] } = await client.rpc.getSignatureStatuses([sig as Signature], { searchTransactionHistory: true }).send();
+      if (status?.err) throw new Error(`The transaction ${sig} failed: ${JSON.stringify(status.err, (_, v) => (typeof v === 'bigint' ? v.toString() : v))}`);
+      if (status && (status.confirmationStatus === 'confirmed' || status.confirmationStatus === 'finalized')) return;
+    } catch (inner) {
+      if (inner instanceof Error && inner.message.startsWith('The transaction ')) throw inner;
+    }
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+  throw e;
+}
+
+/** `client.sendTransaction`, with a dropped websocket settled over HTTP (`settle`). */
+export async function send(client: AppClient, instructions: Parameters<AppClient['sendTransaction']>[0]): Promise<void> {
+  try {
+    await client.sendTransaction(instructions);
+  } catch (e) {
+    await settle(client, e);
+  }
+}
+
 export function explain(e: unknown, programError: (e: unknown) => { message: string } | undefined): string {
   const known = programError(e);
   if (known) return known.message;

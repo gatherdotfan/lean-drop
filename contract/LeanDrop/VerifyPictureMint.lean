@@ -351,4 +351,99 @@ theorem pictureData_run (data d e index number len : UInt64) (s s' : SvmState)
   · intro x hx1 hx2
     rw [B14.frame x hx1, hst x (by ow hscb)]
 
+/-- `drawPicture` leaves the model of the other programs as it was. -/
+theorem drawPicture_handler {p d dropKey hash minted i : UInt64} {s s' : SvmState}
+    (h : drawPicture p d dropKey hash minted s = .ok i s') (hsp : 88 ≤ s.stackSp.toNat)
+    (hp : s.stackSp.toNat ≤ p.toNat) (hpe : p.toNat + 64 + 48 * 256 ≤ 2 ^ 64)
+    (hd : s.stackSp.toNat ≤ d.toNat) (hde : d.toNat + 560 ≤ 2 ^ 64) :
+    s'.cpiHandler = s.cpiHandler :=
+  (VerifyDraw.drawPicture_ok h hsp hp hpe hd hde).2.2.2.2.2.1
+
+set_option maxHeartbeats 4000000 in
+/-- **The data of an NFT of a drop of pictures, drawn.** `pictureCreateData`, at a stack pointer that
+is `data`, with the drop's data at `d` and the pictures account's at `p` above the 224 bytes at
+`data`: the draw took a picture `i` below the drop's count that had some left and counted it (its
+minted count one more), and the bytes written at `data` are Core's `CreateV1` of that picture's name,
+" #" and `number`, and of the drop's URI prefix, `i` and ".json", all as `s` has them. It takes 136
+bytes of stack (88 for the draw, 48 for the two numbers), and writes nothing else but the 224 bytes at
+`data` and the 4 bytes of the picture's minted count. -/
+theorem pictureCreateData_run {data d dropKey : Ptr} {pp : Pictures} {number len : UInt64}
+    {s s' : SvmState} (h : pictureCreateData data d dropKey pp number s = .ok len s')
+    (hsd : s.stackSp = data) (hsp : 136 ≤ s.stackSp.toNat)
+    (hpd : data.toNat + 224 ≤ (AccountView.dataPtr pp.pics).toNat)
+    (hpe : (AccountView.dataPtr pp.pics).toNat + 64 + 48 * 256 ≤ 2 ^ 64)
+    (hdd : data.toNat + 224 ≤ d.toNat) (hde : d.toNat + 560 ≤ 2 ^ 64)
+    (hdp : d.toNat + 560 ≤ (AccountView.dataPtr pp.pics).toNat)
+    (hnames : ∀ j : Nat, j < (s.readU8 (d + offPictures)).toNat →
+      (s.readU8 (AccountView.dataPtr pp.pics + picHeader + picEntry * UInt64.ofNat j
+        + entNameLen)).toNat ≤ 32)
+    (huri : (s.readU8 (d + offUriLen)).toNat ≤ 128) :
+    ∃ i : UInt64,
+      let e := AccountView.dataPtr pp.pics + picHeader + picEntry * i
+      (number - 1) < s.readU64 (d + offCap) ∧
+      i.toNat < (s.readU8 (d + offPictures)).toNat ∧
+      0 < VerifyDraw.leftOf s e ∧
+      s'.readU32 (e + entMinted) = s.readU32 (e + entMinted) + 1 ∧
+      s'.readBytes data len.toNat = createV1 (pictureName s e number.toNat) (pictureUri s d i.toNat) ∧
+      len.toNat = (createV1 (pictureName s e number.toNat) (pictureUri s d i.toNat)).length ∧
+      len.toNat ≤ 218 ∧
+      s'.stackSp.toNat + 136 = s.stackSp.toNat ∧ s'.cpiHandler = s.cpiHandler ∧
+      ∀ x : UInt64, (x.toNat < s.stackSp.toNat - 136 ∨ s.stackSp.toNat + 224 ≤ x.toNat) →
+        (x.toNat < e.toNat + 4 ∨ e.toNat + 8 ≤ x.toNat) → s'.mem x = s.mem x := by
+  unfold pictureCreateData at h
+  obtain ⟨i, s1, hdraw, h⟩ := bind_ok h
+  have hlt := s.stackSp.toNat_lt
+  obtain ⟨hmin, hi, hpos, hup, hsp1, hh1, hfr1⟩ := VerifyDraw.drawPicture_ok hdraw (by omega)
+    (by rw [hsd]; omega) hpe (by rw [hsd]; omega) hde
+  have hN := (s.readU8 (d + offPictures)).toNat_lt
+  have ei := VerifyDraw.entry_toNat (AccountView.dataPtr pp.pics) i.toNat (by omega) hpe
+  rw [UInt64.ofNat_toNat] at ei
+  have hdat := data.toNat_lt
+  have hsdN : s.stackSp.toNat = data.toNat := by rw [hsd]
+  -- the reads of the name and the URI, after the draw, are of `s`
+  have eN : ((AccountView.dataPtr pp.pics + picHeader + picEntry * i) + entNameLen).toNat = (AccountView.dataPtr pp.pics + picHeader + picEntry * i).toNat + 8 :=
+    VerifyNames.toNat_add_ofNat _ 8 (by omega)
+  have hnm : s1.readU8 ((AccountView.dataPtr pp.pics + picHeader + picEntry * i) + entNameLen) = s.readU8 ((AccountView.dataPtr pp.pics + picHeader + picEntry * i) + entNameLen) :=
+    hfr1 _ (Or.inr (by omega)) (Or.inr (by omega))
+  have hur : s1.readU8 (d + offUriLen) = s.readU8 (d + offUriLen) := by
+    have e10 : (d + offUriLen).toNat = d.toNat + 10 := by show (d + 10).toNat = _; aw
+    exact hfr1 _ (Or.inr (by omega)) (Or.inl (by omega))
+  have hnames' := hnames i.toNat hi
+  rw [UInt64.ofNat_toNat] at hnames'
+  have hs1N : s1.stackSp.toNat + 88 = data.toNat := by omega
+  obtain ⟨hb, hl, hl218, hsp2, hfr2⟩ := pictureData_run data d (AccountView.dataPtr pp.pics + picHeader + picEntry * i) i number len s1 s'
+    (by rw [hnm]; exact hnames') (by rw [hur]; exact huri) (by omega) (by omega) (by omega)
+    (by omega) (Or.inl (by omega)) (Or.inl (by omega)) (Or.inl (by omega))
+    (Or.inl (by omega)) (Or.inl (by omega)) h
+  have hh2 := pictureData_handler h
+  have eD : ((AccountView.dataPtr pp.pics + picHeader + picEntry * i) + entName).toNat = (AccountView.dataPtr pp.pics + picHeader + picEntry * i).toNat + 16 :=
+    VerifyNames.toNat_add_ofNat _ 16 (by omega)
+  have eM : ((AccountView.dataPtr pp.pics + picHeader + picEntry * i) + entMinted).toNat = (AccountView.dataPtr pp.pics + picHeader + picEntry * i).toNat + 4 :=
+    VerifyNames.toNat_add_ofNat _ 4 (by omega)
+  have eU : (d + offUri).toNat = d.toNat + 144 := by show (d + 144).toNat = _; aw
+  have hnameEq : pictureName s1 (AccountView.dataPtr pp.pics + picHeader + picEntry * i) number.toNat = pictureName s (AccountView.dataPtr pp.pics + picHeader + picEntry * i) number.toNat := by
+    unfold pictureName
+    rw [hnm]
+    congr 2
+    exact readBytes_eq_of_mem_eq (by omega) fun x x1 x2 =>
+      hfr1 x (Or.inr (by omega)) (Or.inr (by omega))
+  have huriEq : pictureUri s1 d i.toNat = pictureUri s d i.toNat := by
+    unfold pictureUri
+    rw [hur]
+    congr 2
+    exact readBytes_eq_of_mem_eq (by omega) fun x x1 x2 =>
+      hfr1 x (Or.inr (by omega)) (Or.inl (by omega))
+  rw [hnameEq, huriEq] at hb hl
+  have h48 : (48 : UInt64).toNat = 48 := rfl
+  have hsp2N : s'.stackSp.toNat + 48 = s1.stackSp.toNat := by
+    rw [hsp2, UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by rw [h48]; omega)), h48]
+    omega
+  refine ⟨i, hmin, hi, hpos, ?_, hb, hl, hl218, by omega, hh2.trans hh1, fun x hx1 hx2 => ?_⟩
+  · rw [← hup]
+    exact readU32_congr (by omega) fun x x1 x2 =>
+      hfr2 x (Or.inr (by omega)) (Or.inr (by omega))
+  · rcases hx1 with hx1 | hx1
+    · rw [hfr2 x (Or.inl (by omega)) (Or.inl (by omega)), hfr1 x (Or.inl (by omega)) hx2]
+    · rw [hfr2 x (Or.inr (by omega)) (Or.inr (by omega)), hfr1 x (Or.inr (by omega)) hx2]
+
 end LeanDrop.VerifyPictureMint

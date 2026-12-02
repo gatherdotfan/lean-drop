@@ -9,7 +9,7 @@ import type { AppClient } from '@/app/providers';
 import { avatarStyle, WaitingArt } from '@/components/Art';
 import { Alert, Check, Chevron, Image, Info, Shuffle } from '@/components/Icons';
 import { Print } from '@/components/Print';
-import { balanceOf, explain, rentFor, requireBalance } from '@/lib/chain';
+import { balanceOf, explain, rentFor, requireBalance, send } from '@/lib/chain';
 import { PROGRAM } from '@/lib/config';
 import { idbSet } from '@/lib/idb';
 import { lamportsFromSol, secondsFromLocal, sol } from '@/lib/format';
@@ -369,7 +369,7 @@ export function CreateForm() {
         collectionUri: metadata.url,
         dropRent,
       });
-      await client.sendTransaction(instructions);
+      await send(client, instructions);
       stage = 3;
       setWorking(3);
       // the drop is made: the draft is done with
@@ -472,7 +472,7 @@ export function CreateForm() {
         pictureCount: list.length,
         picturesRent,
       });
-      await client.sendTransaction(instructions);
+      await send(client, instructions);
       stage = 4;
       setWorking(4);
       // the drop is open: from here the draft holds it, and its pictures are what this browser keeps

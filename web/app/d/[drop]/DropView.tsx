@@ -11,7 +11,7 @@ import { WaitingArt } from '@/components/Art';
 import { Alert, Check, Copy, Info, Lock } from '@/components/Icons';
 import { Meter } from '@/components/Meter';
 import { Print } from '@/components/Print';
-import { type LoadedDrop, exists, explain, loadDrop, rentFor, requireBalance } from '@/lib/chain';
+import { type LoadedDrop, exists, explain, loadDrop, rentFor, requireBalance, send } from '@/lib/chain';
 import { PROGRAM, REPOSITORY, explorer } from '@/lib/config';
 import { shortAddress, sol, when } from '@/lib/format';
 import { type LoadStep, finishLoading, forgetList, listProblem } from '@/lib/loading';
@@ -219,7 +219,7 @@ export function DropView() {
       }
       // the price of each, each NFT's rent and Core's fee (about 0.003 SOL), a receipt if one is made
       await requireBalance(client, buyer.address, (priceAt(fresh, now) + 3_200_000n) * BigInt(n) + (receiptRent ?? 0n), n === 1 ? 'this mint' : `minting ${n}`);
-      await client.sendTransaction(await claimInstructions({ program: PROGRAM, drop: address, state: fresh, buyer, asset: asset!, moreAssets, receiptExists, receiptRent }));
+      await send(client, await claimInstructions({ program: PROGRAM, drop: address, state: fresh, buyer, asset: asset!, moreAssets, receiptExists, receiptRent }));
       let nfts: Minted['nfts'];
       if (fresh.pictures > 0) {
         // which picture each one drew, as Core keeps it: its name, and its URI's number
@@ -264,7 +264,7 @@ export function DropView() {
     setFailure('');
     setBusy('take');
     try {
-      await client.sendTransaction([await handBackInstruction({ program: PROGRAM, drop: address, state: drop, creator: client.payer })]);
+      await send(client, [await handBackInstruction({ program: PROGRAM, drop: address, state: drop, creator: client.payer })]);
       setTaken(true);
       await refresh();
     } catch (e) {

@@ -190,6 +190,12 @@ fifteen seconds, for requests to that server only ([`lib/patient-fetch.ts`](lib/
 reads change nothing, and a signed transaction sent twice is the same transaction, taken at most once.
 If the server is still busy after that, the page says so plainly and shows what was minted.
 
+The same server sometimes drops the websocket a transaction's confirmation is awaited on, after the
+transaction is sent: the wallet's send then fails although the transaction may have landed. Then, and
+only then, the app asks over HTTP what became of that transaction (`settle` in
+[`lib/chain.ts`](lib/chain.ts)), for up to a minute, and goes on if it went through or explains its
+error if it failed, so a mint that landed is never reported as failed.
+
 ## The client library
 
 [`lib/lean-drop.ts`](lib/lean-drop.ts) is the contract from the client's side, written from the layout
