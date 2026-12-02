@@ -57,7 +57,10 @@ async function connect(): Promise<{ client: Client; program: Address }> {
     const client = await createClient()
       .use(signerFromFile(new URL('../../keys/devnet-deployer.json', import.meta.url).pathname))
       .use(solanaDevnetRpc({ transactionConfig: { version: 0 } }));
-    // the public devnet RPC answers 429 to bursts: wait and send again
+    // The public devnet RPC answers 429 to bursts, and its websocket sometimes fails to connect. Either
+    // can happen after a transaction went out, so a transaction that may have been sent is looked up
+    // by its signature, and sent again only if it never landed: sending one that did a second time
+    // runs it twice.
     const send = client.sendTransaction.bind(client);
     const patient = async (ixs: Instruction[]) => {
       for (let i = 0; ; i++) {
@@ -65,10 +68,33 @@ async function connect(): Promise<{ client: Client; program: Address }> {
           return await send(ixs as never);
         } catch (e) {
           const said = String(e) + JSON.stringify(e, (_, v) => (typeof v === 'bigint' ? String(v) : v));
-          if (i >= 6 || !/429|Too Many Requests/.test(said)) throw e;
+          const busy = /429|Too Many Requests/.test(said);
+          const lost = /WebSocket failed to connect/.test(said);
+          if (!busy && !lost) throw e;
+          const signature = /Failed to send transaction \(([1-9A-HJ-NP-Za-km-z]{64,90})\)/.exec(said)?.[1];
+          if (signature) {
+            const landed = await statusOf(signature, lost ? 30 : 8);
+            if (landed === 'ok') return signature;
+            if (landed) throw new Error(`${signature} failed: ${landed}`, { cause: e });
+          }
+          if (lost || i >= 6) throw e;
           await new Promise((r) => setTimeout(r, 4000 * (i + 1)));
         }
       }
+    };
+    // 'ok', what went wrong, or undefined if it is nowhere to be seen after that many looks
+    const statusOf = async (signature: string, looks: number) => {
+      for (let i = 0; i < looks; i++) {
+        await new Promise((r) => setTimeout(r, 2000));
+        try {
+          const status = (await client.rpc.getSignatureStatuses([signature as never], { searchTransactionHistory: true }).send()).value[0];
+          if (status?.err) return JSON.stringify(status.err, (_, v) => (typeof v === 'bigint' ? String(v) : v));
+          if (status?.confirmationStatus === 'confirmed' || status?.confirmationStatus === 'finalized') return 'ok';
+        } catch {
+          // a 429 on the lookup itself: look again
+        }
+      }
+      return undefined;
     };
     return { client: { ...client, sendTransaction: patient } as unknown as Client, program: DEVNET_PROGRAM };
   }
@@ -102,7 +128,17 @@ async function main() {
   console.log(`${mode}: program ${program}, paid by ${payer.address}\n`);
 
   const data = async (a: Address) => {
-    const account = await fetchEncodedAccount(client.rpc, a);
+    let account;
+    // the public devnet RPC answers 429 to bursts of reads too: wait and read again
+    for (let i = 0; ; i++) {
+      try {
+        account = await fetchEncodedAccount(client.rpc, a);
+        break;
+      } catch (e) {
+        if (mode !== 'devnet' || i >= 6 || !/429|Too Many Requests/.test(String(e))) throw e;
+        await new Promise((r) => setTimeout(r, 4000 * (i + 1)));
+      }
+    }
     return account.exists ? { owner: account.programAddress, data: account.data, lamports: account.lamports } : undefined;
   };
   const readDrop = async (a: Address): Promise<Drop> => {
@@ -387,6 +423,16 @@ async function main() {
     phasedState.minted === 2n && phasedState.collected === 4_000n && phasedGot === 4_000n,
     `${phasedGot} lamports`,
   );
+
+  // on devnet, the test's own wallets hand back what they have left to the wallet that paid for them
+  if (mode === 'devnet') {
+    for (const wallet of [buyer, treasury, partner]) {
+      const left = (await data(wallet.address))?.lamports ?? 0n;
+      if (left > 0n) {
+        await client.sendTransaction([getTransferSolInstruction({ source: wallet, destination: payer.address, amount: lamports(left) })]);
+      }
+    }
+  }
 
   console.log(`\n${passed} passed, ${failed} failed`);
   if (mode === 'devnet') {

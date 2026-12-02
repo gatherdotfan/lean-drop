@@ -1,0 +1,150 @@
+import type { ReactNode } from 'react';
+import { lamportsFromSol, shortAddress, sol } from '@/lib/format';
+import { shareOf } from '@/lib/lean-drop';
+import type { Draft, KeptPicture, Problems } from './draft';
+
+type Props = {
+  draft: Draft;
+  picture?: KeptPicture;
+  problems: Problems;
+  /** The connected wallet, if there is one yet. */
+  me?: string;
+  /** About what creating the drop takes from the wallet, in lamports. */
+  cost: bigint;
+  edit: (step: number) => void;
+  locked: boolean;
+};
+
+/** A `datetime-local` value as a date and time in the reader's own zone, with the zone named. */
+export function localTime(value: string): string {
+  const d = new Date(value);
+  if (!Number.isFinite(d.getTime())) return value;
+  return d.toLocaleString(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' });
+}
+
+const priceWords = (l: bigint) => (l === 0n ? 'Free' : `${sol(l)} SOL`);
+
+/** "Name #1, Name #2 and so on, up to Name #100", or every name for a drop of three or fewer. */
+function nftNames(name: string, supply: bigint): string {
+  const n = (i: bigint | number) => `${name} #${i}`;
+  if (supply === 1n) return n(1);
+  if (supply === 2n) return `${n(1)} and ${n(2)}`;
+  if (supply === 3n) return `${n(1)}, ${n(2)} and ${n(3)}`;
+  return `${n(1)}, ${n(2)} and so on, up to ${n(supply)}`;
+}
+
+/** Everything the drop will be, in plain words, each with a way back to the step that sets it. */
+export function Review({ draft, picture, problems, me, cost, edit, locked }: Props) {
+  const name = draft.name.trim();
+  const supply = problems.supply ? undefined : BigInt(draft.supply);
+  const first = lamportsFromSol(draft.price);
+  const prices = [first, ...draft.phases.map((p) => lamportsFromSol(p.price))];
+  const others = draft.split.map((r) => ({ address: r.address.trim(), share: Number(r.share) || 0 }));
+  const yourShare = 100 - others.reduce((n, o) => n + o.share, 0);
+
+  const row = (term: string, value: ReactNode, step?: number, what?: string) => (
+    <div>
+      <dt>{term}</dt>
+      <dd>
+        <div className="review-value">{value}</div>
+        {step !== undefined && (
+          <button type="button" className="linkish edit" disabled={locked} onClick={() => edit(step)} aria-label={`Edit ${what ?? term.toLowerCase()}`}>
+            Edit
+          </button>
+        )}
+      </dd>
+    </div>
+  );
+
+  // what the drop makes if every one sells: one amount at one price, or a range over the phases
+  let total: ReactNode = '';
+  if (supply !== undefined && prices.every((p) => p !== undefined)) {
+    const ps = prices as bigint[];
+    const lo = ps.reduce((a, b) => (b < a ? b : a)) * supply;
+    const hi = ps.reduce((a, b) => (b > a ? b : a)) * supply;
+    if (hi === 0n) total = 'Nothing: every NFT is free.';
+    else if (lo === hi) {
+      const each = ps[0]!;
+      const toOthers = others.reduce((n, o) => n + shareOf(each, o.share), 0n);
+      total = others.length && !problems.split
+        ? <>{sol(hi)} SOL<small>{sol((each - toOthers) * supply)} SOL to you and {sol(toOthers * supply)} SOL to the others.</small></>
+        : <>{sol(hi)} SOL<small>All of it to your wallet.</small></>;
+    } else {
+      total = <>Between {sol(lo)} and {sol(hi)} SOL<small>Depending on the phase each one sells in{others.length && !problems.split ? `, ${yourShare}% of it to you` : ''}.</small></>;
+    }
+  }
+
+  return (
+    <dl className="review">
+      {row(
+        'Picture',
+        picture ? (
+          <span className="review-picture">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={picture.dataUrl} alt="" />
+            <span>{picture.width} × {picture.height}, {Math.ceil(picture.blob.size / 1024)} KB</span>
+          </span>
+        ) : <span className="problem">{problems.picture}</span>,
+        1,
+        'the picture',
+      )}
+      {row(
+        'Name',
+        problems.name ? <span className="problem">{problems.name}</span> : (
+          <>{name}<small>The NFTs: {supply !== undefined ? nftNames(name, supply) : `${name} #1, and so on`}.</small></>
+        ),
+        2,
+        'the name',
+      )}
+      {row('Description', draft.description.trim() ? <span className="review-text">{draft.description.trim()}</span> : <span className="muted">None</span>, 2, 'the description')}
+      {row('How many', supply !== undefined ? <>{supply.toLocaleString('en')}<small>The drop never mints more than this.</small></> : <span className="problem">{problems.supply}</span>, 3, 'how many')}
+      {row(
+        'Price',
+        problems.price ? <span className="problem">{problems.price}</span> : (
+          <>
+            {priceWords(first!)}{first ? ' each' : ''}
+            {draft.phases.length > 0 && <small>Phase 1, {draft.start ? `from ${localTime(draft.start)}` : 'from the moment the drop is created'}.</small>}
+          </>
+        ),
+        3,
+        'the price',
+      )}
+      {draft.phases.length > 0 && row(
+        'Later phases',
+        <ol className="review-list">
+          {draft.phases.map((phase, i) => (
+            <li key={i}>
+              {lamportsFromSol(phase.price) === undefined ? '?' : priceWords(lamportsFromSol(phase.price)!)}{lamportsFromSol(phase.price) ? ' each' : ''}
+              <small>Phase {i + 2}, from {phase.start ? localTime(phase.start) : '?'}.</small>
+            </li>
+          ))}
+        </ol>,
+        4,
+        'the phases',
+      )}
+      {row(
+        'Paid to',
+        others.length === 0 ? (
+          <>Your wallet, 100%</>
+        ) : (
+          <>
+            <ul className="review-list">
+              <li>Your wallet{me ? <> (<span className="address">{shortAddress(me)}</span>)</> : ''}{problems.split ? '' : `, ${yourShare}%`}<small>And what rounding leaves.</small></li>
+              {others.map((o, i) => (
+                <li key={i}><span className="address">{o.address ? shortAddress(o.address) : 'No address yet'}</span>, {o.share}%</li>
+              ))}
+            </ul>
+            {problems.split && <p className="problem">{problems.split}</p>}
+          </>
+        ),
+        4,
+        'the split',
+      )}
+      {row('Most per wallet', draft.perWallet ? `${Number(draft.perWallet).toLocaleString('en')}` : 'No limit', 4, 'the limit per wallet')}
+      {row('Minting opens', draft.start ? localTime(draft.start) : 'As soon as the drop is created', 4, 'when minting opens')}
+      {row('Minting ends', draft.stop ? localTime(draft.stop) : 'When the last one is minted', 4, 'when minting ends')}
+      {total && row('If every one sells', total)}
+      {row('Cost to create', <>About {sol(cost)} SOL<small>Rent for the drop’s account and its collection, which stays in them, and the network fee. Paid by the wallet that creates it.</small></>)}
+    </dl>
+  );
+}
