@@ -143,7 +143,7 @@ namespace LeanDrop.VerifyFrame
 
 open LeanSVM LeanSVM.CPI LeanDrop.Verify LeanDrop.VerifyChecks LeanDrop.VerifyReceipts
   LeanDrop.VerifyWindow LeanDrop.VerifyAllowlist LeanDrop.VerifyWrites
-open LeanDrop.VerifyNames (Lengths createV1 decimal dotJson)
+open LeanDrop.VerifyNames (Lengths createV1 decimal dotJson packJson)
 open LeanDrop.VerifyMinted (checkMinted_frame)
 
 /-- Address arithmetic: sums of addresses read as natural numbers, then `omega`. -/
@@ -692,6 +692,40 @@ theorem storeU32_handler {p o : UInt64} {v : UInt32} {s s' : SvmState} {u : Unit
     (h : storeU32 p o v s = .ok u s') : s'.cpiHandler = s.cpiHandler := by
   rw [VerifyNames.storeU32_ok h]; rfl
 
+theorem storeU64_handler {p o : UInt64} {v : UInt64} {s s' : SvmState} {u : Unit}
+    (h : storeU64 p o v s = .ok u s') : s'.cpiHandler = s.cpiHandler := by
+  simp only [storeU64, rawStoreU64] at h; cases h; rfl
+
+/-- `packData` leaves the model of the other programs as it was. -/
+theorem packData_handler {data d number len : UInt64} {s s' : SvmState}
+    (h : packData data d number s = .ok len s') : s'.cpiHandler = s.cpiHandler := by
+  unfold packData at h
+  obtain ⟨_, _, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := VerifyNames.loadU8_ok h1
+  obtain ⟨_, _, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := VerifyNames.loadU8_ok h1
+  obtain ⟨scratch, s1, h1, h⟩ := bind_ok h
+  have e1 : s1.cpiHandler = s.cpiHandler := by
+    simp only [stackAlloc, rawStackAlloc] at h1
+    cases h1
+    rfl
+  obtain ⟨first, s2, hwd, h⟩ := bind_ok h
+  have e2 := writeDigits_handler _ _ _ _ _ _ _ _ rfl hwd
+  obtain ⟨_, s3, h3, h⟩ := bind_ok h
+  obtain ⟨_, s4, h4, h⟩ := bind_ok h
+  obtain ⟨_, s5, h5, h⟩ := bind_ok h
+  obtain ⟨_, s6, h6, h⟩ := bind_ok h
+  obtain ⟨_, s7, h7, h⟩ := bind_ok h
+  obtain ⟨_, s8, h8, h⟩ := bind_ok h
+  obtain ⟨_, s9, h9, h⟩ := bind_ok h
+  obtain ⟨_, s10, h10, h⟩ := bind_ok h
+  obtain ⟨_, s11, h11, h⟩ := bind_ok h
+  obtain ⟨_, s12, h12, h⟩ := bind_ok h
+  obtain ⟨-, rfl⟩ := pure_ok h
+  rw [storeU8_handler h12, storeU8_handler h11, storeU64_handler h10, memcpy_handler h9,
+    storeU32_handler h8, memcpy_handler h7, memcpy_handler h6,
+    storeU32_handler h5, storeU8_handler h4, storeU8_handler h3, e2, e1]
+
 /-- `createData` leaves the model of the other programs as it was. -/
 theorem createData_handler {data d number len : UInt64} {s s' : SvmState}
     (h : createData data d number s = .ok len s') : s'.cpiHandler = s.cpiHandler := by
@@ -731,7 +765,8 @@ def mint (c : ClaimAccounts) (pp : Pictures) (number : UInt64) : SolanaM Unit :=
   let d := AccountView.dataPtr c.drop
   let bump ← loadU8 d offBump
   let data ← stackAlloc 224
-  let dataLen ← if pp.count == 0 then createData data d number
+  let cards := (← loadU8 d offCards).toUInt64
+  let dataLen ← if pp.count == 0 then (if cards == 0 then createData data d number else packData data d number)
     else pictureCreateData data d (AccountView.keyPtr c.drop) pp number
   let accs ← stackAlloc 48
   storeU64 accs 0  c.coreProg
@@ -897,6 +932,75 @@ theorem payAndMint_own_eq_mint {c : ClaimAccounts} {sp : Splits} {pp : Pictures}
   unfold paidAll paidTo
   simp [h1, h2, h3, h4]
 
+/-- The URI of what a claim mints, of NFT `number` of the drop whose data is at `d`, in `s`: the URI
+prefix, the number in decimal and ".json"; or, on a drop of packs, the URI prefix and "pack.json". -/
+def mintUri (s : SvmState) (d number : UInt64) : List UInt8 :=
+  if (s.readU8 (d + offCards)).toUInt64 = 0 then
+    s.readBytes (d + offUri) (s.readU8 (d + offUriLen)).toNat ++ decimal number.toNat ++ dotJson
+  else s.readBytes (d + offUri) (s.readU8 (d + offUriLen)).toNat ++ packJson
+
+/-- On a drop that is not of packs, the URI of what a claim mints is that of NFT `number`. -/
+theorem mintUri_of_cards {s : SvmState} {d number : UInt64}
+    (hc : (s.readU8 (d + offCards)).toUInt64 = 0) :
+    mintUri s d number =
+      s.readBytes (d + offUri) (s.readU8 (d + offUriLen)).toNat ++ decimal number.toNat ++ dotJson := by
+  unfold mintUri; rw [if_pos hc]
+
+/-- The URI of what a claim mints is read from the drop's 560 bytes of data. -/
+theorem mintUri_congr {s t : SvmState} {d number : UInt64} (hd : d.toNat + 560 ≤ 2 ^ 64)
+    (h : ∀ x : UInt64, d.toNat ≤ x.toNat → x.toNat < d.toNat + 560 → s.mem x = t.mem x) :
+    mintUri s d number = mintUri t d number := by
+  have e554 : (d + offCards).toNat = d.toNat + 554 := by show (d + 554).toNat = _; aw
+  have e10 : (d + offUriLen).toNat = d.toNat + 10 := by show (d + 10).toNat = _; aw
+  have e144 : (d + offUri).toNat = d.toNat + 144 := by show (d + 144).toNat = _; aw
+  have r1 : s.readU8 (d + offCards) = t.readU8 (d + offCards) := h _ (by omega) (by omega)
+  have r2 : s.readU8 (d + offUriLen) = t.readU8 (d + offUriLen) := h _ (by omega) (by omega)
+  have hlt := (t.readU8 (d + offUriLen)).toNat_lt
+  have r3 : s.readBytes (d + offUri) (t.readU8 (d + offUriLen)).toNat
+      = t.readBytes (d + offUri) (t.readU8 (d + offUriLen)).toNat :=
+    VerifyNames.readBytes_eq_of_mem_eq (by omega) fun x h1 h2 => h x (by omega) (by omega)
+  unfold mintUri; rw [r1, r2, r3]
+
+/-- The instruction's data a claim's minting writes, on a drop that is not of pictures: `createData`,
+or on a drop of packs `packData`. It always goes through. -/
+theorem mintData_ok (data d number : UInt64) (s : SvmState) :
+    ∃ len s', (if ((s.readU8 (d + offCards)).toUInt64 == 0) = true then createData data d number
+      else packData data d number) s = .ok len s' := by
+  split
+  · exact VerifyNames.createData_ok _ _ _ _
+  · exact VerifyNames.packData_ok _ _ _ _
+
+/-- And what it writes: `CreateV1` of the NFT's name and its URI (`mintUri`), in no more than 216
+bytes, at `data`; the stack 24 bytes lower; nothing else but those and the 24 bytes of scratch; and the
+model of the other programs as it was. -/
+theorem mintData_run {data d number len : UInt64} {s s' : SvmState}
+    (hl : Lengths s d)
+    (hdata : data.toNat + 224 ≤ 2 ^ 64)
+    (hd : d.toNat + 352 ≤ 2 ^ 64)
+    (hsp : 24 ≤ s.stackSp.toNat)
+    (hdd : data.toNat + 224 ≤ d.toNat ∨ d.toNat + 352 ≤ data.toNat)
+    (hsd : s.stackSp.toNat ≤ data.toNat ∨ data.toNat + 224 ≤ s.stackSp.toNat - 24)
+    (hsdr : s.stackSp.toNat ≤ d.toNat ∨ d.toNat + 352 ≤ s.stackSp.toNat - 24)
+    (h : (if ((s.readU8 (d + offCards)).toUInt64 == 0) = true then createData data d number
+      else packData data d number) s = .ok len s') :
+    s'.readBytes data len.toNat = createV1
+        (s.readBytes (d + offName) (s.readU8 (d + offNameLen)).toNat ++ decimal number.toNat)
+        (mintUri s d number) ∧
+      len.toNat ≤ 216 ∧ s'.stackSp = s.stackSp - 24 ∧
+      (∀ x : UInt64, (x.toNat < data.toNat ∨ data.toNat + 224 ≤ x.toNat) →
+        (x.toNat < s.stackSp.toNat - 24 ∨ s.stackSp.toNat ≤ x.toNat) → s'.mem x = s.mem x) ∧
+      s'.cpiHandler = s.cpiHandler := by
+  unfold mintUri
+  by_cases hc : (s.readU8 (d + offCards)).toUInt64 = 0
+  · rw [if_pos (by simp [hc])] at h
+    obtain ⟨hb, -, hl', hs, hm⟩ := VerifyNames.createData_run data d number len s s' hl
+      hdata hd hsp hdd hsd hsdr h
+    exact ⟨by rw [if_pos hc]; exact hb, hl', hs, hm, createData_handler h⟩
+  · rw [if_neg (by simp [hc])] at h
+    obtain ⟨hb, hl', hs, hm⟩ := VerifyNames.packData_run data d number len s s' hl
+      hdata hd hsp hdd hsd hsdr h
+    exact ⟨by rw [if_neg hc]; exact hb, by omega, hs, hm, packData_handler h⟩
+
 /-- Minting, up to the call to Metaplex Core, and what follows the call. It takes 296 bytes of stack
 and writes only there: the instruction's data and the addresses of the six accounts, of which the
 second is the asset's. The call is made in `u`, where everything above the stack is as it was, and
@@ -925,9 +1029,7 @@ theorem mint_run {c : ClaimAccounts} {pp : Pictures} {number : UInt64} {t s' : S
       u.readBytes data dataLen.toNat = createV1
         (t.readBytes (AccountView.dataPtr c.drop + offName)
           (t.readU8 (AccountView.dataPtr c.drop + offNameLen)).toNat ++ decimal number.toNat)
-        (t.readBytes (AccountView.dataPtr c.drop + offUri)
-          (t.readU8 (AccountView.dataPtr c.drop + offUriLen)).toNat ++ decimal number.toNat
-          ++ dotJson) ∧
+        (mintUri t (AccountView.dataPtr c.drop) number) ∧
       u.cpiHandler = t.cpiHandler ∧ accs.toNat + 72 = data.toNat ∧ dataLen.toNat ≤ 216 := by
   unfold mint at h
   obtain ⟨bump, t0, h0, h⟩ := bind_ok h
@@ -939,14 +1041,35 @@ theorem mint_run {c : ClaimAccounts} {pp : Pictures} {number : UInt64} {t s' : S
   obtain ⟨data, t1, ha, h⟩ := bind_ok h
   obtain ⟨hdata, hsp1, hmem1, hh1⟩ := stackAlloc_ok (k := 224) ha (by decide) rfl (by omega)
   clear ha
+  obtain ⟨kb, t1', hk, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU8_ok hk
+  clear hk
   dsimp only at h
   rw [if_pos (by simp [hpp])] at h
   obtain ⟨dataLen, t2, hcd, h⟩ := bind_ok h
-  obtain ⟨hbytes, -, hlen, hsp2, hmem2⟩ := VerifyNames.createData_run data (AccountView.dataPtr c.drop)
-    number dataLen t1 t2 (hl.of_frame (by rw [hmem1]) (by rw [hmem1]))
-    (by omega) (by have := hd.2; omega) (by rw [hsp1]; omega) (by omega) (by rw [hsp1]; omega)
-    (by rw [hsp1]; omega) hcd
-  have hh2 := createData_handler hcd
+  have hl1 : Lengths t1 (AccountView.dataPtr c.drop) := hl.of_frame (by rw [hmem1]) (by rw [hmem1])
+  obtain ⟨hbytes, hlen, hsp2, hmem2, hh2⟩ : t2.readBytes data dataLen.toNat = createV1
+        (t1.readBytes (AccountView.dataPtr c.drop + offName)
+          (t1.readU8 (AccountView.dataPtr c.drop + offNameLen)).toNat ++ decimal number.toNat)
+        (mintUri t1 (AccountView.dataPtr c.drop) number) ∧
+      dataLen.toNat ≤ 216 ∧ t2.stackSp = t1.stackSp - 24 ∧
+      (∀ x : UInt64, (x.toNat < data.toNat ∨ data.toNat + 224 ≤ x.toNat) →
+        (x.toNat < t1.stackSp.toNat - 24 ∨ t1.stackSp.toNat ≤ x.toNat) → t2.mem x = t1.mem x) ∧
+      t2.cpiHandler = t1.cpiHandler := by
+    unfold mintUri
+    by_cases hc : (t1.readU8 (AccountView.dataPtr c.drop + offCards)).toUInt64 = 0
+    · rw [if_pos (by simp [hc])] at hcd
+      obtain ⟨hb, -, hl', hs, hm⟩ := VerifyNames.createData_run data (AccountView.dataPtr c.drop)
+        number dataLen t1 t2 hl1
+        (by omega) (by have := hd.2; omega) (by rw [hsp1]; omega) (by omega) (by rw [hsp1]; omega)
+        (by rw [hsp1]; omega) hcd
+      exact ⟨by rw [if_pos hc]; exact hb, hl', hs, hm, createData_handler hcd⟩
+    · rw [if_neg (by simp [hc])] at hcd
+      obtain ⟨hb, hl', hs, hm⟩ := VerifyNames.packData_run data (AccountView.dataPtr c.drop)
+        number dataLen t1 t2 hl1
+        (by omega) (by have := hd.2; omega) (by rw [hsp1]; omega) (by omega) (by rw [hsp1]; omega)
+        (by rw [hsp1]; omega) hcd
+      exact ⟨by rw [if_neg hc]; exact hb, by omega, hs, hm, packData_handler hcd⟩
   clear hcd
   rw [hsp1] at hsp2 hmem2
   have hsp2' : t2.stackSp.toNat + 24 = data.toNat := by
@@ -996,14 +1119,13 @@ theorem mint_run {c : ClaimAccounts} {pp : Pictures} {number : UInt64} {t s' : S
   have hbytes' : u6.readBytes data dataLen.toNat = createV1
       (t.readBytes (AccountView.dataPtr c.drop + offName)
         (t.readU8 (AccountView.dataPtr c.drop + offNameLen)).toNat ++ decimal number.toNat)
-      (t.readBytes (AccountView.dataPtr c.drop + offUri)
-        (t.readU8 (AccountView.dataPtr c.drop + offUriLen)).toNat ++ decimal number.toNat
-        ++ dotJson) := by
+      (mintUri t (AccountView.dataPtr c.drop) number) := by
     have e1 : ∀ (a : UInt64) (k : Nat), t1.readBytes a k = t.readBytes a k :=
       fun a k => VerifyNames.readBytes_congr fun i _ => by rw [hmem1]
     have e2 : ∀ a : UInt64, t1.readU8 a = t.readU8 a :=
       fun a => by show t1.mem a = t.mem a; rw [hmem1]
-    rw [e1, e1, e2, e2] at hbytes
+    simp only [mintUri, e1, e2] at hbytes
+    unfold mintUri
     rw [← hbytes]
     exact VerifyNames.readBytes_eq_of_mem_eq (by omega) fun x h1 h2 =>
       (T0.frame x (by omega)).trans (by rw [hmem3])
@@ -1237,15 +1359,18 @@ theorem fixedEntry_bounds {s : SvmState} {c : ClaimAccounts} {sp : Splits}
   · rw [if_pos h0]
     exact ⟨hcore, Nat.le_refl _, Nat.le_refl _, by omega, Or.inl rfl, hs.sizes c.coreProg (by simp)⟩
   · rw [if_neg h0]
-    rcases hpe with hz | ⟨f1, f2, f3⟩
-    · exact absurd hz h0
     have z1 := hs.pic_sizes h0 (nextOf s c.coreProg) (by simp)
     have z2 := hs.pic_sizes h0 (nextOf s (nextOf s c.coreProg)) (by simp)
     have z3 := hs.pic_sizes h0 (nextOf s (nextOf s (nextOf s c.coreProg))) (by simp)
     have b1 := follows_bounds (follows_nextOf s c.coreProg) hcore (by omega)
-    have b2 := follows_bounds (follows_nextOf s (nextOf s c.coreProg)) f1 (by omega)
-    have b3 := follows_bounds (follows_nextOf s (nextOf s (nextOf s c.coreProg))) f2 (by omega)
-    exact ⟨f3, by omega, by omega, by omega, Or.inr (by omega), z3⟩
+    rcases hpe with hz | ⟨hk, f1, f2, f3⟩ | ⟨hk, f1⟩
+    · exact absurd hz h0
+    · rw [if_pos hk]
+      have b2 := follows_bounds (follows_nextOf s (nextOf s c.coreProg)) f1 (by omega)
+      have b3 := follows_bounds (follows_nextOf s (nextOf s (nextOf s c.coreProg))) f2 (by omega)
+      exact ⟨f3, by omega, by omega, by omega, Or.inr (by omega), z3⟩
+    · rw [if_neg hk]
+      exact ⟨f1, by omega, by omega, by omega, Or.inr (by omega), z1⟩
 
 /-- A claim's checks walk the accounts in order, so they are laid out so; and the last of the eight
 ends low in the address space. -/
@@ -2571,9 +2696,7 @@ theorem payAndMint_names_the_nft_of_layout {c : ClaimAccounts} {sp : Splits} {pp
       t.readBytes data dataLen.toNat = createV1
         (s.readBytes (AccountView.dataPtr c.drop + offName)
           (s.readU8 (AccountView.dataPtr c.drop + offNameLen)).toNat ++ decimal number.toNat)
-        (s.readBytes (AccountView.dataPtr c.drop + offUri)
-          (s.readU8 (AccountView.dataPtr c.drop + offUriLen)).toNat ++ decimal number.toNat
-          ++ dotJson) := by
+        (mintUri s (AccountView.dataPtr c.drop) number) := by
   have L' := L
   have l6 := L'.sysAfter
   have la := L'.asset_fits
@@ -2614,15 +2737,13 @@ theorem payAndMint_names_the_nft_of_layout {c : ClaimAccounts} {sp : Splits} {pp
   obtain ⟨u, v, accs, data, dataLen, hcall, hchk, -, -, -, -, -, -, -, -, -, hbytes, -⟩ :=
     mint_run hmint hpp (hl.of_frame r9 r10) (by omega) (by omega)
   rw [r8] at hcall
-  rw [r9, r10] at hbytes
+  rw [r9] at hbytes
   refine ⟨u, v, accs, data, dataLen, hcall, hchk, ?_⟩
   rw [hbytes,
     VerifyNames.readBytes_eq_of_mem_eq (s := t0) (t := s)
       (a := AccountView.dataPtr c.drop + offName) (by omega)
       fun x h1 h2 => hdrop x (by omega) (by omega),
-    VerifyNames.readBytes_eq_of_mem_eq (s := t0) (t := s)
-      (a := AccountView.dataPtr c.drop + offUri) (by omega)
-      fun x h1 h2 => hdrop x (by omega) (by omega)]
+    mintUri_congr (s := t0) (t := s) (by omega) fun x h1 h2 => hdrop x (by omega) (by omega)]
 
 /-- An account's lamports read the same in two states where their eight bytes are the same. -/
 theorem lamports_congr' {s t : SvmState} {A : UInt64} (hA : A.toNat + 80 ≤ 2 ^ 64)
@@ -2653,7 +2774,7 @@ theorem fixedOf_small (s : SvmState) (c : ClaimAccounts) : (fixedOf s c).toNat �
       have em : ((0 : UInt64) - 1).toNat = 18446744073709551615 := rfl
       rw [UInt64.toNat_add, em]
       omega
-  split <;> split <;> exact hX _ (by decide) (by decide)
+  split <;> split <;> (try split) <;> exact hX _ (by decide) (by decide)
 
 /-- Walking `k` entries on from `e`, each full entry met before the last has no more than 10 MiB of
 data. -/
@@ -2836,10 +2957,11 @@ theorem others_length {count : UInt64} (sp : Splits) (h1 : 1 ≤ count.toNat) (h
 /-! ## A claim -/
 
 /-- What a claim's rule on pictures found, `pp`, in the state `s` the claim began in, on a claim given
-`n` accounts (`LeanDrop.pictureRule`, on the drop's count of pictures). -/
+`n` accounts (`LeanDrop.claimPictures`, on the drop's cards per pack: `LeanDrop.pictureRule` or
+`LeanDrop.packRule` on its count of pictures). -/
 def PicturesFound (s : SvmState) (c : ClaimAccounts) (n : UInt64) (progId : Ptr) (pp : Pictures) :
     Prop :=
-  ∃ s1 : SvmState, pictureRule c n (s.readU8 (AccountView.dataPtr c.drop + offPictures)).toUInt64
+  ∃ s1 : SvmState, claimPictures c n (s.readU8 (AccountView.dataPtr c.drop + offCards)).toUInt64
     progId s = .ok pp s1
 
 /-- On a drop with no pictures, it found none. -/
@@ -2847,9 +2969,15 @@ theorem PicturesFound.none {s : SvmState} {c : ClaimAccounts} {n : UInt64} {prog
     {pp : Pictures} (h : PicturesFound s c n progId pp) :
     (s.readU8 (AccountView.dataPtr c.drop + offPictures)).toUInt64 = 0 → pp.count = 0 := fun h0 => by
   obtain ⟨s1, hpr⟩ := h
-  rcases VerifyPictures.pictureRule_run hpr with ⟨-, rfl, -⟩ | P
-  · rfl
-  · exact absurd h0 P.some
+  rw [(VerifyPictures.claimPictures_none hpr h0).2.2]
+
+/-- A drop with no pictures is not of packs: a claim from a drop of packs needs its pictures. -/
+theorem PicturesFound.cards {s : SvmState} {c : ClaimAccounts} {n : UInt64} {progId : Ptr}
+    {pp : Pictures} (h : PicturesFound s c n progId pp) :
+    (s.readU8 (AccountView.dataPtr c.drop + offPictures)).toUInt64 = 0 →
+      (s.readU8 (AccountView.dataPtr c.drop + offCards)).toUInt64 = 0 := fun h0 => by
+  obtain ⟨s1, hpr⟩ := h
+  exact (VerifyPictures.claimPictures_none hpr h0).1
 
 /-- A claim that goes through, around its calls: it passed its checks; and, of the other treasuries
 its checks found (`SplitChecked`), on the machine a claim runs on (`Setting`) and on a drop whose
@@ -2936,12 +3064,8 @@ theorem claim_around_its_calls (a0 : AccountView) (n : UInt64) (progId ixPtr : P
     claim_front h
   obtain ⟨rfl, hc⟩ := claimAccounts_ok _ _ _ _ _ h0
   obtain ⟨hprev, hext⟩ := pictureRule_prev hpr
-  have hpp0 : (s.readU8 (AccountView.dataPtr c.drop + offPictures)).toUInt64 = 0 → pp.count = 0 :=
-    fun h0 => by
-      rcases VerifyPictures.pictureRule_run hpr with ⟨-, rfl, -⟩ | P
-      · rfl
-      · exact absurd h0 P.some
   have hPF : PicturesFound s c n progId pp := ⟨_, hpr⟩
+  have hpp0 := hPF.none
   unfold claimRest at h
   obtain ⟨_, sa, hallow, h⟩ := bind_ok h
   obtain ⟨limit, s1, h2, h⟩ := bind_ok h
@@ -3071,7 +3195,8 @@ theorem claim_around_its_calls (a0 : AccountView) (n : UInt64) (progId ixPtr : P
     omega
   have hfixed : (if ((s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 == 0) = true then
       (8 : UInt64) else 9) +
-      (if ((s.readU8 (AccountView.dataPtr c.drop + offPictures)).toUInt64 == 0) = true then 0 else 3) +
+      (if ((s.readU8 (AccountView.dataPtr c.drop + offPictures)).toUInt64 == 0) = true then 0
+          else if ((s.readU8 (AccountView.dataPtr c.drop + offCards)).toUInt64 == 0) = true then 3 else 1) +
       ((s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 - 1) = fixedOf s c := rfl
   rw [hfixed] at hmints hex
   have hlen := extraList_length ex (n - fixedOf s c)
@@ -3866,9 +3991,7 @@ theorem payAndMint_call_of_layout {c : ClaimAccounts} {sp : Splits} {pp : Pictur
       w.readBytes data dataLen.toNat = createV1
         (s.readBytes (AccountView.dataPtr c.drop + offName)
           (s.readU8 (AccountView.dataPtr c.drop + offNameLen)).toNat ++ decimal number.toNat)
-        (s.readBytes (AccountView.dataPtr c.drop + offUri)
-          (s.readU8 (AccountView.dataPtr c.drop + offUriLen)).toNat ++ decimal number.toNat
-          ++ dotJson) ∧
+        (mintUri s (AccountView.dataPtr c.drop) number) ∧
       (∀ x : UInt64, s.stackSp.toNat ≤ x.toNat →
         (x.toNat < c.buyer.toNat + 72 ∨ c.buyer.toNat + 80 ≤ x.toNat) →
         (x.toNat < c.treasury.toNat + 72 ∨ c.treasury.toNat + 80 ≤ x.toNat) →
@@ -3922,13 +4045,11 @@ theorem payAndMint_call_of_layout {c : ClaimAccounts} {sp : Splits} {pp : Pictur
   obtain ⟨w, v, accs, data, dataLen, hcall, hchk, hsw, hacc, hup, r0, r1, r2, r3, r4, r5, hbytes,
     hhw, hdata, hdl⟩ := mint_run hmint hpp (hl.of_frame r9 r10) (by omega) (by omega)
   rw [r8] at hcall
-  rw [r9, r10,
+  rw [r9,
     VerifyNames.readBytes_eq_of_mem_eq (s := t0) (t := s)
       (a := AccountView.dataPtr c.drop + offName) (by omega)
       fun x h1 h2 => hdrop x (by omega) (by omega),
-    VerifyNames.readBytes_eq_of_mem_eq (s := t0) (t := s)
-      (a := AccountView.dataPtr c.drop + offUri) (by omega)
-      fun x h1 h2 => hdrop x (by omega) (by omega)] at hbytes
+    mintUri_congr (s := t0) (t := s) (by omega) fun x h1 h2 => hdrop x (by omega) (by omega)] at hbytes
   refine ⟨w, v, accs, data, dataLen, hcall, hchk, hhw.trans hh0, by omega, by omega, by omega,
     by omega, by omega, hdl, r0, r1, r2, r3, r4, r5, hbytes,
     fun x hx g1 g2 g3 g4 g5 g6 => (hup x (by omega)).trans (hfr0 x hx g1 g2 g3 g4 g5 g6)⟩
@@ -5516,11 +5637,11 @@ theorem claim_names_the_nft (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
   have r8 : t0.readU8 (AccountView.dataPtr c.drop + offBump)
       = s.readU8 (AccountView.dataPtr c.drop + offBump) := hup _ (by omega)
   rw [r8] at hcall
-  rw [r9, r10, hnum,
+  have hdd := dataPtr_toNat (A := c.drop) (by omega)
+  rw [r9, mintUri_congr (s := t0) (t := s) (by omega) (fun x h1 h2 => hup x (by omega)),
+    mintUri_of_cards (hpr0.cards hnp), hnum,
     VerifyNames.readBytes_eq_of_mem_eq (s := t0) (t := s)
-      (a := AccountView.dataPtr c.drop + offName) (by omega) fun x h1 h2 => hup x (by omega),
-    VerifyNames.readBytes_eq_of_mem_eq (s := t0) (t := s)
-      (a := AccountView.dataPtr c.drop + offUri) (by omega) fun x h1 h2 => hup x (by omega)]
+      (a := AccountView.dataPtr c.drop + offName) (by omega) fun x h1 h2 => hup x (by omega)]
     at hbytes
   exact ⟨t, v, accs, data, dataLen, hcall, hbytes⟩
 
@@ -5654,7 +5775,8 @@ theorem claim_adds_one_to_the_receipt (a0 : AccountView) (n : UInt64) (progId ix
       (Setting s c sp → OffStackOf s 360 progId 32 →
         let limit := (s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64
         let extra : UInt64 :=
-          if ((s.readU8 (AccountView.dataPtr c.drop + offPictures)).toUInt64 == 0) = true then 0 else 3
+          if ((s.readU8 (AccountView.dataPtr c.drop + offPictures)).toUInt64 == 0) = true then 0
+          else if ((s.readU8 (AccountView.dataPtr c.drop + offCards)).toUInt64 == 0) = true then 3 else 1
         let others := extra + ((s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 - 1)
         (limit = 0 ∧ (8 + others ≤ n ∧ n ≤ 8 + others + 4)) ∨
         (∃ receipt count : UInt64, limit ≠ 0 ∧ (9 + others ≤ n ∧ n ≤ 9 + others + 4) ∧
@@ -5698,8 +5820,9 @@ theorem claim_adds_one_to_the_receipt (a0 : AccountView) (n : UInt64) (progId ix
       obtain ⟨R, hR, -, -, -, heq, hle⟩ := hk' hl
       obtain rfl := hfol.unique hR
       have hf : fixedOf s c
-          = 9 + ((if ((s.readU8 (AccountView.dataPtr c.drop + offPictures)).toUInt64 == 0) = true then
-              0 else 3) + ((s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 - 1)) := by
+          = 9 + ((if ((s.readU8 (AccountView.dataPtr c.drop + offPictures)).toUInt64 == 0) = true then 0
+              else if ((s.readU8 (AccountView.dataPtr c.drop + offCards)).toUInt64 == 0) = true then 3
+              else 1) + ((s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 - 1)) := by
         unfold fixedOf
         rw [if_neg (by simpa using hl), UInt64.add_assoc]
       rw [hf, hchk.count] at heq
@@ -5731,7 +5854,8 @@ theorem _root_.LeanDrop.VerifyWrites.claim_counts_the_wallet (a0 : AccountView) 
       (WalletSetting s c progId →
         let limit := (s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64
         let extra : UInt64 :=
-          if ((s.readU8 (AccountView.dataPtr c.drop + offPictures)).toUInt64 == 0) = true then 0 else 3
+          if ((s.readU8 (AccountView.dataPtr c.drop + offPictures)).toUInt64 == 0) = true then 0
+          else if ((s.readU8 (AccountView.dataPtr c.drop + offCards)).toUInt64 == 0) = true then 3 else 1
         let others := extra + ((s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 - 1)
         (limit = 0 ∧ (8 + others ≤ n ∧ n ≤ 8 + others + 4)) ∨
         (∃ receipt count : UInt64, limit ≠ 0 ∧ (9 + others ≤ n ∧ n ≤ 9 + others + 4) ∧
@@ -5769,8 +5893,9 @@ theorem _root_.LeanDrop.VerifyWrites.claim_counts_the_wallet (a0 : AccountView) 
       obtain ⟨R, hR, -, -, -, heq, hle⟩ := hk' hl
       obtain rfl := hfol.unique hR
       have hf : fixedOf s c
-          = 9 + ((if ((s.readU8 (AccountView.dataPtr c.drop + offPictures)).toUInt64 == 0) = true then
-              0 else 3) + ((s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 - 1)) := by
+          = 9 + ((if ((s.readU8 (AccountView.dataPtr c.drop + offPictures)).toUInt64 == 0) = true then 0
+              else if ((s.readU8 (AccountView.dataPtr c.drop + offCards)).toUInt64 == 0) = true then 3
+              else 1) + ((s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 - 1)) := by
         unfold fixedOf
         rw [if_neg (by simpa using hl), UInt64.add_assoc]
       rw [hf, hchk.count] at heq

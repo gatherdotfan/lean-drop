@@ -1,13 +1,15 @@
 import type { ReactNode } from 'react';
 import { lamportsFromSol, oddsText, shortAddress, sol } from '@/lib/format';
 import { shareOf } from '@/lib/lean-drop';
-import { type Draft, type KeptPicture, type Problems, type ShownPicture, supplyOf, totalOf } from './draft';
+import { type Draft, type KeptPicture, type Problems, type ShownPicture, cardsOf, supplyOf, totalOf } from './draft';
 
 type Props = {
   draft: Draft;
   picture?: KeptPicture;
   /** A drop of several: each picture's file, by id. */
   files: Map<string, ShownPicture>;
+  /** A drop of packs: the pack's art, as the app drew it. */
+  packArt?: string;
   problems: Problems;
   /** The connected wallet, if there is one yet. */
   me?: string;
@@ -37,11 +39,18 @@ function nftNames(name: string, supply: bigint): string {
 }
 
 /** Everything the drop will be, in plain words, each with a way back to the step that sets it. */
-export function Review({ draft, picture, files, problems, me, cost, edit, locked }: Props) {
+export function Review({ draft, picture, files, packArt, problems, me, cost, edit, locked }: Props) {
   const name = draft.name.trim();
-  const several = draft.kind === 'several';
-  const supply = several ? (problems.supply || problems.picture ? undefined : totalOf(draft.pictures)) : problems.supply ? undefined : BigInt(draft.supply);
-  const firstNames = draft.pictures.slice(0, 2).map((p, i) => p.name.trim() || `Picture ${i + 1}`);
+  const packs = draft.kind === 'packs';
+  const several = draft.kind !== 'one';
+  const cards = cardsOf(draft);
+  // how many the drop sells: NFTs, or on a drop of packs, packs
+  const supply = packs
+    ? (problems.supply || problems.picture ? undefined : BigInt(draft.supply))
+    : several ? (problems.supply || problems.picture ? undefined : totalOf(draft.pictures)) : problems.supply ? undefined : BigInt(draft.supply);
+  // the supplies' sum: every NFT of a drop of several, every card of a drop of packs
+  const cardsTotal = several ? totalOf(draft.pictures) : undefined;
+  const firstNames = draft.pictures.slice(0, 2).map((p, i) => p.name.trim() || `${packs ? 'Design' : 'Picture'} ${i + 1}`);
   const first = lamportsFromSol(draft.price);
   const prices = [first, ...draft.phases.map((p) => lamportsFromSol(p.price))];
   const others = draft.split.map((r) => ({ address: r.address.trim(), share: Number(r.share) || 0 }));
@@ -67,7 +76,7 @@ export function Review({ draft, picture, files, problems, me, cost, edit, locked
     const ps = prices as bigint[];
     const lo = ps.reduce((a, b) => (b < a ? b : a)) * supply;
     const hi = ps.reduce((a, b) => (b > a ? b : a)) * supply;
-    if (hi === 0n) total = 'Nothing: every NFT is free.';
+    if (hi === 0n) total = packs ? 'Nothing: every pack is free.' : 'Nothing: every NFT is free.';
     else if (lo === hi) {
       const each = ps[0]!;
       const toOthers = others.reduce((n, o) => n + shareOf(each, o.share), 0n);
@@ -81,8 +90,21 @@ export function Review({ draft, picture, files, problems, me, cost, edit, locked
 
   return (
     <dl className="review">
+      {packs && row(
+        'Pack',
+        <span className="review-pack">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          {packArt ? <img src={packArt} alt="The pack’s picture, as the app drew it" /> : <span className="review-missing" />}
+          <span>
+            {cards ? `${cards} ${cards === 1 ? 'card' : 'cards'} in each pack` : <span className="problem">{problems.picture}</span>}
+            <small>A pack is an NFT its holder can keep, send or sell. Opening it, at any time, burns it and gives its holder its cards, drawn then. The app drew its picture.</small>
+          </span>
+        </span>,
+        1,
+        'the cards in a pack',
+      )}
       {several ? row(
-        'Pictures',
+        packs ? 'Card designs' : 'Pictures',
         <>
           {problems.picture && <p className="problem" style={{ marginTop: 0, marginBottom: '0.5rem' }}>{problems.picture}</p>}
           <ol className="review-pictures">
@@ -94,16 +116,18 @@ export function Review({ draft, picture, files, problems, me, cost, edit, locked
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   {f ? <img src={f.url} alt="" /> : <span className="review-missing" />}
                   <span className="review-pic-name">{p.name.trim() || <span className="problem">No name</span>}</span>
-                  <span className="review-pic-supply">{s !== undefined ? `${s.toLocaleString('en')}${supply ? ` of ${supply.toLocaleString('en')}` : ''}` : '?'}</span>
-                  <span className="review-pic-odds">{s !== undefined && supply ? oddsText(s, supply) : ''}</span>
+                  <span className="review-pic-supply">{s !== undefined ? `${s.toLocaleString('en')}${cardsTotal ? ` of ${cardsTotal.toLocaleString('en')}` : ''}` : '?'}</span>
+                  <span className="review-pic-odds">{s !== undefined && cardsTotal ? oddsText(s, cardsTotal) : ''}</span>
                 </li>
               );
             })}
           </ol>
-          <small>Each NFT is drawn at random among the pictures with any left, so each one’s chance is its share of what is left.</small>
+          <small>{packs
+            ? 'Each card is drawn at random, when its pack is opened, among the designs with any left: its chance is its design’s share of what is left.'
+            : 'Each NFT is drawn at random among the pictures with any left, so each one’s chance is its share of what is left.'}</small>
         </>,
         1,
-        'the pictures',
+        packs ? 'the designs' : 'the pictures',
       ) : row(
         'Picture',
         picture ? (
@@ -119,7 +143,9 @@ export function Review({ draft, picture, files, problems, me, cost, edit, locked
       {row(
         'Name',
         problems.name ? <span className="problem">{problems.name}</span> : (
-          several
+          packs
+            ? <>{name}<small>The packs: “{name} Pack #1”{supply !== undefined && supply > 1n ? ` to “${name} Pack #${supply.toLocaleString('en')}”` : ''}. Each card is named after its design and numbered among all the cards: “{firstNames[0]} #1”{cardsTotal ? `, and so on up to #${cardsTotal.toLocaleString('en')}` : ''}.</small></>
+          : several
             ? <>{name}<small>The drop and its collection. Each NFT is named after the picture it draws, with its number in the drop: “{firstNames[0]} #1” or “{firstNames[1] ?? firstNames[0]} #1”, and so on{supply !== undefined ? ` up to #${supply.toLocaleString('en')}` : ''}.</small></>
             : <>{name}<small>The NFTs: {supply !== undefined ? nftNames(name, supply) : `${name} #1, and so on`}.</small></>
         ),
@@ -130,16 +156,18 @@ export function Review({ draft, picture, files, problems, me, cost, edit, locked
       {row(
         'How many',
         supply !== undefined
-          ? <>{supply.toLocaleString('en')}<small>{several ? 'The sum of the pictures’ supplies. The drop never mints more than this.' : 'The drop never mints more than this.'}</small></>
+          ? packs
+            ? <>{supply.toLocaleString('en')} {supply === 1n ? 'pack' : 'packs'} of {cards}<small>{(supply * BigInt(cards ?? 0)).toLocaleString('en')} cards in all, which the designs’ supplies add up to. The drop never sells more packs than this.</small></>
+            : <>{supply.toLocaleString('en')}<small>{several ? 'The sum of the pictures’ supplies. The drop never mints more than this.' : 'The drop never mints more than this.'}</small></>
           : <span className="problem">{problems.supply || problems.picture}</span>,
-        several ? 1 : 3,
-        several ? 'the supplies' : 'how many',
+        several && !packs ? 1 : 3,
+        several && !packs ? 'the supplies' : 'how many',
       )}
       {row(
         'Price',
         problems.price ? <span className="problem">{problems.price}</span> : (
           <>
-            {priceWords(first!)}{first ? ' each' : ''}
+            {priceWords(first!)}{first ? (packs ? ' a pack' : ' each') : ''}
             {draft.phases.length > 0 && <small>Phase 1, {draft.start ? `from ${localTime(draft.start)}` : 'from the moment the drop is created'}.</small>}
           </>
         ),
@@ -177,10 +205,15 @@ export function Review({ draft, picture, files, problems, me, cost, edit, locked
         4,
         'the split',
       )}
-      {row('Most per wallet', draft.perWallet ? `${Number(draft.perWallet).toLocaleString('en')}` : 'No limit', 4, 'the limit per wallet')}
-      {row('Minting opens', draft.start ? localTime(draft.start) : 'As soon as the drop is created', 4, 'when minting opens')}
-      {row('Minting ends', draft.stop ? localTime(draft.stop) : 'When the last one is minted', 4, 'when minting ends')}
+      {row('Most per wallet', draft.perWallet ? `${Number(draft.perWallet).toLocaleString('en')}${packs ? (Number(draft.perWallet) === 1 ? ' pack' : ' packs') : ''}` : 'No limit', 4, 'the limit per wallet')}
+      {row(packs ? 'Sales open' : 'Minting opens', draft.start ? localTime(draft.start) : 'As soon as the drop is created', 4, packs ? 'when sales open' : 'when minting opens')}
+      {row(packs ? 'Sales end' : 'Minting ends', draft.stop ? localTime(draft.stop) : packs ? 'When the last pack is sold' : 'When the last one is minted', 4, packs ? 'when sales end' : 'when minting ends')}
+      {packs && draft.stop && row('Opening packs', 'Any time, forever: the end of sales does not stop a pack from being opened')}
       {total && row('If every one sells', total)}
+      {packs && row(
+        'The collection',
+        <>Never handed back<small>You will never control this drop’s collection. Nobody can ever change a pack or a card, not you and not anyone else, so every pack can always be opened.</small></>,
+      )}
       {row('Cost to create', <>About {sol(cost)} SOL<small>Rent for the drop’s account{several ? ', its pictures account' : ''} and its collection, which stays in them, and the network {several ? 'fees' : 'fee'}. Paid by the wallet that creates it.</small></>)}
     </dl>
   );

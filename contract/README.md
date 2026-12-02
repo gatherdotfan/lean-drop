@@ -21,7 +21,7 @@ Metaplex Core create the next numbered NFT in the collection, owned by them.
 - **The collection can be handed back,** if the opening names a creator: once the drop is sold out or
   past its stop, and not before, that address can take the collection as its own
   (see [Handing the collection back](#handing-the-collection-back)). A drop that names none keeps its
-  collection out of everyone's hands for good.
+  collection out of everyone's hands for good, and a drop of packs must name none.
 - **Royalties,** if the opening asks for them, fixed for good.
 - **A split,** if the drop wants one: the price of every claim is shared among up to four wallets, by
   whole percents fixed at the opening.
@@ -38,7 +38,11 @@ Metaplex Core create the next numbered NFT in the collection, owned by them.
   NFT drawn among them when it is minted, weighted by what each has left
   (see [Random pictures](#random-pictures)). **The draw can be chosen by a bot on mainnet**: read that
   section before using it there.
-- **Small.** 41 KB of sBPF, no heap allocation. A claim costs about 14,900 compute units, nearly all of it
+- **Packs,** if the drop wants them: it sells packs of 1 to 5 cards, NFTs that can change hands and
+  that their holder opens whenever they like, the program then burning the pack and minting its cards,
+  each drawn among the drop's designs (see [Pack drops](#pack-drops)). **The draw can be chosen on
+  mainnet here too.**
+- **Small.** 50 KB of sBPF, no heap allocation. A claim costs about 15,100 compute units, nearly all of it
   Metaplex Core's, and about 600 more on a drop with a limit per wallet.
 
 > **Experimental and unaudited.** lean-svm describes itself as for educational and research use only,
@@ -47,14 +51,15 @@ Metaplex Core create the next numbered NFT in the collection, owned by them.
 
 ## The program
 
-[`LeanDrop/Program.lean`](LeanDrop/Program.lean) has four instructions:
+[`LeanDrop/Program.lean`](LeanDrop/Program.lean) has five instructions:
 
 | | | accounts |
 |---|---|---|
-| 0 | **OpenDrop** `bump, nameLen, uriLen, cap, price, perWallet, start, stop`, the collection's `bump`, name and URI lengths, the number of royalty creators and the royalty, the treasury's address, the creator's and the allowlist's root, the other treasuries' addresses, the four shares and how many treasuries there are, the other two phases and how many phases there are, how many pictures (0 for none); then `name, uri`, the collection's name and URI, and the royalty creators | drop (signer), collection, authority, payer (signer), system program, Metaplex Core, and on a drop of pictures its pictures account |
-| 1 | **Claim**, and on a drop with an allowlist `path` and the buyer's proof | buyer (signer), drop, authority, treasury, collection, asset (signer), system program, Metaplex Core, and on a drop of pictures its pictures account, SlotHashes and Instructions, and on a drop with a limit per wallet the buyer's receipt, and then the drop's other treasuries, if it splits its price, and the other new assets of a claim of several |
+| 0 | **OpenDrop** `bump, nameLen, uriLen, cap, price, perWallet, start, stop`, the collection's `bump`, name and URI lengths, the number of royalty creators and the royalty, the treasury's address, the creator's and the allowlist's root, the other treasuries' addresses, the four shares and how many treasuries there are, the other two phases and how many phases there are, how many pictures (0 for none), how many cards a pack has (0 for a drop claimed directly); then `name, uri`, the collection's name and URI, and the royalty creators | drop (signer), collection, authority, payer (signer), system program, Metaplex Core, and on a drop of pictures its pictures account |
+| 1 | **Claim**, and on a drop with an allowlist `path` and the buyer's proof | buyer (signer), drop, authority, treasury, collection, asset (signer), system program, Metaplex Core, and on a drop of pictures its pictures account, SlotHashes and Instructions, or on a drop of packs its pictures account alone, and on a drop with a limit per wallet the buyer's receipt, and then the drop's other treasuries, if it splits its price, and the other new assets of a claim of several |
 | 2 | **HandBack** | creator (signer), drop, authority, collection, system program, Metaplex Core |
 | 3 | **AddPictures** `first, count`, and for each picture its name's length, its name and its supply | the wallet that may add them (signer), drop, pictures account |
+| 4 | **OpenPack** | holder (signer), drop, authority, collection, pack, system program, Metaplex Core, pictures account, SlotHashes, Instructions, and a new asset (signer) for each card |
 
 A drop is a 560-byte account of the program (its layout is in the file's header), created by whoever
 opens it as a new keypair. Its authority is the address `["auth", drop, bump]` of the program.
@@ -169,7 +174,8 @@ add plugins, and mint more NFTs into it. What they cannot change is the royaltie
 authority. So for a buyer, what the drop promises about its collection holds while the drop runs, and
 after that it is the creator who is trusted. **A drop opened with no creator (32 zeros) never hands its
 collection to anyone:** nobody can sign for that address, and its NFTs stay as they were claimed. Which
-of the two a drop is can be read from its account.
+of the two a drop is can be read from its account. A [drop of packs](#pack-drops) is always of the
+second kind: its opening must name no creator.
 
 The drop's own account is not changed by a handing back, and nothing about the drop can be changed by
 the creator: not its cap, its price or its treasury.
@@ -318,7 +324,8 @@ drop of one phase checks the counts first and refuses with 6001.
 ### Random pictures
 
 A drop can have up to 100 pictures (`maxPictures`) instead of one name prefix for all its NFTs. Each
-picture has a name, 1 to 32 bytes of text, and a supply; the supplies add up to the drop's cap. Each
+picture has a name, 1 to 32 bytes of text, and a supply; the supplies add up to the drop's cap (on a
+[drop of packs](#pack-drops), to the cap times the cards per pack). Each
 NFT is drawn among the pictures that have any left, weighted by what each has left, when it is minted:
 a picture with 3 left is three times as likely as one with 1 left.
 
@@ -378,6 +385,104 @@ wanted, at no cost but the fee. (That does not stop the choosing above, which ne
 claims in one transaction are taken. Some wallets add an instruction of their own to every transaction
 they sign; with those, a claim on a drop of pictures is refused.
 
+### Pack drops
+
+A drop is opened either as a drop claimed directly, as every drop above is, or as a drop of **packs**.
+A pack is a Metaplex Core NFT in the drop's collection, which its holder can keep, send or sell as any
+NFT. Whoever holds one can **open** it, at any time and for good: the program has Core burn the pack and
+create its cards in the same collection, owned by the holder. The drop's cap is the number of packs;
+each pack has 1 to 5 cards (`maxCards`), the same number for every pack of the drop.
+
+The cards are drawn from the drop's **designs**, which are its pictures as above: up to 100, each with a
+name and a supply, added by the same AddPictures. On a drop of packs the supplies add up to the cap
+times the cards per pack, so that every card of every pack has a design.
+
+> **On mainnet, a holder can choose their cards.** A card is drawn when its pack is opened, by the same
+> draw as a drop of pictures: the most recent slot hash, the drop's address and the count of cards
+> minted before it. Whoever opens a pack can work the draw out before sending the opening, and send it
+> only when it gives the cards they want: through Jito bundles, by running a validator, or simply by
+> simulating it slot after slot. A pack has no deadline, so they can wait as long as they like. On a drop
+> whose designs are worth different amounts, that is a way to take the rare ones. As for random
+> pictures, this is known and accepted for devnet, and **is to be revisited before any mainnet use**.
+
+**Opening a drop of packs.** OpenDrop gives the number of cards per pack at byte 346 of its data (0 for
+a drop claimed directly) and, as for a drop of pictures, the number of designs at byte 345 and the
+pictures account as its seventh account. The drop records the cards per pack at byte 554. An opening is
+refused (`InvalidArgument`) with more than 5 cards per pack, with cards per pack and no designs, with
+more designs than the cap times the cards per pack, or when the packs and their cards together, the cap
+times one more than the cards per pack, are more than Core can count in a collection (32 bits): a
+collection's count of what was ever minted into it counts the packs and the cards alike. It is also
+refused if it names a creator: a drop of packs never hands its collection back (below).
+
+**Adding the designs** is AddPictures, as above, but the last batch must bring the sum of the supplies to
+the cap times the cards per pack, and no batch may bring it past that.
+
+**Claiming packs.** A claim on a drop of packs is the claim above in every way: the price, the phases and
+their allowlists, the split among the treasuries, the limit per wallet and up to five in one claim. What
+it counts and mints is packs: the drop's minted, the receipt's count and the cap are all of packs. It
+gives the drop's pictures account after Core's program, and nothing else for the designs: no draw is
+made, so it takes neither sysvar and may share its transaction with any other program's instructions.
+The pictures account is only read, and need not be writable. Until every design is added a claim is
+refused with error 6009. Each pack is named the name prefix and its number (`Pack #7`), as any NFT of a
+drop claimed directly, and its URI is the URI prefix and `pack.json`, the same for every pack of the
+drop: one metadata file serves them all. A claim of one pack costs about 15,350 compute units.
+
+**Opening a pack** is a fifth instruction, OpenPack, `[4]`. Its accounts are the holder (writable,
+signing), the drop (which need not be writable: an opening does not write it), the drop's authority,
+the collection, the pack, the System program, Metaplex Core, the drop's pictures account, SlotHashes,
+Instructions, and then one new asset for each card of a pack, each a new keypair that signs, exactly as
+many as the drop's packs have cards. The program checks, before it calls Core:
+
+- that the drop is a drop of packs, every design added (6009), and the collection the drop's;
+- that the pack is Core's, an asset, in the drop's collection, and has exactly the drop's pack URI. While
+  the collection is the program's, nobody but the program mints into it or changes what is in it, and it
+  gives that URI to packs and to nothing else, so the URI is what tells a pack from a card. The name is
+  not checked. Anything else given as the pack (a card, another drop's pack with the same prefixes, an
+  NFT of another collection, a pack already opened) is refused with error 6011;
+- that the pack's owner is the holder who signed (`IllegalOwner` otherwise). A pack sent to another
+  wallet is opened by that wallet, and no longer by whoever sent it;
+- that the drop has a pack still sealed: fewer opened than minted (6011 otherwise);
+- that the opening is alone in its transaction but for the System program and Compute Budget, and not
+  called by another program (6010), as a claim on a drop of pictures must be.
+
+Then Core burns the pack (`BurnV1`, the holder signing as its owner), and for each card, one after
+another: whatever is at its address goes to the holder, its design is drawn (`drawCard`: as
+`drawPicture`, on the count of cards the drop has minted before it, and modulo the cards left), Core
+creates it in the collection, owned by the holder, and the program reads it back (`checkMinted`) as a
+claim does. A card is named after its design, ` #` and its number among all the drop's cards (`Ace #14`),
+and its URI is the URI prefix, the design's index and `.json`, as an NFT of random pictures. Last, the
+pictures account counts one more pack opened (bytes 56 to 64 of it). The cards minted so far are always
+the packs opened times the cards per pack, which is the count the draw uses.
+
+Neither the drop's being sold out nor its stop matters to an opening: a pack can be opened after both.
+The program finds every account before it calls Core, as a claim does, since the pack's and each card's
+accounts change length when Core burns or makes them.
+
+**Lamports.** The holder pays each card's rent and Core's fee, as a buyer does for an NFT. Core leaves the
+burned pack as an account of one byte, a 0, still Core's, and sends the holder (as the burn's payer) the
+rent of every byte the pack held but one; the rent of that byte and Core's fee of 0.0015 SOL stay in the
+pack's old account. The collection counts every pack and every card as minted, and holds one fewer for
+each pack burned.
+
+**A drop of packs never hands its collection back.** Its opening must name no creator (32 zeros), and
+is refused with `InvalidArgument` otherwise, so the drop's own account shows that there is none; HandBack
+on it is refused as on any drop with no creator. So every pack can always be opened, whenever its
+holder likes, and nobody can ever change a pack or a card: the collection stays at an address only the
+program signs for, and the program changes nothing in it.
+
+**A pack burned instead of opened.** Core lets the owner of any asset burn it, and a holder can burn a
+pack through Core itself instead of opening it. That pack can then never be opened (6011), and its cards
+are never minted: they stay in the designs' supplies for good, and the drop can then never mint all of
+its cards. The tests show it.
+
+**Cost and size.** An opening of a pack of three costs about 50,000 compute units, and one of five about
+78,000 on a drop of ten designs and up to about 82,500 on one of a hundred designs with names of 32 bytes and a
+URI prefix of 128: within the 200,000 an instruction has without a Compute Budget instruction, and far
+within the 1,400,000 a transaction can have. It is 16 accounts and 6 signatures (the holder and five
+cards), 953 bytes of a transaction's 1,232 when the holder pays the fee. The largest claim of packs, five
+of them with four treasuries and a limit per wallet, is 17 accounts, 1,019 bytes and about 93,300
+compute units.
+
 ### The call into Metaplex Core
 
 lean-svm ships helpers for the System and Token programs only. `coreCreateSigned` in
@@ -390,7 +495,7 @@ wrapper) are passed as Core's own address, which is how Core reads an absent acc
 
 ## What is proven
 
-Twenty-four layers, all checked by Lean, with no `sorry` and no axiom of our own: 743 theorems. Every
+Twenty-five layers, all checked by Lean, with no `sorry` and no axiom of our own: 775 theorems. Every
 theorem rests on Lean's `propext`, `Quot.sound` and `Classical.choice` at most: `make proofs` prints
 what each rests on and fails if any names another axiom ([`scripts/axioms.py`](scripts/axioms.py)), and
 CI runs it.
@@ -398,10 +503,24 @@ CI runs it.
 **Drops of random pictures are proven only in part.** Every theorem below about a whole claim (what it
 writes and leaves alone, the NFT's name, the lamports it moves, what it sends Core, that a good one goes
 through, and a drop's whole life through its claims) is of a claim on a drop **with no pictures**: each
-takes that as a hypothesis (`NoPictures`). What is proven of drops of pictures (their opening, the
-adding of their pictures, the draw, and the checks every claim on one passes) is in
-[its own layer](#random-pictures-proven), with what is not proven of them yet. The program's openings,
+takes that as a hypothesis (`NoPictures`). A drop of packs has pictures (its designs), so those are not
+about claims of packs either. What is proven of drops of pictures (their opening, the adding of their
+pictures, the draw, and the checks every claim on one passes) is in
+[its own layer](#random-pictures-proven), and what is proven of drops of packs in
+[theirs](#pack-drops-proven), each with what is not proven of them yet. The program's openings,
 handings back and every theorem about the model hold of every drop.
+
+Pack drops changed the opening (the cards per pack, byte 554), the claim (the rule on packs, and a
+pack's URI) and AddPictures (the supplies add up to the cap times the cards per pack), and added
+OpenPack. The theorems those touch are restated, not dropped: an opening's checks include the cards
+per pack (`OpenChecked.cards`) and its records the byte (`openDrop_records_cards`); a claim's rule on
+pictures is `claimPictures`, the rule on pictures or on packs, and `PicturesFound.none`,
+`PicturesFound.cards` say that on a drop with no pictures it is neither; the URI of what a claim mints
+is `mintUri` (`nftUri`, `uriOf`, `uriOfBytes` of a drop's bytes), the NFT's own URI or, on a drop of
+packs, the URI prefix and `pack.json`, so the claim theorems that name the NFT name the pack on a drop
+of packs; AddPictures' total is the cap, or the cap times the cards per pack; the theorems of the
+mint of a picture (`claim_names_its_picture`, `claim_counts_its_picture`, `claim_keeps_what_is_left`)
+take a drop that is not of packs; and the entry point has a fifth instruction (`entrypoint_ok`).
 
 That includes what a solver would vouch for. lean-svm proves its two lemmas for reading back an 8-byte
 write with `bv_decide`, a SAT solver whose certificates Lean checks by running compiled code and not in
@@ -1086,7 +1205,7 @@ instructions as lean-svm runs them:
 - `aloneRule_ok`: if the rule passes, every top-level instruction of the transaction is this
   program's, the System program's or Compute Budget's, and the one running is this program's own.
 - `claim_checks_its_pictures`, `claim_waits_for_every_picture`: a claim that goes through on a drop of
-  pictures was given its own pictures account, writable, with every picture added when the claim began,
+  pictures that is not of packs was given its own pictures account, writable, with every picture added when the claim began,
   and the SlotHashes and Instructions sysvars, and was alone in its transaction.
 - `pictureData_run`, `pictureCreateData_run`: the data a claim on a drop of pictures builds for an NFT
   is Core's `CreateV1` of the name `<the picture's name> #<number>` and the URI
@@ -1096,10 +1215,11 @@ instructions as lean-svm runs them:
   (112 more than on a drop with none: 88 for the draw, 48 for the two numbers, less the 24 a drop with
   none takes for its one), and writes nothing above the stack but the lamports a claim moves and the 4
   bytes of the drawn picture's count.
-- `claim_names_its_picture`: so a claim on a drop of pictures asks Core, for its first NFT, for an
+- `claim_names_its_picture`: so a claim on a drop of pictures (not of packs) asks Core, for its first NFT, for an
   asset with that name and URI, of a picture that had some left, read as the drop and its pictures
   account were when the claim began.
-- `claim_counts_its_picture`, `claim_keeps_what_is_left`: a claim of one NFT on a drop of pictures adds
+- `claim_counts_its_picture`, `claim_keeps_what_is_left`: a claim of one NFT on a drop of pictures (not
+  of packs) adds
   one to the drawn picture's count, one to the drop's count minted, and changes no other byte of the
   pictures; so what the pictures have left between them and what the drop has minted add up to what
   they did, and a drop whose pictures had left its cap less what it had minted still does; and the
@@ -1122,6 +1242,63 @@ instructions as lean-svm runs them:
 - that a claim before every picture is added is refused with 6009 in particular: what is proven is that
   no claim goes through before then;
 - anything about how random the draw is. See [Random pictures](#random-pictures): it is not secret.
+
+<a name="pack-drops-proven"></a>
+**Pack drops** ([`LeanDrop/VerifyPacks.lean`](LeanDrop/VerifyPacks.lean), with the restated theorems
+of the layers above). Of those functions and instructions as lean-svm runs them:
+
+- `openDrop_records_cards`, `openDrop_records_a_pack`: an opening checks the cards per pack it is given
+  to be at most 5, and records them at byte 554; on a drop of packs it has designs and names no
+  creator, and on the machine an opening runs on the drop then records a creator of 32 zeros.
+  `handBack_needs_the_creator`: a handing back that goes through was signed by the creator the drop
+  records, so on a drop of packs by the System program's address, for which no wallet holds a key: no
+  drop of packs is ever handed back.
+- `addPictures_ok`, `addPictures_keeps_the_sum`, `addPictures_sets_what_is_left`: on a drop of packs
+  the supplies added come to no more than the cap times the cards per pack, and to exactly that once
+  every design is in.
+- `packRule_run`, `claimPictures_run`, `claim_checks_its_pictures`, `claim_waits_for_every_picture`: a
+  claim on a drop of packs was given the drop's pictures account after Core's program, this program's,
+  at its address, with every design added; it takes no sysvar, and the pack's URI is the URI prefix
+  and `pack.json` (`packData_run`, `mint_run`).
+- `packAccounts_ok`, `findCards_ok`, `checkPack_ok`, `openPack_run`: an opening of a pack step by step:
+  its accounts, its cards, the pack, the count of packs opened, Core's burn, the cards, and the count
+  written back.
+- `openPack_was_given`: an opening of a pack that goes through was signed by the holder, its first
+  account; was given an open drop of this program's that is of packs, the drop's collection, the
+  System program and Core; on its drop's designs, every one added and the opening alone in its
+  transaction (`PicturesChecked`); exactly one new account for each card of a pack, each a full entry
+  that signed, listed in 40 bytes of stack; and a pack that is a Core asset of the drop's collection
+  whose URI is the drop's URI prefix and `pack.json`, owned by the holder (`HoldsPack`), as the
+  accounts were when the opening began.
+- `openPack_checks_keep`: up to Core's burn, an opening writes only its stack.
+  `openPack_counts_one_more`: an opening goes through only with fewer packs opened than minted, and
+  leaves the count opened one more: so it goes up by one each opening and never passes what was minted.
+- `drawCard_ok`, `drawCard_one_fewer`: a card's draw picks a design of the drop's that had some left,
+  counts it and writes nothing else but its stack; so the designs have one fewer left between them.
+  `openCard_draws`, `cardLoop_cards`, `drawCard_lt`: an opening draws each of its cards, on the count
+  of cards minted before it, and a draw goes through only while that count is below the designs'
+  supplies added up.
+
+**Not proven yet of drops of packs**, and tested instead (`make test`, `make diff`):
+
+- what Core's burn and the cards' calls write: that they leave the drop, the pictures account's other
+  bytes and the cards' accounts as the tests see them, and that the cards are the assets
+  `openCard` asks for; each card's draw is proven in the state it is made in, not against the state
+  the opening began in;
+- that the count of cards minted is always the packs opened times the cards per pack, and so that no
+  design mints past its supply over a drop's whole life;
+- that the drop's minted count is unchanged by an opening (it is read, and the opening does not write
+  the drop, but Core's calls are not yet proven to leave it);
+- that an opening for which the program's own checks pass goes through (`openReady`), and a
+  written-out opening that Lean's kernel computes to go through;
+- that a claim of packs for which `claimReady` is true goes through: `claim_goes_through` is of drops
+  with no pictures;
+- that opening a pack is refused with 6011 in particular when the pack is not one: what is proven is
+  what an opening that goes through was given;
+- that an opening is never refused for its drop's being sold out or stopped: `openPack_run` lays out
+  every step an opening runs, and none of them reads the drop's start, stop, phases or cap, but no
+  theorem says that the outcome does not depend on them;
+- anything about how random the draw is. See [Pack drops](#pack-drops): it is not secret.
 
 **Not proven, and tested instead:**
 
@@ -1148,7 +1325,7 @@ instructions as lean-svm runs them:
 ## Tests
 
 `make test` runs `build/lean_drop.so` in [LiteSVM](https://github.com/LiteSVM/litesvm) (Agave's runtime)
-beside the real Metaplex Core program, as it is on mainnet: 353 checks.
+beside the real Metaplex Core program, as it is on mainnet: 432 checks.
 
 The runtime is given the features active on mainnet: LiteSVM's own list of them, made on 2026-10-26, and
 the two activated since, which change how a program's memory is mapped and checked
@@ -1238,6 +1415,36 @@ version of Agave's crates knows: one newer than those is not seen until the crat
   limit, its rules hold as on a drop of one picture. The largest claim, five NFTs on a drop of pictures
   with four treasuries and a limit, is 19 accounts and 1,085 bytes of a transaction's 1,232, and goes
   through in 94,297 compute units.
+- **Pack drops**: a drop of 4 packs of 3 cards, of three designs of 5, 4 and 3, records its cards per
+  pack. Openings refused: packs of 6 cards or of 255, packs with no designs, more designs than the cap
+  times the cards, and packs and cards Core could not count in 32 bits (one at that limit opens, and so
+  does one pack of five cards of five designs), and an opening of packs that names a creator, where the
+same opening with no packs opens. Designs refused: a last batch that comes to the cap and
+  not the cap times the cards, one short of it, one past it. A claim of a pack before every design is
+  added is refused with 6009. Then a claim mints `Pack #1` at `ar://packs/pack.json`, the buyer's, and no
+  card is drawn; refused without the pictures account or with another drop's; a claim of a pack with a
+  Memo instruction beside it goes through; a claim of two sells it out. Opening the first pack: its three
+  cards are the designs the draw says, named after them and numbered 1 to 3, the holder's; the pack is
+  burned, one byte of Core's holding a byte's rent and Core's fee; the holder is out the cards' rent and
+  fees and has the pack's rent back but a byte's; the collection has minted 7 and holds 6, and the drop
+  is unchanged. Openings refused: by someone else (`IllegalOwner`); of a card, another drop's pack with
+  the same prefixes, the pack already burned, a wallet (6011); with a card fewer or a card more, a card
+  that did not sign or named twice; with a Memo instruction, through another program (6010); with
+  Clock for SlotHashes, another drop's pictures account or collection, the pictures account not
+  writable, no holder's signature; on a drop claimed directly (6011) or one whose designs are not all
+  added (6009); and none of them changes anything. A pack sent through Core to another wallet is opened
+  by it, cards 4 to 6, and no longer by the sender. Once every pack is opened, each design has minted
+  exactly its supply, and handing back is refused, whoever asks, and the collection is the drop's
+  authority's still. A pack is opened after the drop's stop and a hundred years on, and the last pack of
+  a sold out drop opens. A pack burned through Core directly can never be opened, and once the other
+  pack of its drop is opened the drop is sold out with one card of its design never minted, for good. With a split, two phases, an allowlist and a
+  limit of three, the receipt counts packs. Eleven packs of five on ten designs of 1 to 10, claimed
+  and opened at random: every card the design drawn, numbered 1 to 55 once each, no design past its
+  supply, each at exactly its supply at the end, the collection 66 minted and 55 held. The largest
+  claim of packs, five with four treasuries and a limit, is 17 accounts, 1,019 bytes and about 93,300
+  compute units; the largest opening, five cards on a drop of 100 designs with names of 32 bytes and a URI
+  prefix of 128, is 16 accounts and 6 signatures, 953 bytes, and about 80,000 to 82,500 compute units (the draws, and so
+  how far each walks the designs, change with the keys, which are new each run).
 - **Lamports sent to a new NFT's address beforehand**: on a drop with a price and on a free one, a claim
   whose new address someone sent a lamport to, or 5 SOL, goes through, and its buyer ends with exactly
   what was sent more than after a claim nobody interfered with.
@@ -1330,13 +1537,32 @@ instructions, the two sides agreed on every one: 10 openings of drops of picture
 claims on such drops went through and left every account the same, the NFT's drawn picture included;
 `claimReady` called all 136 of those claims good and the real chain refused none of them.
 
+Drops of packs are tried as their own kinds too: openings of them, claims of packs, openings of packs
+(most by a pack's holder, some of a card, another drop's pack or any account, by someone else, with a
+card's address sent lamports, beside Compute Budget's or a Memo's instruction, and then with one or two
+things broken as above), and handings back of drops of packs, sold out or past their stop, with every
+pack opened or some still sealed. An opening
+of a pack is called good by `openReady` (in [`LeanDrop/Ready.lean`](LeanDrop/Ready.lean)), which is to
+an opening what `claimReady` is to a claim, but of which nothing is proven yet. On 3,000 instructions the
+two sides agreed on every one: 8 openings of drops of packs, 49 claims of packs and 94 openings of packs
+went through and left every account the same, the burned pack and each card's drawn design included;
+all 176 handings back of drops of packs were refused, with the same error on both sides; `claimReady`
+called all 49 of those claims good and `openReady` all 94 of those openings, and the real chain refused
+none of them. Most openings of drops of packs name no creator, and the others are refused. With one of `openReady`'s conditions taken out on purpose (that the
+cards' addresses hold no account yet), the real chain refused 2 openings it called good.
+
+Where the real chain fails inside a call and the Lean side was refused by the program itself after it,
+the two still agree if a call of the Lean side's went through first (the model reports whether one did):
+a claim of several, or an opening of a pack, can be refused after its first call, by the models going
+on where the real runtime stopped.
+
 This is a test, not a proof: it says the compiled program did what the Lean says on the instructions
 tried.
 
 ### A model of Metaplex Core
 
 lean-svm models the System program and not Core, and until this model every theorem here took Core to do
-anything at all. [`LeanDrop/CoreModel.lean`](LeanDrop/CoreModel.lean) says what Core does with the three
+anything at all. [`LeanDrop/CoreModel.lean`](LeanDrop/CoreModel.lean) says what Core does with the four
 instructions this program sends it, and with nothing else:
 
 - **`CreateCollectionV1`**, with no plugins or one `Royalties` plugin with no rule set and no authority.
@@ -1349,6 +1575,11 @@ instructions this program sends it, and with nothing else:
   of which stay in the NFT's account; and the collection counts one more minted and one more held.
 - **`UpdateCollectionV1`**, with no new name or URI: the new update authority's address is written over
   the old, and nothing else changes.
+- **`BurnV1`**, by its owner, of an NFT with no plugins in a collection, with no compression proof. What
+  is left is Core's account of one byte, a 0; the rent of the other bytes is sent to the payer, and
+  whatever else the account held, Core's fee among it, stays; the collection holds one fewer and has
+  minted as many as before. That is Core's `close_program_account` and `decrement_size`, as its source
+  has them, and as the real Core does in the tests.
 
 It is our reading of Core, tested and not proven: nothing in this repository is a theorem about the
 program at `CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d`. What it is good for is this:
@@ -1365,7 +1596,7 @@ program at `CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d`. What it is good for i
 - The rent an account needs is the cluster's to set, and is a parameter of the model (the tests take
   it from LiteSVM).
 
-What the program's three instructions leave behind when Core is as this model says is proven:
+What the program's first three instructions leave behind when Core is as this model says is proven (not yet OpenPack's, nor the changes pack drops made to the opening and the claim):
 see [If Core is as modelled](#if-core-is-as-modelled).
 
 ### What the compiler is trusted for
@@ -1410,9 +1641,10 @@ The program is deployed on Solana **devnet**, for testing, at
     WuQm7Zeh8VFtiW8YDbhhx4Tf4nbeZuAaDcQP4Ss6qVk
 
 It was first deployed on 2026-12-01 from commit `22cd495`, and upgraded on 2026-12-02 to the program
-with random pictures, as this commit builds it: 41,176 bytes, sha256
-`12f041a99ddf66dbd871db1b4bece332e83ad2a97368d6ff65c19911f3ff2d68`. With this commit checked out,
-`make onchain PROGRAM=WuQm7Zeh8VFtiW8YDbhhx4Tf4nbeZuAaDcQP4Ss6qVk URL=devnet` answers "the same program".
+with random pictures and then to the program with pack drops, as this commit builds it: 50,120 bytes,
+sha256 `ae9baca5f3c8278c867b2b4ae8e20c6fde01fe84b61101509f228dff86e0457b`. With this commit checked
+out, `make onchain PROGRAM=WuQm7Zeh8VFtiW8YDbhhx4Tf4nbeZuAaDcQP4Ss6qVk URL=devnet` answers "the same
+program".
 
 It is a test deployment and **can be replaced**: its upgrade authority is the wallet that deployed it,
 `Bk9KUk33akWpSNEvvqGcLukZPvsbc3qj7ptCUVPErxWS`, and it will be upgraded as the program changes. What
@@ -1512,6 +1744,14 @@ listed above as not proven and which `make diff` tests.
   the opening can add them.
 - A claim on a drop of pictures must be alone in its transaction but for the System program and Compute
   Budget. A wallet that adds an instruction of its own to what it signs cannot claim from one.
+- **The cards of a pack can be chosen on mainnet** by whoever opens it, who can wait for the slot whose
+  draw they want, with no deadline (see [Pack drops](#pack-drops)). To be revisited before any mainnet
+  use.
+- A drop of packs names no creator and never hands its collection back: nobody can ever rename its
+  collection, change a pack or a card, add plugins or mint into it outside the drop.
+- A pack burned through Core instead of opened leaves its cards in the designs' supplies, never minted;
+  such a drop never mints all its cards.
+- A pack is told from a card by its URI alone, which holds because the collection stays the program's.
 - A claim of five on a drop of pictures with four treasuries and a limit per wallet fits in a
   transaction with an allowlist proof of at most four hashes (an allowlist of at most 16 wallets);
   with fewer NFTs, treasuries or no limit there is room for more.

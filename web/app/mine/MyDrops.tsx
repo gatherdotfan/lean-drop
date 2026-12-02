@@ -13,12 +13,14 @@ import { Print } from '@/components/Print';
 import { WalletControl } from '@/components/WalletControl';
 import { loadDropsBy } from '@/lib/chain';
 import { sol } from '@/lib/format';
-import { type Drop, isOver } from '@/lib/lean-drop';
+import { type Drop, PACK_PATH, isOver } from '@/lib/lean-drop';
+import { readPictures } from '@/lib/loading';
 import { fetchMetadata } from '@/lib/storage';
 import { useNow } from '@/lib/use-now';
 
-/** A drop's picture for its card: the creator's own copy if this browser kept one, else Arweave's. */
-function usePicture(address: Address, uriPrefix: string, random: boolean) {
+/** A drop's picture for its card: the creator's own copy if this browser kept one, else Arweave's; on
+ * a drop of packs, the pack's art. */
+function usePicture(address: Address, uriPrefix: string, random: boolean, packs: boolean) {
   const [picture, setPicture] = useState<string>();
   useEffect(() => {
     try {
@@ -27,15 +29,30 @@ function usePicture(address: Address, uriPrefix: string, random: boolean) {
     } catch {}
     const abort = new AbortController();
     // NFT 1's metadata; on a drop of random pictures, the first picture's
-    void fetchMetadata(`${uriPrefix}${random ? 0 : 1}.json`, abort.signal).then((m) => { if (!abort.signal.aborted && m?.image) setPicture(m.image); });
+    void fetchMetadata(packs ? `${uriPrefix}${PACK_PATH}` : `${uriPrefix}${random ? 0 : 1}.json`, abort.signal).then((m) => { if (!abort.signal.aborted && m?.image) setPicture(m.image); });
     return () => abort.abort();
-  }, [address, uriPrefix, random]);
+  }, [address, uriPrefix, random, packs]);
   return picture;
 }
 
+/** How many packs of a drop of packs are opened, from its pictures account. */
+function useOpened(address: Address, packs: boolean) {
+  const client = useClient<AppClient>();
+  const [opened, setOpened] = useState<bigint>();
+  useEffect(() => {
+    if (!packs) return;
+    let live = true;
+    void readPictures(client, address).then((p) => { if (live && p) setOpened(p.opened); }).catch(() => {});
+    return () => { live = false; };
+  }, [client, address, packs]);
+  return opened;
+}
+
 function Card({ address, drop, now }: { address: Address; drop: Drop; now: bigint }) {
-  const picture = usePicture(address, drop.uriPrefix, drop.pictures > 0);
-  const name = drop.namePrefix.replace(/\s*#$/, '') || 'A drop';
+  const packs = drop.cardsPerPack > 0;
+  const picture = usePicture(address, drop.uriPrefix, drop.pictures > 0, packs);
+  const opened = useOpened(address, packs);
+  const name = (packs ? drop.namePrefix.replace(/\s*Pack\s*#$/, '') : drop.namePrefix.replace(/\s*#$/, '')) || 'A drop';
   const over = isOver(drop, now);
   return (
     <li>
@@ -49,13 +66,21 @@ function Card({ address, drop, now }: { address: Address; drop: Drop; now: bigin
             <div className="card-body">
               <div className="card-top">
                 <strong>{name}</strong>
-                <span className={over ? 'chip' : 'chip live'}>{over ? 'Over' : 'Running'}</span>
+                <span className={over ? 'chip' : 'chip live'}>{over ? (packs && drop.minted === drop.cap ? 'Sold out' : 'Over') : 'Running'}</span>
               </div>
               <Meter minted={drop.minted} cap={drop.cap} />
+              {packs ? (
+                <div className="card-nums">
+                  <span><b>{drop.minted.toString()}</b> of {drop.cap.toString()} packs sold, <b>{opened === undefined ? '…' : opened.toString()}</b> opened</span>
+                  <span><b>{sol(drop.collected)}</b> SOL</span>
+                </div>
+              ) : (
               <div className="card-nums">
                 <span><b>{drop.minted.toString()}</b> of {drop.cap.toString()} minted</span>
                 <span><b>{sol(drop.collected)}</b> SOL collected</span>
               </div>
+              )}
+              {packs && <p className="card-kind">Packs of {drop.cardsPerPack}, {drop.pictures} {drop.pictures === 1 ? 'design' : 'designs'}. Its collection is never handed back.</p>}
             </div>
           }
           className="card-print"

@@ -101,9 +101,10 @@ def claimChecks (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : UI
     SolanaM (ClaimAccounts × Splits × AccountView × List AccountView × Pictures) := do
   let c ← claimAccounts a0 progId
   let d := AccountView.dataPtr c.drop
-  let pp ← pictureRule c n (← loadU8 d offPictures).toUInt64 progId
-  let prev := if pp.count == 0 then c.coreProg else pp.ixs
-  let extra : UInt64 := if pp.count == 0 then 0 else 3
+  let cards := (← loadU8 d offCards).toUInt64
+  let pp ← claimPictures c n cards progId
+  let prev := if cards != 0 then pp.pics else if pp.count == 0 then c.coreProg else pp.ixs
+  let extra : UInt64 := if cards != 0 then 1 else if pp.count == 0 then 0 else 3
   let minted ← loadU64 d offMinted
   let cap ← loadU64 d offCap
   let collected ← loadU64 d offCollected
@@ -217,6 +218,10 @@ before Metaplex Core is called. -/
 def stray (s : SvmState) (c : ClaimAccounts) : Nat :=
   lamports s c.asset
 
+/-- How many cards a pack of the claim's drop has: 0 on a drop claimed directly. -/
+def cardsOf (s : SvmState) (c : ClaimAccounts) : UInt64 :=
+  (s.readU8 (AccountView.dataPtr c.drop + offCards)).toUInt64
+
 /-- The number of the claim's NFT `j`, counting from 0: one more than the drop has minted, and `j`
 more. As a number: nothing wraps. -/
 def numberOf (s : SvmState) (c : ClaimAccounts) (j : Nat) : Nat :=
@@ -258,8 +263,13 @@ the name being the drop's name prefix and the NFT's number, and the URI its URI 
 `.json` (`LeanDrop.VerifyCore.assetV1`). Each NFT's number, and so its length, is its own. -/
 def assetSize (s : SvmState) (c : ClaimAccounts) (pp : Pictures) (ds : List UInt64) (j : Nat) : Nat :=
   if pp.count == 0 then
-    75 + ((s.readU8 (AccountView.dataPtr c.drop + offNameLen)).toNat + digitsUpTo 19 (numberOf s c j))
-      + ((s.readU8 (AccountView.dataPtr c.drop + offUriLen)).toNat + digitsUpTo 19 (numberOf s c j) + 5)
+    if cardsOf s c == 0 then
+      75 + ((s.readU8 (AccountView.dataPtr c.drop + offNameLen)).toNat + digitsUpTo 19 (numberOf s c j))
+        + ((s.readU8 (AccountView.dataPtr c.drop + offUriLen)).toNat + digitsUpTo 19 (numberOf s c j) + 5)
+    else
+      -- on a drop of packs: the name prefix and the number; the URI prefix and "pack.json"
+      75 + ((s.readU8 (AccountView.dataPtr c.drop + offNameLen)).toNat + digitsUpTo 19 (numberOf s c j))
+        + ((s.readU8 (AccountView.dataPtr c.drop + offUriLen)).toNat + 9)
   else
     -- on a drop of pictures: the picture drawn's name, " #" and the number; the URI prefix, the
     -- picture's number and ".json"
@@ -338,10 +348,13 @@ follow, when it is not Core's or the Instructions sysvar's); those of the drop's
 that are not the buyer; and the new assets past the first, `xs`. -/
 def entries (c : ClaimAccounts) (sp : Splits) (last : AccountView) (xs : List AccountView)
     (pp : Pictures) : List AccountView :=
+  -- on a drop of packs the claim's `Pictures` is its pictures account three times, and counts 0
+  let packs := pp.count == 0 && pp.pics != c.coreProg
   [c.buyer, c.drop, c.auth] ++ (if c.treasury == c.buyer then [] else [c.treasury])
     ++ [c.collection, c.asset, c.sysProg, c.coreProg]
-    ++ (if pp.count == 0 then [] else [pp.pics, pp.slotHashes, pp.ixs])
-    ++ (if last == (if pp.count == 0 then c.coreProg else pp.ixs) then [] else [last])
+    ++ (if packs then [pp.pics] else if pp.count == 0 then [] else [pp.pics, pp.slotHashes, pp.ixs])
+    ++ (if last == (if packs then pp.pics else if pp.count == 0 then c.coreProg else pp.ixs) then []
+        else [last])
     ++ [sp.t2, sp.t3, sp.t4].filter (· != c.buyer)
     ++ xs
 
@@ -616,5 +629,122 @@ def claimReady (r : UInt64) (s : SvmState) (a0 : AccountView) (n : UInt64) (prog
     -- the real chain's, which the models do not need
     assetSigned s c && buyerIsAWallet s c && buyerStaysRentExempt r s c sp pp ds xs &&
     treasuriesStayRentExempt r s c sp
+
+/-! ## A good opening of a pack
+
+`openReady` is to OpenPack what `claimReady` is to a claim, in the same two parts: (a) the program's
+own checks, the very functions `LeanDrop.openPack` runs before it calls Core (`packAccounts`,
+`checkPack`, and that the drop has a pack sealed), all ending in `.ok`; and (b) what else the opening
+needs of the world, each as a test on the state it begins in. Nothing is proven of it yet: `make diff`
+holds it to the real program beside the real Metaplex Core, as it does `claimReady`. -/
+
+/-- **An opening's own checks**, as `LeanDrop.openPack` runs them before it calls Core: the accounts,
+the cards among them (`packAccounts`), the pack (`checkPack`), and that the drop has fewer packs opened
+than minted. Returns the accounts found, and where the cards are listed, on the stack. -/
+def openChecks (a0 : AccountView) (n : UInt64) (progId : Ptr) : SolanaM (PackAccounts × Ptr) := do
+  let cards ← stackAlloc 40
+  let o ← packAccounts a0 n progId cards
+  let d := AccountView.dataPtr o.c.drop
+  checkPack o.c.asset o.c.buyer o.c.collection d
+  let opened ← loadU64 (AccountView.dataPtr o.pp.pics) picOpened
+  SolanaM.require (opened < (← loadU64 d offMinted)) errNotAPack
+  return (o, cards)
+
+/-- The accounts, and the cards' new assets, an opening's checks find in `s`, if they all pass. -/
+def openChecked? (s : SvmState) (a0 : AccountView) (n : UInt64) (progId : Ptr) :
+    Option (PackAccounts × List AccountView) :=
+  match openChecks a0 n progId s with
+  | .ok (o, cards) s' =>
+    let k := (s.readU8 (AccountView.dataPtr o.c.drop + offCards)).toNat
+    some (o, (List.range k).map fun i => s'.readU64 (cards + 8 * i.toUInt64))
+  | .err _ _ => none
+
+/-- The designs of the `k` cards of the pack, the first of them card `count + 1` of `total`: the
+program's own draw (`drawCard`), each run on the state the one before it left. Shorter than `k` if a
+draw is refused. -/
+def cardDrawsFrom (o : PackAccounts) : Nat → UInt64 → UInt64 → SvmState → List UInt64
+  | 0, _, _, _ => []
+  | k + 1, count, total, s =>
+    match drawCard (AccountView.dataPtr o.pp.pics) (AccountView.dataPtr o.c.drop) (AccountView.keyPtr o.c.drop)
+        (AccountView.dataPtr o.pp.slotHashes + 16) count total s with
+    | .ok i s' => i :: cardDrawsFrom o k (count + 1) total s'
+    | .err _ _ => []
+
+/-- The count of cards the drop has minted before this pack's: the packs opened times the cards a pack
+has. -/
+def cardsBefore (s : SvmState) (o : PackAccounts) : UInt64 :=
+  s.readU64 (AccountView.dataPtr o.pp.pics + picOpened) * cardsOf s o.c
+
+/-- The length of the account of the pack's card `j`, of the design `i`: Core's 75 bytes, the design's
+name, " #" and the card's number in the drop, and the URI prefix, the design's number and ".json". -/
+def cardSize (s : SvmState) (o : PackAccounts) (j : Nat) (i : UInt64) : Nat :=
+  75 + ((s.readU8 (pictureAt o.c o.pp i + entNameLen)).toNat + 2 + digitsUpTo 19 ((cardsBefore s o).toNat + 1 + j))
+    + ((s.readU8 (AccountView.dataPtr o.c.drop + offUriLen)).toNat + digitsUpTo 19 i.toNat + 5)
+
+/-- Of each card, made at the new assets `xs` of the designs `ds`: the lamports at its address, which
+the opening sends the holder, and what Core takes for it. -/
+def cardCosts (r : UInt64) (s : SvmState) (o : PackAccounts) (xs : List AccountView) (ds : List UInt64) :
+    List (Nat × Nat) :=
+  ((xs.zip ds).zipIdx).map fun ((a, i), j) =>
+    (lamports s a, (128 + cardSize s o j i) * r.toNat + CoreModel.assetFee.toNat)
+
+/-- What Core sends the holder for the pack it burns: the rent of every byte of its account but one. -/
+def burnBack (r : UInt64) (s : SvmState) (o : PackAccounts) : Nat :=
+  (dataLen s o.c.asset - 1) * r.toNat
+
+/-- The pack's account is Core's asset with no plugins, as Core made it: 75 bytes, its name and its
+URI, and nothing after them but the byte that says no more follows; the model of `BurnV1` takes no
+other. -/
+def packIsPlain (s : SvmState) (o : PackAccounts) : Bool :=
+  let a := AccountView.dataPtr o.c.asset
+  let n := (s.readU32 (a + 66)).toNat
+  let u := (s.readU32 (a + 70 + (s.readU32 (a + 66)).toUInt64)).toNat
+  dataLen s o.c.asset == 75 + n + u &&
+    s.readU8 (a + 74 + (s.readU32 (a + 66)).toUInt64 + (s.readU32 (a + 70 + (s.readU32 (a + 66)).toUInt64)).toUInt64) == 0
+
+/-- **This opening is good**: at `r` lamports of rent a byte, in the state `s`, the opening of a pack
+with these arguments (those of `LeanDrop.openPack`) passes its own checks, (a), and the world is as it
+needs: the program's draw finds a design for each card; the machine's settings as for a claim; the
+pack as Core made it, holding what Core sends back; the cards new, writable, of their own addresses;
+the collection Core's, a collection, the drop's authority's, with room in its counts; the holder able to
+pay each card's rent and fee in turn, with what the burn sent back, and a wallet left rent exempt; and
+the accounts that are written writable. -/
+def openReady (r : UInt64) (s : SvmState) (a0 : AccountView) (n : UInt64) (progId : Ptr) : Bool :=
+  match openChecked? s a0 n progId with
+  | none => false
+  | some (o, xs) =>
+    let c := o.c
+    let ds := cardDrawsFrom o xs.length (cardsBefore s o) (s.readU64 (AccountView.dataPtr o.pp.pics + picSum)) s
+    let costs := cardCosts r s o xs ds
+    let start := lamports s c.buyer + burnBack r s o
+    let k := xs.length
+    -- the draws, and the designs' names
+    ds.length == k && drawnNamesFit s c o.pp ds &&
+    -- the machine's
+    inputIsLow c && stackHasRoom s && stackIsBelowInput s c &&
+    ([c.buyer, c.auth, c.collection, c.asset, c.sysProg, c.coreProg, o.pp.pics, o.pp.slotHashes, o.pp.ixs] ++ xs).all
+      (fun A => decide (dataLen s A ≤ 10485760)) &&
+    prefixesFit s c &&
+    -- the pack: as Core made it, and holding the rent Core sends back
+    packIsPlain s o && decide (burnBack r s o ≤ lamports s c.asset) && writable s c.asset &&
+    -- the cards' new accounts
+    extrasAreNew s xs && extrasAreWritable s xs &&
+    -- the collection
+    collectionIsCores s c && collectionIsACollection s c && collectionAuthority s c && collectionFits s c &&
+    collectionIsWritable s c &&
+    decide ((s.readU32 (collCounts s c)).toNat + k ≤ 0xFFFFFFFF) &&
+    decide (1 ≤ (s.readU32 (collCounts s c + 4)).toNat) &&
+    decide ((s.readU32 (collCounts s c + 4)).toNat + k ≤ 0xFFFFFFFF + 1) &&
+    -- the holder's lamports, card after card, with what the burn sent back
+    buyerIsWritable s c && eachHasTheRent 0 start costs && eachFits 0 start costs &&
+    decide (start < 2 ^ 64) &&
+    -- different accounts
+    allPairs (fun p q => !CoreModel.keyEq s.mem (AccountView.keyPtr p) (AccountView.keyPtr q))
+      ([c.buyer, c.drop, c.auth, c.collection, c.asset, c.sysProg, c.coreProg, o.pp.pics, o.pp.slotHashes,
+        o.pp.ixs] ++ xs) &&
+    -- the real chain's: the holder a wallet, left with nothing or rent exempt
+    buyerIsAWallet s c &&
+    (let left := leftAfter 0 start costs
+     left == 0 || decide (r.toNat * 128 ≤ left))
 
 end LeanDrop.Ready

@@ -1104,11 +1104,11 @@ theorem claim_sends (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen 
   obtain ⟨wsp, -⟩ := coreCreateSigned_took hcall (by omega)
   obtain ⟨ssp, -, sfr⟩ := VerifyMinted.checkMinted_frame hchk (by omega)
   rw [r8] at hcall
-  rw [r9, r10, hnum,
+  rw [r9, VerifyFrame.mintUri_congr (s := m) (t := s) (by omega)
+      fun x h1 h2 => hdrop x (by omega) (by omega),
+    VerifyNft.mintUri_of_number hnum, hnum,
     readBytes_eq_of_mem_eq (s := m) (t := s)
-      (a := AccountView.dataPtr c.drop + offName) (by omega) fun x h1 h2 => hdrop x (by omega) (by omega),
-    readBytes_eq_of_mem_eq (s := m) (t := s)
-      (a := AccountView.dataPtr c.drop + offUri) (by omega) fun x h1 h2 => hdrop x (by omega) (by omega)]
+      (a := AccountView.dataPtr c.drop + offName) (by omega) fun x h1 h2 => hdrop x (by omega) (by omega)]
     at hbytes
   -- the call
   obtain ⟨v, buf, hb, vh, vfr, hinv, hasked⟩ := coreCreateSigned_sends (c := c) hcall (by omega)
@@ -1220,7 +1220,7 @@ theorem claim_sends (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen 
 as a 32-bit length and its bytes, which are the drop's name prefix and the number in decimal; the URI
 likewise, its bytes the drop's URI prefix, the number and ".json"; and `0`: no plugins. The number is
 one more than the drop has minted. `d` is where the drop's data is. -/
-theorem createV1_nft (s : SvmState) (d : UInt64) :
+theorem createV1_nft (s : SvmState) (d : UInt64) (hk : (s.readU8 (d + offCards)).toUInt64 = 0) :
     createV1 (nftName s d) (nftUri s d) =
       [0, 0]
         ++ le32 ((s.readU8 (d + offNameLen)).toNat
@@ -1234,7 +1234,7 @@ theorem createV1_nft (s : SvmState) (d : UInt64) :
   have hn := readBytes_length s (d + offName) (s.readU8 (d + offNameLen)).toNat
   have hu := readBytes_length s (d + offUri) (s.readU8 (d + offUriLen)).toNat
   have h5 : dotJson.length = 5 := rfl
-  simp only [createV1, nftName, nftUri, List.length_append, hn, hu, h5, List.append_assoc,
+  simp only [createV1, nftName, nftUri, if_pos hk, List.length_append, hn, hu, h5, List.append_assoc,
     Nat.add_assoc]
 
 /-- **A claim asks for an asset in the collection the drop recorded, owned and paid for by the buyer,
@@ -1283,9 +1283,12 @@ theorem claim_asks_for_the_recorded_collection (a0 : AccountView) (n : UInt64) (
               seeds := [[authTag, s.readBytes (AccountView.keyPtr c.drop) 32,
                          [s.readU8 (AccountView.dataPtr c.drop + offBump)]]] }) := by
   obtain ⟨c, hc, k⟩ := claim_sends a0 n progId ixPtr ixLen s s' h
+  obtain ⟨c2, hc2, hrun⟩ := claim_around_its_calls a0 n progId ixPtr ixLen s s' h
+  obtain rfl := claimChecked_unique hc hc2
   refine ⟨c, hc, hc.buyer.1, hc.signed, fun sp hsp hs hl hnp hm => ?_⟩
+  obtain ⟨pp, -, -, -, -, hpr0, -⟩ := hrun sp hsp hs hl
   obtain ⟨mem, mem', inv, hbefore, hcall, hafter, hask⟩ := k sp hsp hs hl hnp hm
-  rw [← sameKey_bytes hc.collection_recorded, createV1_nft] at hask
+  rw [← sameKey_bytes hc.collection_recorded, createV1_nft _ _ (hpr0.cards hnp)] at hask
   exact ⟨mem, mem', inv, hbefore, hcall, hafter, hask⟩
 
 /-! ## That a call was made

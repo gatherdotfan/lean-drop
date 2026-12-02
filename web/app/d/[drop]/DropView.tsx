@@ -11,16 +11,17 @@ import { WaitingArt } from '@/components/Art';
 import { Alert, Check, Copy, Info, Lock } from '@/components/Icons';
 import { Meter } from '@/components/Meter';
 import { Print } from '@/components/Print';
-import { type LoadedDrop, exists, explain, loadDrop, rentFor, requireBalance, send } from '@/lib/chain';
+import { type LoadedDrop, exists, explain, loadDrop, rememberPacks, rentFor, rentOnCluster, requireBalance, send } from '@/lib/chain';
 import { PROGRAM, REPOSITORY, explorer } from '@/lib/config';
 import { shortAddress, sol, when } from '@/lib/format';
 import { type LoadStep, finishLoading, forgetList, listProblem } from '@/lib/loading';
 import {
-  MAX_PER_CLAIM, RECEIPT_SIZE, claimInstructions, claimable, decodeAsset, handBackInstruction, isOver, mostThatFit, phaseAt, pictureOf,
-  priceAt, programError, receiptAddress,
+  MAX_PER_CLAIM, PACK_PATH, RECEIPT_SIZE, assetSize, claimInstructions, claimable, decodeAsset, handBackInstruction, isOver, mostThatFit, openingCost,
+  phaseAt, pictureOf, priceAt, programError, receiptAddress,
 } from '@/lib/lean-drop';
 import { fetchMetadata } from '@/lib/storage';
 import { useNow } from '@/lib/use-now';
+import { YourPacks } from './PackParts';
 import { PictureFan, PictureGrid, useRandomPictures } from './RandomParts';
 
 /** What a claim minted: its first number, how many, and on a drop of random pictures each NFT as Core
@@ -38,6 +39,8 @@ const NOT_ALONE =
 const HELD = ['History.counts', 'History.numbered', 'History.terms', 'claim_leaves_the_nft'];
 /** What is proven of a drop of random pictures so far: see the contract's README. */
 const HELD_RANDOM = ['addPictures_ok', 'addPictures_after_all', 'drawPicture_one_fewer', 'claim_checks_its_pictures'];
+/** What is proven of a drop of packs so far: see the contract's README. */
+const HELD_PACKS = ['handBack_needs_the_creator', 'openPack_was_given', 'openPack_counts_one_more', 'cardLoop_cards'];
 
 function Loading() {
   return (
@@ -77,7 +80,11 @@ export function DropView() {
   const [count, setCount] = useState(1);
   const [fit, setFit] = useState(MAX_PER_CLAIM);
   const [loadStep, setLoadStep] = useState<LoadStep>();
+  const [packTick, setPackTick] = useState(0);
+  const [rent, setRent] = useState<(bytes: bigint) => bigint>();
   const random = !!loaded && loaded.drop.pictures > 0;
+  // a drop of packs: its NFTs are packs, opened into cards drawn among its pictures, the card designs
+  const packDrop = !!loaded && loaded.drop.cardsPerPack > 0;
   const pics = useRandomPictures(
     (address ?? '') as Address,
     loaded?.drop.uriPrefix ?? '',
@@ -115,10 +122,19 @@ export function DropView() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fitKey, address]);
 
-  // the picture: what the creator's browser kept, until Arweave serves the stored one
+  // what an account of any size costs on the cluster: for what a pack and its opening cost
+  useEffect(() => {
+    if (!packDrop) return;
+    let live = true;
+    void rentOnCluster(client).then((r) => { if (live) setRent(() => r); }).catch(() => {});
+    return () => { live = false; };
+  }, [packDrop, client]);
+
+  // the picture (on a drop of packs, the pack's art): what the creator's browser kept, until Arweave
+  // serves the stored one
   const uriPrefix = loaded?.drop.uriPrefix;
   useEffect(() => {
-    if (!address || random) return;
+    if (!address || (random && !packDrop)) return;
     try {
       const kept = sessionStorage.getItem(`preview:${address}`);
       if (kept) setPicture((p) => p ?? kept);
@@ -127,12 +143,12 @@ export function DropView() {
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     const look = async () => {
-      const metadata = await fetchMetadata(`${uriPrefix}1.json`, abort.signal);
+      const metadata = await fetchMetadata(`${uriPrefix}${packDrop ? PACK_PATH : '1.json'}`, abort.signal);
       if (abort.signal.aborted) return;
       setLooked(true);
       if (metadata?.image) {
         setPicture(metadata.image);
-        setDescription(metadata.description);
+        if (!packDrop) setDescription(metadata.description);
       } else {
         timer = setTimeout(look, 30_000);
       }
@@ -142,7 +158,7 @@ export function DropView() {
       abort.abort();
       clearTimeout(timer);
     };
-  }, [address, uriPrefix, random]);
+  }, [address, uriPrefix, random, packDrop]);
 
   // a drop of random pictures: its description, from its collection's metadata
   const collectionUri = loaded?.collection?.uri;
@@ -154,11 +170,14 @@ export function DropView() {
       const m = await fetchMetadata(collectionUri, abort.signal);
       if (abort.signal.aborted) return;
       if (m) setDescription(m.description);
+      // a drop of packs: its collection's picture is the pack's art, a plain file Arweave serves some
+      // minutes before the manifest's paths
+      if (m?.image && packDrop) setPicture((p) => p ?? m.image);
       else timer = setTimeout(look, 30_000);
     };
     void look();
     return () => { abort.abort(); clearTimeout(timer); };
-  }, [random, collectionUri]);
+  }, [random, collectionUri, packDrop]);
 
   if (loaded === undefined) return <Loading />;
   if (!address || loaded === null) {
@@ -174,7 +193,7 @@ export function DropView() {
   }
 
   const { drop, collection, pictures } = loaded;
-  const name = drop.namePrefix.replace(/\s*#$/, '') || collection?.name || 'A drop';
+  const name = (drop.cardsPerPack > 0 ? collection?.name || drop.namePrefix.replace(/\s*Pack\s*#$/, '') : drop.namePrefix.replace(/\s*#$/, '') || collection?.name) || 'A drop';
   const left = drop.cap - drop.minted;
   // how many one claim can ask for: up to five, no more than are left, than one wallet may have, or
   // than fit in one transaction
@@ -193,14 +212,19 @@ export function DropView() {
   const soldOut = left <= 0n;
   const shareUrl = `${location.origin}/d/${address}`;
   const status = state.ok
-    ? <span className="chip live">Minting now</span>
+    ? <span className="chip live">{packDrop ? 'Packs on sale' : 'Minting now'}</span>
     : loadingPictures && !soldOut
-      ? <span className="chip loading">Loading pictures</span>
+      ? <span className="chip loading">{packDrop ? 'Loading designs' : 'Loading pictures'}</span>
     : soldOut
       ? <span className="chip">Sold out</span>
       : drop.start !== 0n && now < drop.start
         ? <span className="chip">Opens {when(drop.start)}</span>
         : <span className="chip">Ended</span>;
+  // a drop of packs: what a pack and an opening cost, and how many packs are opened
+  const opening = packDrop && rent ? openingCost(drop, pictures, rent) : undefined;
+  const packRent = packDrop && rent ? rent(assetSize(new TextEncoder().encode(drop.namePrefix).length + drop.cap.toString().length, new TextEncoder().encode(drop.uriPrefix).length + PACK_PATH.length)) + 1_500_000n : undefined;
+  const openedPacks = pictures?.opened ?? 0n;
+  const k = drop.cardsPerPack;
 
   async function mint() {
     if (!address || !connected) return;
@@ -218,10 +242,10 @@ export function DropView() {
         if (!receiptExists) receiptRent = await rentFor(client, RECEIPT_SIZE);
       }
       // the price of each, each NFT's rent and Core's fee (about 0.003 SOL), a receipt if one is made
-      await requireBalance(client, buyer.address, (priceAt(fresh, now) + 3_200_000n) * BigInt(n) + (receiptRent ?? 0n), n === 1 ? 'this mint' : `minting ${n}`);
+      await requireBalance(client, buyer.address, (priceAt(fresh, now) + 3_200_000n) * BigInt(n) + (receiptRent ?? 0n), fresh.cardsPerPack > 0 ? (n === 1 ? 'this pack' : `${n} packs`) : n === 1 ? 'this mint' : `minting ${n}`);
       await send(client, await claimInstructions({ program: PROGRAM, drop: address, state: fresh, buyer, asset: asset!, moreAssets, receiptExists, receiptRent }));
       let nfts: Minted['nfts'];
-      if (fresh.pictures > 0) {
+      if (fresh.pictures > 0 && fresh.cardsPerPack === 0) {
         // which picture each one drew, as Core keeps it: its name, and its URI's number
         nfts = await Promise.all(
           [asset!, ...moreAssets].map(async (a, i) => {
@@ -230,6 +254,10 @@ export function DropView() {
             return { asset: a.address, name: nft?.name ?? `#${fresh.minted + 1n + BigInt(i)}`, picture: nft ? pictureOf(fresh, nft.uri) : undefined };
           }),
         );
+      }
+      if (fresh.cardsPerPack > 0) {
+        rememberPacks(address, [asset!, ...moreAssets].map((a) => a.address));
+        setPackTick((t) => t + 1);
       }
       setMinted({ number: fresh.minted + 1n, count: n, asset: asset!.address, nfts });
       await refresh();
@@ -251,7 +279,7 @@ export function DropView() {
       forgetList(address);
       await refresh();
     } catch (e) {
-      setFailure(`Loading stopped. ${explain(e, programError)} The pictures loaded so far stay in; finish loading to add the rest.`);
+      setFailure(`Loading stopped. ${explain(e, programError)} The ${packDrop ? 'designs' : 'pictures'} loaded so far stay in; finish loading to add the rest.`);
       await refresh();
     } finally {
       setLoadStep(undefined);
@@ -288,7 +316,7 @@ export function DropView() {
         {created && (
           <section className="created" aria-labelledby="created-title">
             <h2 id="created-title">Your drop is open.</h2>
-            <p>Share this page’s link. Anyone who opens it can mint the next one.</p>
+            <p>{packDrop ? 'Share this page’s link. Anyone who opens it can buy a pack, and open it here.' : 'Share this page’s link. Anyone who opens it can mint the next one.'}</p>
             <div className="share">
               <label className="visually-hidden" htmlFor="share-link">The drop’s link</label>
               <input id="share-link" type="text" readOnly value={shareUrl} onFocus={(e) => e.currentTarget.select()} />
@@ -299,7 +327,20 @@ export function DropView() {
           </section>
         )}
         <div className="drop-art">
-          {random ? (
+          {packDrop ? (
+          <Print
+            seed={address}
+            className="pack-print"
+            picture={picture}
+            alt={`The pack of ${name}: a sealed wrapper with ${k} ${k === 1 ? 'card' : 'cards'} in it`}
+            waiting={looked ? 'The pack’s picture is not available yet. It appears here within a few minutes of the drop’s creation.' : <><span className="spinner" aria-hidden="true" style={{ display: 'inline-block', verticalAlign: '-0.15em', marginRight: '0.5rem' }} />Fetching the pack’s picture from Arweave…</>}
+            title={soldOut ? `${name} packs` : `${drop.namePrefix}${drop.minted + 1n}`}
+            subtitle={soldOut ? 'Every pack has been sold' : `The next pack, sealed, ${k} ${k === 1 ? 'card' : 'cards'} inside`}
+            number={soldOut ? drop.cap.toString() : (drop.minted + 1n).toString()}
+            of={drop.cap.toString()}
+            stamp={soldOut ? 'Sold out' : undefined}
+          />
+          ) : random ? (
             <PictureFan
               seed={address}
               shown={pics.shown}
@@ -333,33 +374,42 @@ export function DropView() {
             {description && <p className="drop-desc">{description}</p>}
           </div>
 
-          <section className="buy" aria-label="Mint">
+          <section className="buy" aria-label={packDrop ? 'Buy packs' : 'Mint'}>
             <div className="price-row">
               <div>
-                <p className="price-label">{drop.phases.length > 1 ? `Price of one, phase ${phase + 1} of ${drop.phases.length}` : 'Price of one'}</p>
+                <p className="price-label">{drop.phases.length > 1 ? `Price of ${packDrop ? 'a pack' : 'one'}, phase ${phase + 1} of ${drop.phases.length}` : packDrop ? 'Price of a pack' : 'Price of one'}</p>
                 <p className="price">{price === 0n ? 'Free' : <>{sol(price)}<small>SOL</small></>}</p>
                 {next && <p className="muted" style={{ fontSize: '0.9rem' }}>{next.price === 0n ? 'Free' : `${sol(next.price)} SOL`} from {when(next.start)}</p>}
               </div>
+              {packDrop ? (
+                <p className="count">
+                  <b>{drop.minted.toString()}</b> of {drop.cap.toString()} packs sold
+                  <br /><span className="muted"><b className="count-small">{openedPacks.toString()}</b> opened{left > 0n ? `, ${left} left` : ''}</span>
+                </p>
+              ) : (
               <p className="count">
                 <b>{drop.minted.toString()}</b> of {drop.cap.toString()} minted
                 {left > 0n && <><br /><span className="muted">{left.toString()} left</span></>}
               </p>
+              )}
             </div>
             <Meter minted={drop.minted} cap={drop.cap} />
             {loadingPictures && pictures && !soldOut && (
               <div className="loading-pictures" role="status">
-                <p><b>Loading pictures: {pictures.loaded} of {pictures.count}.</b> This drop takes no mints until every picture is in.</p>
+                {packDrop
+                  ? <p><b>Loading designs: {pictures.loaded} of {pictures.count}.</b> This drop sells no packs until every design is in.</p>
+                  : <p><b>Loading pictures: {pictures.loaded} of {pictures.count}.</b> This drop takes no mints until every picture is in.</p>}
                 {me === pictures.loader ? (
                   pics.listed ? (
                     listProblem(pictures, pics.listed, me as Address) ? <p className="problem">{listProblem(pictures, pics.listed, me as Address)}</p> : (
                       <button className="button wide" disabled={busy !== ''} onClick={() => void load()}>
                         {busy === 'load'
                           ? <><span className="spinner" aria-hidden="true" />{loadStep ? loadStep.kind === 'approve' ? loadStep.all ? `Approve ${loadStep.batches} batches in your wallet` : `Batch ${loadStep.batch} of ${loadStep.batches}: approve in your wallet` : `Loading batch ${loadStep.batch} of ${loadStep.batches}…` : 'Getting ready…'}</>
-                          : `Finish loading: ${pictures.count - pictures.loaded} more ${pictures.count - pictures.loaded === 1 ? 'picture' : 'pictures'}`}
+                          : `Finish loading: ${pictures.count - pictures.loaded} more ${packDrop ? (pictures.count - pictures.loaded === 1 ? 'design' : 'designs') : pictures.count - pictures.loaded === 1 ? 'picture' : 'pictures'}`}
                       </button>
                     )
                   ) : (
-                    <p className="muted">The list of the pictures is on its way from Arweave, where it was stored when the drop was created. Finishing becomes possible here as soon as it arrives, within a few minutes.</p>
+                    <p className="muted">The list of the {packDrop ? 'designs' : 'pictures'} is on its way from Arweave, where it was stored when the drop was created. Finishing becomes possible here as soon as it arrives, within a few minutes.</p>
                   )
                 ) : (
                   <p className="muted">{connected ? 'Only the wallet that created the drop can load them.' : 'Its creator loads them with the wallet that created it.'}</p>
@@ -367,7 +417,7 @@ export function DropView() {
               </div>
             )}
             {most > 1 && !soldOut && !loadingPictures && (
-              <div className="picks" role="group" aria-label="How many to mint">
+              <div className="picks" role="group" aria-label={packDrop ? 'How many packs to buy' : 'How many to mint'}>
                 {Array.from({ length: most }, (_, i) => i + 1).map((k) => (
                   <button key={k} type="button" aria-pressed={n === k} disabled={busy !== ''} onClick={() => setCount(k)}>{k}</button>
                 ))}
@@ -376,13 +426,21 @@ export function DropView() {
             {state.ok ? (
               <button className="button big wide" disabled={!connected || busy !== ''} onClick={() => void mint()}>
                 {busy === 'mint'
-                  ? <><span className="spinner" aria-hidden="true" />Minting…</>
-                  : `Mint ${n === 1 ? 'one' : n}${price === 0n ? '' : ` for ${sol(price * BigInt(n))} SOL`}`}
+                  ? <><span className="spinner" aria-hidden="true" />{packDrop ? 'Buying…' : 'Minting…'}</>
+                  : packDrop
+                    ? `${price === 0n ? 'Claim' : 'Buy'} ${n === 1 ? 'one pack' : `${n} packs`}${price === 0n ? '' : ` for ${sol(price * BigInt(n))} SOL`}`
+                    : `Mint ${n === 1 ? 'one' : n}${price === 0n ? '' : ` for ${sol(price * BigInt(n))} SOL`}`}
               </button>
             ) : loadingPictures && !soldOut ? null : (
               <p className="note"><Lock /> <span>{state.why}</span></p>
             )}
-            {!loadingPictures && <p className="fee">
+            {!loadingPictures && packDrop && <p className="fee">
+              {price === 0n ? 'Free' : `${sol(price * BigInt(n))} SOL`}, plus about {packRent ? sol(((packRent * BigInt(n)) / 100_000n + 1n) * 100_000n) : '0.002'} SOL that Solana and Metaplex take for {n === 1 ? 'the pack itself' : 'the packs themselves'}.
+              {n > 1 && ' One claim sells them all, numbered one after another, or none if fewer are left.'}
+              {opening && <> Opening a pack later costs its holder about {sol(((opening.cost) / 100_000n + 1n) * 100_000n)} SOL more, for its {k === 1 ? 'card' : `${k} cards`}.</>}
+              {state.ok && !connected && <> Connect a wallet to buy. It needs a little devnet SOL, which <a href="https://faucet.solana.com">the faucet</a> gives away.</>}
+            </p>}
+            {!loadingPictures && !packDrop && <p className="fee">
               {price === 0n ? 'Free' : `${sol(price * BigInt(n))} SOL`}, plus about {n === 1 ? '0.003 SOL' : `${(0.003 * n).toFixed(3)} SOL`} that Solana and Metaplex take for {n === 1 ? 'the NFT itself' : 'the NFTs themselves'}.
               {random ? (n > 1 ? ' One claim mints them all, each drawn at random on its own, or none if fewer are left.' : ' Its picture is drawn at random when it is minted.') : n > 1 && ' One claim mints them all, numbered one after another, or none if fewer are left.'}
               {state.ok && !connected && <> Connect a wallet to mint. It needs a little devnet SOL, which <a href="https://faucet.solana.com">the faucet</a> gives away.</>}
@@ -418,7 +476,20 @@ export function DropView() {
                 </p>
               </div>
             )}
-            {minted && !minted.nfts && (
+            {minted && !minted.nfts && packDrop && (
+              <div className="got" role="status">
+                <span className="got-thumb" aria-hidden="true">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  {picture ? <img src={picture} alt="" /> : <WaitingArt seed={address} />}
+                  <b>#{minted.number.toString()}</b>
+                </span>
+                <p>
+                  You bought <strong>{drop.namePrefix}{minted.number.toString()}</strong>
+                  {minted.count > 1 && <> to <strong>{drop.namePrefix}{(minted.number + BigInt(minted.count) - 1n).toString()}</strong></>}, sealed. <a href="#your-packs-title">Open {minted.count > 1 ? 'them' : 'it'} below</a>, now or whenever you like.
+                </p>
+              </div>
+            )}
+            {minted && !minted.nfts && !packDrop && (
               <div className="got" role="status">
                 <span className="got-thumb" aria-hidden="true">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -434,7 +505,9 @@ export function DropView() {
             {failure && <p className="note bad" role="alert"><Alert /> <span>{failure}</span></p>}
           </section>
 
-          {random && <PictureGrid seed={address} shown={pics.shown} loading={loadingPictures} />}
+          {packDrop && <YourPacks address={address} loaded={loaded} art={picture} designs={pics.shown} tick={packTick} onOpened={() => void refresh()} />}
+
+          {random && <PictureGrid seed={address} shown={pics.shown} loading={loadingPictures} packs={packDrop} />}
 
           <dl className="facts">
             {drop.others.length > 0 && (
@@ -462,13 +535,23 @@ export function DropView() {
                 </dd>
               </>
             )}
-            {random && (<><dt>Pictures</dt><dd>{drop.pictures}, each NFT drawn at random</dd></>)}
+            {packDrop && (<><dt>In a pack</dt><dd>{k} {k === 1 ? 'card' : 'cards'}, drawn when it is opened</dd></>)}
+            {packDrop && (<><dt>Packs</dt><dd>{drop.minted.toString()} of {drop.cap.toString()} sold, {openedPacks.toString()} opened</dd></>)}
+            {random && (<><dt>{packDrop ? 'Designs' : 'Pictures'}</dt><dd>{packDrop ? `${drop.pictures}, ${(drop.cap * BigInt(k)).toLocaleString('en')} cards in all` : `${drop.pictures}, each NFT drawn at random`}</dd></>)}
             <dt>Per wallet</dt>
-            <dd>{drop.perWallet > 0 ? `At most ${drop.perWallet}` : 'No limit'}</dd>
+            <dd>{drop.perWallet > 0 ? `At most ${drop.perWallet}${packDrop ? (drop.perWallet === 1 ? ' pack' : ' packs') : ''}` : 'No limit'}</dd>
             {drop.start !== 0n && (<><dt>Starts</dt><dd>{when(drop.start)}</dd></>)}
             {drop.stop !== 0n && (<><dt>Ends</dt><dd>{when(drop.stop)}</dd></>)}
             {drop.creator && (<><dt>Created by</dt><dd><a className="address" href={explorer('address', drop.creator)}>{shortAddress(drop.creator)}</a>{mine && <span className="muted" style={{ fontWeight: 400 }}> (you)</span>}</dd></>)}
           </dl>
+
+          {packDrop && me !== undefined && me === drop.treasury && (
+            <section className="yours" aria-labelledby="yours-title">
+              <h2 id="yours-title">Your drop</h2>
+              <p>It has collected {sol(drop.collected)} SOL, paid to your wallet as each pack was sold.</p>
+              <p className="muted">A drop of packs never hands its collection back, so there is nothing to take back: nobody, you included, can change a pack or a card, and every pack can always be opened.</p>
+            </section>
+          )}
 
           {mine && (
             <section className="yours" aria-labelledby="yours-title">
@@ -488,14 +571,30 @@ export function DropView() {
             <p className="note">
               <Info />
               <span>
-                {drop.creator
+                {packDrop
+                  ? 'Nobody can ever change this drop’s packs, its cards or its collection, not even its creator: it is never handed back. Every pack can always be opened, by whoever holds it.'
+                  : drop.creator
                   ? handedBack
                     ? 'This drop is over and its creator now controls the collection: they can rename or change its NFTs.'
                     : 'While this drop runs, nobody can change its NFTs or mint outside it. Once it is over, its creator can take control of the collection and could then change them.'
                   : 'Nobody can ever change this drop’s NFTs or its collection.'}
               </span>
             </p>
-            {random ? (
+            {packDrop ? (
+              <>
+                <p>
+                  Pack drops are proven only in part. What is proven: a drop of packs is never handed back; a pack opens only for
+                  the wallet that holds it, alone in its transaction, and each opening counts one pack; each card is drawn from a
+                  design that has some left. That no design ever passes its supply over a whole drop is tested, not yet proven. The{' '}
+                  <a href={REPOSITORY}>repository</a> says exactly what is proven and what is tested instead.
+                </p>
+                <ul className="held-proofs">
+                  {HELD_PACKS.map((n) => (
+                    <li key={n}><a href={`${REPOSITORY}/blob/main/contract/README.md#pack-drops-proven`}><Check /><code>{n}</code></a></li>
+                  ))}
+                </ul>
+              </>
+            ) : random ? (
               <>
                 <p>
                   Random pictures are proven only in part. What is proven: the pictures are loaded once, in order, and add up to

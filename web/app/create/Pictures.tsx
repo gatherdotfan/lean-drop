@@ -18,11 +18,15 @@ type Props = {
   add: (files: File[]) => void;
   /** A problem with the files last added, to say. */
   addProblem: string;
+  /** A drop of packs: the pictures are its card designs. */
+  packs?: boolean;
 };
 
 /** The pictures of a drop of several: added several at a time, each with its name and supply, its
  * odds beside it, moved up or down, and removed (with an undo). */
-export function PicturesEditor({ pictures, files, description, tried, adding, change, add, addProblem }: Props) {
+export function PicturesEditor({ pictures, files, description, tried, adding, change, add, addProblem, packs = false }: Props) {
+  const noun = packs ? 'design' : 'picture';
+  const Noun = packs ? 'Design' : 'Picture';
   const [dragging, setDragging] = useState(false);
   const [removed, setRemoved] = useState<{ picture: DraftPicture; at: number }>();
   const [same, setSame] = useState('');
@@ -30,7 +34,7 @@ export function PicturesEditor({ pictures, files, description, tried, adding, ch
   const problems = pictureProblems({ pictures } as never, files);
   const total = totalOf(pictures);
   const room = MAX_PICTURES - pictures.length;
-  const bytes = storageOf(pictures, files, description);
+  const bytes = storageOf(pictures, files, description, packs);
 
   const set = (id: string, patch: Partial<DraftPicture>) => change(pictures.map((p) => (p.id === id ? { ...p, ...patch } : p)));
   const move = (at: number, by: number) => {
@@ -39,7 +43,7 @@ export function PicturesEditor({ pictures, files, description, tried, adding, ch
     const next = pictures.slice();
     [next[at], next[to]] = [next[to]!, next[at]!];
     change(next);
-    setSaid(`${pictures[at]!.name || `Picture ${at + 1}`} moved to place ${to + 1} of ${pictures.length}.`);
+    setSaid(`${pictures[at]!.name || `${Noun} ${at + 1}`} moved to place ${to + 1} of ${pictures.length}.`);
     // the same button keeps the focus, on the row that moved
     requestAnimationFrame(() => document.getElementById(`pic-${pictures[at]!.id}-${by < 0 ? 'up' : 'down'}`)?.focus());
   };
@@ -47,20 +51,20 @@ export function PicturesEditor({ pictures, files, description, tried, adding, ch
     const picture = pictures[at]!;
     change(pictures.filter((_, i) => i !== at));
     setRemoved({ picture, at });
-    setSaid(`${picture.name || `Picture ${at + 1}`} removed.`);
+    setSaid(`${picture.name || `${Noun} ${at + 1}`} removed.`);
   };
   const undo = () => {
     if (!removed) return;
     const next = pictures.slice();
     next.splice(Math.min(removed.at, next.length), 0, removed.picture);
     change(next);
-    setSaid(`${removed.picture.name || 'The picture'} is back.`);
+    setSaid(`${removed.picture.name || `The ${noun}`} is back.`);
     setRemoved(undefined);
   };
   const setAll = () => {
     if (supplyOf(same) === undefined) return;
     change(pictures.map((p) => ({ ...p, supply: same })));
-    setSaid(`Every picture now has a supply of ${same}.`);
+    setSaid(`Every ${noun} now has a supply of ${same}.`);
   };
   const choose = (list: FileList | null | undefined) => {
     const all = Array.from(list ?? []).filter((f) => f.type.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(f.name));
@@ -72,8 +76,8 @@ export function PicturesEditor({ pictures, files, description, tried, adding, ch
       {pictures.length > 0 && (
         <div className="pics-head">
           <p>
-            <b>{pictures.length} {pictures.length === 1 ? 'picture' : 'pictures'}</b>
-            {total !== undefined && <>, <b>{total.toLocaleString('en')}</b> NFTs in all</>}
+            <b>{pictures.length} {pictures.length === 1 ? noun : `${noun}s`}</b>
+            {total !== undefined && <>, <b>{total.toLocaleString('en')}</b> {packs ? 'cards' : 'NFTs'} in all</>}
           </p>
           <p className={bytes > FREE_KEY_BYTES ? 'problem' : 'muted'}>{megabytes(bytes)} of {megabytes(FREE_KEY_BYTES)} free storage</p>
         </div>
@@ -83,12 +87,12 @@ export function PicturesEditor({ pictures, files, description, tried, adding, ch
         <div className="pics-cols" aria-hidden="true"><span>Name</span><span>How many</span><span>Chance</span></div>
       )}
       {pictures.length > 0 && (
-        <ol className="pics" aria-label="The pictures">
+        <ol className="pics" aria-label={packs ? 'The card designs' : 'The pictures'}>
           {pictures.map((p, i) => {
             const file = files.get(p.id);
             const problem = problems.get(p.id);
             const supply = supplyOf(p.supply);
-            const label = p.name.trim() || `picture ${i + 1}`;
+            const label = p.name.trim() || `${noun} ${i + 1}`;
             const showName = !!problem?.name && (tried || !!p.name.trim() || problem.name !== 'Give it a name.');
             const showSupply = !!problem?.supply && (tried || p.supply !== '');
             return (
@@ -100,7 +104,7 @@ export function PicturesEditor({ pictures, files, description, tried, adding, ch
                 </span>
                 <div className="pic-fields">
                   <label className="field pic-name">
-                    <span className="visually-hidden">Name of picture {i + 1}</span>
+                    <span className="visually-hidden">Name of {noun} {i + 1}</span>
                     <input
                       type="text" value={p.name} placeholder="Its name" autoComplete="off" spellCheck={false}
                       aria-invalid={showName} aria-describedby={showName ? `pic-${p.id}-why` : undefined}
@@ -116,7 +120,7 @@ export function PicturesEditor({ pictures, files, description, tried, adding, ch
                     />
                   </label>
                   <span className="pic-odds" id={`pic-${p.id}-odds`}>
-                    {supply !== undefined && total ? <><b>{oddsText(supply, total)}</b><span className="visually-hidden"> chance for each NFT</span></> : <span className="muted">?</span>}
+                    {supply !== undefined && total ? <><b>{oddsText(supply, total)}</b><span className="visually-hidden"> chance for each {packs ? 'card' : 'NFT'}</span></> : <span className="muted">?</span>}
                   </span>
                   {(showName || showSupply || problem?.file) && (
                     <small className="problem pic-why" id={`pic-${p.id}-why`}>
@@ -137,7 +141,7 @@ export function PicturesEditor({ pictures, files, description, tried, adding, ch
 
       {removed && (
         <p className="note pics-undo">
-          <span><b>{removed.picture.name || 'A picture'}</b> was removed.</span>{' '}
+          <span><b>{removed.picture.name || `A ${noun}`}</b> was removed.</span>{' '}
           <button type="button" className="linkish" onClick={undo}>Undo</button>
         </p>
       )}
@@ -151,7 +155,7 @@ export function PicturesEditor({ pictures, files, description, tried, adding, ch
         >
           <span className="picker-art" aria-hidden="true">{adding ? <span className="spinner" /> : <Image />}</span>
           <span className="picker-text">
-            <b>{adding ? `Getting ${adding === 1 ? 'the picture' : `${adding} pictures`} ready…` : pictures.length ? 'Add more pictures' : 'Add the pictures'}</b>
+            <b>{adding ? `Getting ${adding === 1 ? 'the picture' : `${adding} pictures`} ready…` : pictures.length ? `Add more ${noun}s` : packs ? 'Add the card designs' : 'Add the pictures'}</b>
             <small>
               PNG, JPEG, WebP or GIF, several at once.<span className="hover-only"> Or drop them here.</span>{' '}
               {pictures.length ? `Room for ${room} more.` : `Up to ${MAX_PICTURES}.`}
@@ -159,18 +163,18 @@ export function PicturesEditor({ pictures, files, description, tried, adding, ch
           </span>
           <input
             className="visually-hidden" type="file" multiple accept="image/png,image/jpeg,image/webp,image/gif"
-            aria-invalid={tried && pictures.length < 2} aria-describedby="pictures-about"
+            aria-invalid={tried && pictures.length < (packs ? 1 : 2)} aria-describedby="pictures-about"
             onChange={(e) => { choose(e.target.files); e.target.value = ''; }}
           />
         </label>
       ) : (
-        <p className="note"><Alert /> <span>That is {MAX_PICTURES} pictures, the most a drop can have. Remove one to add another.</span></p>
+        <p className="note"><Alert /> <span>That is {MAX_PICTURES} {noun}s, the most a drop can have. Remove one to add another.</span></p>
       )}
       {addProblem && <p className="note bad" role="alert"><Alert /> <span>{addProblem}</span></p>}
 
       {pictures.length > 1 && (
         <div className="pics-same">
-          <label htmlFor="same-supply">The same supply for every picture</label>
+          <label htmlFor="same-supply">The same supply for every {noun}</label>
           <input
             id="same-supply" type="text" inputMode="numeric" value={same} placeholder="10"
             onChange={(e) => setSame(e.target.value.trim())}
@@ -180,11 +184,19 @@ export function PicturesEditor({ pictures, files, description, tried, adding, ch
         </div>
       )}
 
+      {packs ? (
+      <p className="muted small" id="pictures-about">
+        Each card is drawn when its pack is opened, among the designs with any left: a design with a supply of 3 is three
+        times as likely as one with 1. A card is named with its design’s name and its number among all the drop’s cards,
+        such as “{pictures[0]?.name.trim() || 'Ace'} #14”. Pictures are kept under 100 KB so that storing them is free; a larger one is made smaller for you.
+      </p>
+      ) : (
       <p className="muted small" id="pictures-about">
         Each NFT is drawn when it is minted, among the pictures with any left: a picture with a supply of 3 is three
         times as likely as one with 1. Its NFTs are named with its name and their number in the drop, such as
         “{pictures[0]?.name.trim() || 'Gold'} #14”. Pictures are kept under 100 KB so that storing them is free; a larger one is made smaller for you.
       </p>
+      )}
       <p role="status" className="visually-hidden">{said}</p>
     </div>
   );

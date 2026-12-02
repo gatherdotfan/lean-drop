@@ -90,11 +90,19 @@ theorem nftName_text (s : SvmState) (d : UInt64)
     Text (nftName s d) :=
   text_name h _
 
-/-- **And its URI is text, if the drop's URI prefix is.** -/
+/-- "pack.json" is text. -/
+theorem text_packJson : Text VerifyNames.packJson :=
+  text_ascii (by decide)
+
+/-- **And its URI is text, if the drop's URI prefix is**: on a drop of packs too, where it is the
+prefix and "pack.json". -/
 theorem nftUri_text (s : SvmState) (d : UInt64)
     (h : Text (s.readBytes (d + offUri) (s.readU8 (d + offUriLen)).toNat)) :
-    Text (nftUri s d) :=
-  text_uri h _
+    Text (nftUri s d) := by
+  unfold nftUri
+  split
+  · exact text_uri h _
+  · exact text_append h text_packJson
 
 /-! ## What an opening's checks found -/
 
@@ -176,7 +184,10 @@ theorem openDrop_records_prefixes (a0 : AccountView) (n : UInt64) (progId ixPtr 
   obtain ⟨_, sa, hA, h⟩ := bind_ok h  -- the start
   obtain ⟨_, sb0, hB, h⟩ := bind_ok h  -- the stop
   obtain ⟨_, sp8, hP8, h⟩ := bind_ok h -- how many pictures
-  obtain ⟨sb, hpics, h⟩ := when5_ok h -- and the pictures account
+  obtain ⟨sbx, hpics, h⟩ := when6_ok h -- and the pictures account
+  obtain ⟨kb, sk, hk1, h⟩ := bind_ok h -- and the cards per pack
+  obtain ⟨rfl, rfl⟩ := loadU8_ok hk1
+  obtain ⟨_, sb, hk2, h⟩ := bind_ok h
   obtain ⟨_, w3, h3, h⟩ := bind_ok h
   obtain ⟨_, w4, h4, h⟩ := bind_ok h
   obtain ⟨_, w5, h5, h⟩ := bind_ok h
@@ -229,10 +240,11 @@ theorem openDrop_records_prefixes (a0 : AccountView) (n : UInt64) (progId ixPtr 
     (storeU64_touch h (by show _ ≤ (d + 40).toNat; aw) (by show (d + 40).toNat + 8 ≤ _; aw)
       (by omega))
   -- and the writes of the pictures: byte 553 and the pictures account's first 64 bytes
-  have PF : ∀ x : UInt64, x.toNat ≠ d.toNat + 553 →
+  have PF : ∀ x : UInt64, x.toNat ≠ d.toNat + 553 → x.toNat ≠ d.toNat + 554 →
       (o.count = 0 ∨ x.toNat < (AccountView.dataPtr o.pics).toNat ∨
         (AccountView.dataPtr o.pics).toNat + 64 ≤ x.toNat) → sb.mem x = sb0.mem x := by
-    intro x hx1 hx2
+    intro x hx1 hx4 hx2
+    rw [cardsStore_frame hk2 x hx4 hd352]
     have T8 : Touch sb0 sp8 (d.toNat + 553) (d.toNat + 554) :=
       storeU8_touch hP8 (by show _ ≤ (d + 553).toNat; aw) (by show (d + 553).toNat + 1 ≤ _; aw)
     refine Eq.trans ?_ (T8.frame x (by omega))
@@ -249,10 +261,10 @@ theorem openDrop_records_prefixes (a0 : AccountView) (n : UInt64) (progId ixPtr 
       rfl
   -- so every byte clear of those is, at the end, as the second copy left it
   have G : ∀ x : UInt64, (x.toNat < d.toNat ∨ (d.toNat + 48 ≤ x.toNat ∧ x.toNat < d.toNat + 272) ∨
-      (d.toNat + 288 ≤ x.toNat ∧ x.toNat ≠ d.toNat + 553)) →
+      (d.toNat + 288 ≤ x.toNat ∧ x.toNat ≠ d.toNat + 553 ∧ x.toNat ≠ d.toNat + 554)) →
       (o.count = 0 ∨ x.toNat < (AccountView.dataPtr o.pics).toNat ∨
         (AccountView.dataPtr o.pics).toNat + 64 ≤ x.toNat) → s'.mem x = c5.mem x := fun x hx hx2 =>
-    (L2.frame x (by omega)).trans <| (PF x (by omega) hx2).trans <| (H2.frame x (by omega)).trans
+    (L2.frame x (by omega)).trans <| (PF x (by omega) (by omega) hx2).trans <| (H2.frame x (by omega)).trans
       (L1.frame x (by omega))
   have pd : ∀ x : UInt64, d.toNat ≤ x.toNat → x.toNat < d.toNat + 560 →
       (o.count = 0 ∨ x.toNat < (AccountView.dataPtr o.pics).toNat ∨
@@ -618,7 +630,7 @@ theorem openDrop_prefixes_are_text (a0 : AccountView) (n : UInt64) (progId ixPtr
 
 /-! ## The split an opening records -/
 
-set_option maxHeartbeats 1000000 in
+set_option maxHeartbeats 4000000 in
 /-- **An opening copies the treasuries and the split, and they stay copied.** An opening that goes
 through passed its checks, and in the state it ends in, the drop's account holds at `offTreasury` the
 32 bytes at `ixTreasury` of the instruction's data, and at `offTreasury2` (bytes 352 to 453 of its
@@ -643,7 +655,13 @@ theorem openDrop_records_treasuries (a0 : AccountView) (n : UInt64) (progId ixPt
           (ixPtr.toNat + 345 ≤ (AccountView.dataPtr o.drop).toNat ∨
             (AccountView.dataPtr o.drop).toNat + 560 ≤ ixPtr.toNat) →
           s'.readBytes (AccountView.dataPtr o.drop + offPhase2) 97
-            = s'.readBytes (ixPtr + ixPhase2) 97)) := by
+            = s'.readBytes (ixPtr + ixPhase2) 97) ∧
+        s'.readBytes (AccountView.dataPtr o.drop + offCreator) 32
+          = s'.readBytes (ixPtr + ixCreator) 32 ∧
+        (ixPtr.toNat + 347 ≤ 2 ^ 64 →
+          (ixPtr.toNat + 347 ≤ (AccountView.dataPtr o.drop).toNat ∨
+            (AccountView.dataPtr o.drop).toNat + 560 ≤ ixPtr.toNat) →
+          s'.readU8 (AccountView.dataPtr o.drop + offCards) = s'.readU8 (ixPtr + ixCards))) := by
   unfold openDrop at h
   obtain ⟨o, s0, hch, h⟩ := bind_ok h
   obtain ⟨-, ho⟩ := openChecks_ok _ _ _ _ _ _ _ _ hch
@@ -696,7 +714,10 @@ theorem openDrop_records_treasuries (a0 : AccountView) (n : UInt64) (progId ixPt
   obtain ⟨_, sa, hA, h⟩ := bind_ok h   -- the start
   obtain ⟨_, sb0, hB, h⟩ := bind_ok h   -- the stop
   obtain ⟨_, sp8, hP8, h⟩ := bind_ok h  -- how many pictures
-  obtain ⟨sb, hpics, h⟩ := when5_ok h   -- and the pictures account
+  obtain ⟨sbx, hpics, h⟩ := when6_ok h   -- and the pictures account
+  obtain ⟨kb, sk, hk1, h⟩ := bind_ok h -- and the cards per pack
+  obtain ⟨rfl, rfl⟩ := loadU8_ok hk1
+  obtain ⟨_, sb, hk2, h⟩ := bind_ok h
   obtain ⟨_, w3, h3, h⟩ := bind_ok h
   obtain ⟨_, w4, h4, h⟩ := bind_ok h
   obtain ⟨_, w5, h5, h⟩ := bind_ok h
@@ -725,7 +746,7 @@ theorem openDrop_records_treasuries (a0 : AccountView) (n : UInt64) (progId ixPt
   have wb := W.bytes
   have wf := W.frame
   rw [readBytes_length, e101] at wb wf
-  obtain ⟨C2, -⟩ := VerifyAllowlist.pubkeyCopy_run hc2 (by omega)
+  obtain ⟨C2, k2⟩ := VerifyAllowlist.pubkeyCopy_run hc2 (by omega)
   obtain ⟨CR, -⟩ := VerifyAllowlist.pubkeyCopy_run hcr (by omega)
   obtain ⟨C3, -⟩ := VerifyAllowlist.pubkeyCopy_run hc3 (by omega)
   have M1 := memcpy_touch hm1 (by omega)
@@ -764,10 +785,11 @@ theorem openDrop_records_treasuries (a0 : AccountView) (n : UInt64) (progId ixPt
   have MP := memcpy_touch hcp (by rw [e456, e97]; omega)
   rw [e456, e97] at MP
   -- after the third copy: only bytes 0 to 48, 80 to 352 of the drop's data
-  have PF : ∀ x : UInt64, x.toNat ≠ d.toNat + 553 →
+  have PF : ∀ x : UInt64, x.toNat ≠ d.toNat + 553 → x.toNat ≠ d.toNat + 554 →
       ((d.toNat ≤ x.toNat ∧ x.toNat < d.toNat + 560) ∨
         (ixPtr.toNat ≤ x.toNat ∧ x.toNat < ixPtr.toNat + 345)) → sb.mem x = sb0.mem x := by
-    intro x hx1 hx2
+    intro x hx1 hx4 hx2
+    rw [cardsStore_frame hk2 x hx4 hd560]
     have T8 : Touch sb0 sp8 (d.toNat + 553) (d.toNat + 554) :=
       storeU8_touch hP8 (by show _ ≤ (d + 553).toNat; aw) (by show (d + 553).toNat + 1 ≤ _; aw)
     refine Eq.trans ?_ (T8.frame x (by omega))
@@ -789,7 +811,7 @@ theorem openDrop_records_treasuries (a0 : AccountView) (n : UInt64) (progId ixPt
       ((d.toNat ≤ x.toNat ∧ x.toNat < d.toNat + 560) ∨
         (ixPtr.toNat ≤ x.toNat ∧ x.toNat < ixPtr.toNat + 345)) → s'.mem x = cp.mem x :=
     fun x hx hw =>
-    (L2.frame x (by omega)).trans <| (PF x (by omega) hw).trans <| (H2.frame x (by omega)).trans <|
+    (L2.frame x (by omega)).trans <| (PF x (by omega) (by omega) hw).trans <| (H2.frame x (by omega)).trans <|
       (L1.frame x (by omega)).trans <|
       (M2.frame x (by omega)).trans <| (M1.frame x (by omega)).trans <| (C3.frame x (by omega)).trans <|
       (CR.frame x (by omega)).trans (C2.frame x (by omega))
@@ -800,7 +822,7 @@ theorem openDrop_records_treasuries (a0 : AccountView) (n : UInt64) (progId ixPt
         (ixPtr.toNat ≤ x.toNat ∧ x.toNat < ixPtr.toNat + 345)) →
       s'.mem x = cs.mem x := fun x hx hw =>
     (G' x (by omega) hw).trans (MP.frame x (by omega))
-  refine ⟨?_, ?_, fun hix' hdis' => ?_⟩
+  refine ⟨?_, ?_, fun hix' hdis' => ?_, ?_, fun hix2 hdis2 => ?_⟩
   · calc s'.readBytes (d + offTreasury) 32
         = c1.readBytes (d + offTreasury) 32 :=
           readBytes_eq_of_mem_eq (by omega) fun x x1 x2 =>
@@ -830,6 +852,28 @@ theorem openDrop_records_treasuries (a0 : AccountView) (n : UInt64) (progId ixPt
       _ = s'.readBytes (ixPtr + ixPhase2) 97 :=
           (readBytes_eq_of_mem_eq (by omega) fun x x1 x2 =>
             (G' x (by omega) (by omega)).trans (wpf x (by omega))).symm
+  · -- the creator's address: bytes 288 to 320, which nothing written after its copy is at
+    have i80 : (ixPtr + ixCreator).toNat = ixPtr.toNat + 80 := by show (ixPtr + 80).toNat = _; aw
+    calc s'.readBytes (d + offCreator) 32
+        = c2.readBytes (d + offCreator) 32 :=
+          readBytes_eq_of_mem_eq (by omega) fun x x1 x2 =>
+            (L2.frame x (by omega)).trans <| (PF x (by omega) (by omega) (Or.inl ⟨by omega, by omega⟩)).trans <|
+              (H2.frame x (by omega)).trans <| (L1.frame x (by omega)).trans <|
+              (M2.frame x (by omega)).trans <| (M1.frame x (by omega)).trans <|
+              (C3.frame x (by omega)).trans (CR.frame x (by omega))
+      _ = cp.readBytes (ixPtr + ixCreator) 32 := k2 (by omega) (by omega)
+      _ = s'.readBytes (ixPtr + ixCreator) 32 :=
+          (readBytes_eq_of_mem_eq (by omega) fun x x1 x2 =>
+            G' x (by omega) (Or.inr ⟨by omega, by omega⟩)).symm
+  · -- the cards per pack: byte 554, written after the pictures from byte 346 of the instruction's
+    -- data, and over by nothing but the counts after
+    have e554 : (d + offCards).toNat = d.toNat + 554 := by show (d + 554).toNat = _; aw
+    have i346 : (ixPtr + ixCards).toNat = ixPtr.toNat + 346 := by show (ixPtr + 346).toNat = _; aw
+    show s'.mem (d + offCards) = s'.mem (ixPtr + ixCards)
+    rw [L2.frame (d + offCards) (by omega), L2.frame (ixPtr + ixCards) (by omega),
+      cardsStore_frame hk2 (ixPtr + ixCards) (by omega) hd560, VerifyNames.storeU8_ok hk2,
+      VerifyNames.mem_writeU8, ite_eq_left rfl]
+    rfl
 
 /-- **The keys at two lists of addresses, read in two states, are the same lists**, and the second
 list has no two the same: then neither has the first. -/
@@ -993,7 +1037,7 @@ theorem openDrop_records_valid_phases (a0 : AccountView) (n : UInt64) (progId ix
   have b4 := follows_bounds ho.sysProg.1 ho.payer.2 (by omega)
   have b5 := follows_bounds ho.coreProg.1 ho.sysProg.2 (by omega)
   have hd := dataPtr_toNat (A := o.drop) (by omega)
-  obtain ⟨-, -, r3⟩ := hrec (by omega) (by omega) (Or.inr (by omega)) (openEnd_apart hs hcs ho hend)
+  obtain ⟨-, -, r3, -⟩ := hrec (by omega) (by omega) (Or.inr (by omega)) (openEnd_apart hs hcs ho hend)
     (openEnd_apart_ix hs hcs ho hend 345)
   have r3 := r3 (by omega) (Or.inr (by omega))
   obtain ⟨-, hcap, hprice, -, -, -, hstart, hstop⟩ := hw (by omega) (openEnd_apart hs hcs ho hend)

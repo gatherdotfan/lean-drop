@@ -126,9 +126,7 @@ theorem mint_leaves_the_nft {c : ClaimAccounts} {number : UInt64} {t s' : SvmSta
     (hl : Lengths t (AccountView.dataPtr c.drop))
     (hname : name = t.readBytes (AccountView.dataPtr c.drop + offName)
       (t.readU8 (AccountView.dataPtr c.drop + offNameLen)).toNat ++ decimal number.toNat)
-    (huri : uri = t.readBytes (AccountView.dataPtr c.drop + offUri)
-      (t.readU8 (AccountView.dataPtr c.drop + offUriLen)).toNat ++ decimal number.toNat
-      ++ dotJson) :
+    (huri : uri = VerifyFrame.mintUri t (AccountView.dataPtr c.drop) number) :
     IsCore s' (AccountView.ownerPtr c.asset) ∧
     (s'.readU64 (c.asset + ABI.accDataLenOffset)).toNat = 75 + name.length + uri.length ∧
     s'.readBytes (AccountView.dataPtr c.asset) (75 + name.length + uri.length)
@@ -333,13 +331,9 @@ theorem payAndMint_leaves_the_nft {c : ClaimAccounts} {sp : Splits} {pp : Pictur
       fun x h1 h2 => hkeep x (by omega) (by omega) (by omega) (by omega)]
     rfl
   have huri : uriOf t (AccountView.dataPtr c.drop) number.toNat
-      = t0.readBytes (AccountView.dataPtr c.drop + offUri)
-        (t0.readU8 (AccountView.dataPtr c.drop + offUriLen)).toNat ++ decimal number.toNat
-        ++ dotJson := by
-    rw [r10, readBytes_eq_of_mem_eq (s := t0) (t := t)
-      (a := AccountView.dataPtr c.drop + offUri) (by omega)
-      fun x h1 h2 => hkeep x (by omega) (by omega) (by omega) (by omega)]
-    rfl
+      = VerifyFrame.mintUri t0 (AccountView.dataPtr c.drop) number :=
+    (VerifyFrame.mintUri_congr (by omega) fun x h1 h2 =>
+      hkeep x (by omega) (by omega) (by omega) (by omega)).symm
   obtain ⟨mown, mlen, mdata, mshort⟩ :=
     mint_leaves_the_nft hmint hpp Lt0 (by omega) (by omega) (hl.of_frame r9 r10) hname huri
   have kb : t0.readBytes (AccountView.keyPtr c.buyer) 32
@@ -496,10 +490,15 @@ theorem Kept.step_nft {s u u' : SvmState} {c : ClaimAccounts} {sp : Splits} {pp 
     rw [r9, readBytes_eq_of_mem_eq (s := t) (t := s)
       (a := AccountView.dataPtr c.drop + offName) (by omega)
       fun x h1 h2 => hdrop x (by omega) (by omega) (by omega)]
+  have e554 : (AccountView.dataPtr c.drop + offCards).toNat = c.drop.toNat + 642 := by
+    show (c.drop + 88 + 554).toNat = _; aw
+  have r554 : t.readU8 (AccountView.dataPtr c.drop + offCards)
+      = s.readU8 (AccountView.dataPtr c.drop + offCards) :=
+    hdrop _ (by omega) (by omega) (by omega)
   have huri : ∀ k, uriOf t (AccountView.dataPtr c.drop) k
       = uriOf s (AccountView.dataPtr c.drop) k := fun k => by
     unfold uriOf
-    rw [r10, readBytes_eq_of_mem_eq (s := t) (t := s)
+    rw [r10, r554, readBytes_eq_of_mem_eq (s := t) (t := s)
       (a := AccountView.dataPtr c.drop + offUri) (by omega)
       fun x h1 h2 => hdrop x (by omega) (by omega) (by omega)]
   rw [kb, kc, hname, huri, hnum] at hnft
@@ -711,10 +710,14 @@ theorem claim_leaves_the_nfts (a0 : AccountView) (n : UInt64) (progId ixPtr : Pt
     unfold nameOf
     rw [r9, readBytes_eq_of_mem_eq (s := t) (t := s)
       (a := AccountView.dataPtr c.drop + offName) (by omega) fun x h1 _ => hup x (by omega)]
+  have e554 : (AccountView.dataPtr c.drop + offCards).toNat = c.drop.toNat + 642 := by
+    show (c.drop + 88 + 554).toNat = _; aw
+  have r554 : t.readU8 (AccountView.dataPtr c.drop + offCards)
+      = s.readU8 (AccountView.dataPtr c.drop + offCards) := hup _ (by omega)
   have huri : ∀ k, uriOf t (AccountView.dataPtr c.drop) k
       = uriOf s (AccountView.dataPtr c.drop) k := fun k => by
     unfold uriOf
-    rw [r10, readBytes_eq_of_mem_eq (s := t) (t := s)
+    rw [r10, r554, readBytes_eq_of_mem_eq (s := t) (t := s)
       (a := AccountView.dataPtr c.drop + offUri) (by omega) fun x h1 _ => hup x (by omega)]
   rw [kb, kc, hname, huri, hnum] at hnft
   rw [hname, huri, hnum] at hshort
@@ -940,13 +943,11 @@ theorem claim_leaves_the_nft (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr
       fun x h1 h2 => hdrop x (by omega) (by omega)]
     rfl
   have huri : nftUri s (AccountView.dataPtr c.drop)
-      = t0.readBytes (AccountView.dataPtr c.drop + offUri)
-        (t0.readU8 (AccountView.dataPtr c.drop + offUriLen)).toNat ++ decimal number.toNat
-        ++ dotJson := by
-    rw [r10, hnum, readBytes_eq_of_mem_eq (s := t0) (t := s)
-      (a := AccountView.dataPtr c.drop + offUri) (by omega)
+      = VerifyFrame.mintUri t0 (AccountView.dataPtr c.drop) number := by
+    have hdd := dataPtr_toNat (A := c.drop) (by omega)
+    rw [VerifyFrame.mintUri_congr (s := t0) (t := s) (by omega)
       fun x h1 h2 => hdrop x (by omega) (by omega)]
-    rfl
+    exact (mintUri_of_number hnum).symm
   -- the minting, with its check
   obtain ⟨mown, mlen, mdata, mshort⟩ :=
     mint_leaves_the_nft hmint hpp Lt0 (by omega) (by omega) (hl.of_frame r9 r10) hname huri

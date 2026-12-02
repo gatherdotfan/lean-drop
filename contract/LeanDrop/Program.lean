@@ -42,6 +42,7 @@ Drop account (560 bytes, owned by the program; created by whoever opens the drop
     [504..552] the third phase, the same
     [552]      how many phases (1 to 3); the first is the start, price and root above
     [553]      how many pictures (0: none; 1 to 100: a drop of random pictures, below)
+    [554]      cards per pack (0: a drop claimed directly; 1 to 5: a drop of packs, below)
 
 Pictures account of a drop of pictures (64 + 48 × its number of pictures bytes, owned by the program;
 created by whoever opens the drop, at the address the system program derives from the drop's address,
@@ -52,6 +53,7 @@ the seed "pictures" and this program, `create_with_seed`, which only the drop's 
     [40..48]   the sum of the supplies added so far
     [48]       how many pictures (as the drop's [553])
     [49]       how many have been added so far
+    [56..64]   on a drop of packs, how many packs have been opened
     [64 + 48 i ..] picture i: its supply u32 [0..4], how many of it are minted u32 [4..8],
                    the length of its name [8] (1 to 32), its name [16..48]
 
@@ -62,7 +64,7 @@ the seed "pictures" and this program, `create_with_seed`, which only the drop's 
                   the second to fourth treasuries (32 bytes each), the four shares (u8 each),
                   how many treasuries (u8), 3 unused, the second and third phases (start u64,
                   price u64, root 32 bytes, each), how many phases (u8), how many pictures (u8),
-                  6 unused, name…, uri…, collection name…, collection URI…,
+                  cards per pack (u8), 5 unused, name…, uri…, collection name…, collection URI…,
                   creators (address, percent u8)…]
                  drop (W,S), collection (W), authority, payer (W,S),
                  system program, Metaplex Core program,
@@ -71,6 +73,7 @@ the seed "pictures" and this program, `create_with_seed`, which only the drop's 
                  buyer (W,S), drop (W), authority, treasury (W), collection (W), asset (W,S),
                  system program, Metaplex Core program,
                  then, on a drop of pictures, its pictures account (W), SlotHashes, Instructions,
+                 or, on a drop of packs, its pictures account alone,
                  then, on a drop with a limit per wallet, the buyer's receipt (W),
                  then the drop's other treasuries, if it has more than one (W),
                  then up to four more new assets (W,S), for up to five NFTs in one claim.
@@ -80,6 +83,10 @@ the seed "pictures" and this program, `create_with_seed`, which only the drop's 
                  system program, Metaplex Core program
     3 AddPictures [3, first u8, how many u8, then for each: name length u8, name, supply u32]
                  who may add (S), drop, pictures account (W)
+    4 OpenPack   [4]
+                 holder (W,S), drop, authority, collection (W), pack (W),
+                 system program, Metaplex Core program, pictures account (W), SlotHashes,
+                 Instructions, then one new asset (W,S) for each card of a pack
 
 ## Random pictures
 
@@ -100,6 +107,25 @@ Such a claim also refuses to share its transaction with any program but this one
 and Compute Budget, and refuses unless the instruction running is the transaction's own, of this
 program, which rules out a call from another program (`aloneRule`, 6010). Who sends a claim can still
 choose when to.
+
+## Pack drops
+
+A drop can sell packs instead of NFTs claimed directly: it is opened with 1 to 5 cards per pack, and
+must then have pictures, the card designs, whose supplies add up to the cap (the number of packs) times
+the cards per pack. A claim on it mints packs, as any claim mints NFTs: each pack is named the name
+prefix and its number, and its URI is the URI prefix and "pack.json", the same for every pack. A pack is
+a Core asset in the drop's collection, which its holder can send to anyone. Whoever holds one can open
+it at any time (OpenPack): Core burns it, and the program has Core create its cards in the collection,
+owned by the holder, each drawn as an NFT of random pictures is (`drawCard`), on the count of cards
+minted before it, which is the count of packs opened times the cards per pack. The pictures account
+counts the packs opened. A drop of packs names no creator, so its collection is never handed back:
+every pack can always be opened, and nobody can ever change a pack or a card.
+
+An opening of a pack checks that the asset is Core's, in the drop's collection, with the pack's URI
+(6011 otherwise: that URI is given to packs and nothing else while the collection is the program's),
+owned by the holder who signs, and that the drop has a pack sealed (6011); and it must be alone in its
+transaction, as a claim on a drop of pictures must (6010). Neither the drop's being sold out nor its
+stop stops an opening. Whoever opens a pack can choose when to, and so, on mainnet, which cards.
 
 A drop sells in one to three phases. The first is the drop's start, price and allowlist; each other
 phase starts later, with a price and an allowlist of its own (zeros: anyone), and runs until the next
@@ -232,6 +258,8 @@ abbrev offPhase3     : UInt64 := 504
 abbrev offPhases     : UInt64 := 552
 /-- How many pictures the drop has: 0 for none, 1 to 100 for a drop of random pictures. -/
 abbrev offPictures   : UInt64 := 553
+/-- How many cards a pack has: 0 for a drop claimed directly, 1 to 5 for a drop of packs. -/
+abbrev offCards      : UInt64 := 554
 abbrev dropSize      : UInt64 := 560
 /-- A receipt: how many NFTs of a drop a wallet has claimed. -/
 abbrev receiptSize   : UInt64 := 8
@@ -274,6 +302,8 @@ abbrev ixPhase3      : UInt64 := 296
 abbrev ixPhases      : UInt64 := 344
 /-- How many pictures the drop has: 0 for none. -/
 abbrev ixPictures    : UInt64 := 345
+/-- How many cards a pack has: 0 for a drop claimed directly. -/
+abbrev ixCards       : UInt64 := 346
 /-- The length of an opening's data before its strings. -/
 abbrev ixHeader      : UInt64 := 352
 /-- The most treasuries a drop can split its price among. -/
@@ -282,6 +312,8 @@ abbrev maxTreasuries : UInt64 := 4
 abbrev maxPerClaim : UInt64 := 5
 /-- The most phases a drop can sell in. -/
 abbrev maxPhases : UInt64 := 3
+/-- The most cards a pack can have. -/
+abbrev maxCards : UInt64 := 5
 
 /-- A claim on a drop that has minted its cap: custom error 6001, a number neither the system program
 nor Metaplex Core uses, whose own errors a failed claim can also end with. -/
@@ -308,6 +340,10 @@ abbrev errNotLoaded : UInt64 := 6009
 System program and Compute Budget, or that is not the transaction's own instruction (a call from another
 program): custom error 6010. -/
 abbrev errNotAlone : UInt64 := 6010
+/-- An opening of a pack whose asset is not a sealed pack of the drop (not Core's, not an asset, not in
+the drop's collection, its URI not the drop's pack's), or on a drop that has no packs or none sealed:
+custom error 6011. -/
+abbrev errNotAPack : UInt64 := 6011
 
 /-! A drop of pictures: its pictures account. -/
 
@@ -323,6 +359,8 @@ abbrev picLoader : UInt64 := 8
 abbrev picSum    : UInt64 := 40
 abbrev picCount  : UInt64 := 48
 abbrev picLoaded : UInt64 := 49
+/-- On a drop of packs: how many packs have been opened (u64). -/
+abbrev picOpened : UInt64 := 56
 /-- Where the pictures begin, and how long each is. -/
 abbrev picHeader : UInt64 := 64
 abbrev picEntry  : UInt64 := 48
@@ -347,6 +385,9 @@ abbrev COMPUTE_BUDGET_W0 : UInt64 := 0x321721e56f460603
 abbrev COMPUTE_BUDGET_W1 : UInt64 := 0xe79bc372baadecff
 abbrev COMPUTE_BUDGET_W2 : UInt64 := 0x6b12f7c5bbe58cbc
 abbrev COMPUTE_BUDGET_W3 : UInt64 := 0x000000403a9b432c
+
+/-- "pack.jso", little-endian: the URI of a pack is the URI prefix, these and "n". -/
+abbrev packJso : UInt64 := 0x6f736a2e6b636170
 
 /-- What Core keeps first in an asset's account: its kind, 1 for an asset. -/
 abbrev coreKeyAsset : UInt8 := 1
@@ -907,8 +948,9 @@ structure OpenArgs where
 
 /-- The pictures account of an opening of `count` pictures, given `n` accounts, Core's program being
 `coreProg`: on a drop with none, there is no seventh account, and Core's program stands for it. On a
-drop of pictures there are 1 to 100 of them and no more than its cap, since each has a supply of at
-least one and the supplies add up to the cap; and the seventh account is the drop's pictures account,
+drop of pictures there are 1 to 100 of them and no more than `cap`, since each has a supply of at
+least one and the supplies add up to `cap` (the drop's cap, or on a drop of packs the cap times the
+cards per pack); and the seventh account is the drop's pictures account,
 writable, this program's, of the size for that many, not opened before, and at the address derived
 from the drop's (`isPicturesKey`). -/
 @[noinline] def openPictures (drop coreProg : AccountView) (n count cap : UInt64) (progId : Ptr) :
@@ -971,7 +1013,21 @@ from the drop's (`isPicturesKey`). -/
   checkSplit ixPtr
   checkPhases ixPtr cap start stop
   let count := (← loadU8 ixPtr ixPictures).toUInt64
-  let pics ← openPictures drop coreProg n count cap progId
+  -- a drop of packs: 1 to 5 cards a pack, card designs to draw them from, room in Core's 32-bit
+  -- count of what the collection mints for every pack and every card, and no creator (32 zeros): a
+  -- drop of packs never hands its collection back, so that every pack can always be opened and nobody
+  -- can ever change a pack or a card
+  let cards := (← loadU8 ixPtr ixCards).toUInt64
+  let c0 ← loadU64 ixPtr ixCreator
+  let c1 ← loadU64 ixPtr (ixCreator + 8)
+  let c2 ← loadU64 ixPtr (ixCreator + 16)
+  let c3 ← loadU64 ixPtr (ixCreator + 24)
+  SolanaM.require (cards <= maxCards && (cards == 0 ||
+      (count != 0 && cap <= maxCap / (cards + 1) && (c0 ||| c1 ||| c2 ||| c3) == 0)))
+    Err.invalidArgument
+  -- the supplies add up to the cap, or on a drop of packs to the cap times the cards per pack: no more
+  -- pictures than that
+  let pics ← openPictures drop coreProg n count (if cards == 0 then cap else cap * cards) progId
   return ⟨drop, collection, authority, payer, sysProg, coreProg,
     nameLen, uriLen, cap, price, limit, start, stop, collNameLen, collUriLen, creators, pics, count⟩
 
@@ -1046,6 +1102,9 @@ from the drop's (`isPicturesKey`). -/
     storeU64 p picSum 0
     storeU8 p picCount o.count.toUInt8
     storeU8 p picLoaded 0
+    storeU64 p picOpened 0
+  -- how many cards a pack has (0: none, a drop claimed directly)
+  storeU8 d offCards (← loadU8 ixPtr ixCards)
   -- the counts last: a drop opens with its cap and price, nothing minted and nothing collected
   storeU64 d offMagic magic
   storeU64 d offCap o.cap
@@ -1246,7 +1305,8 @@ call from another program is the number of the instruction that called. -/
   aloneLoop p len progId 0 cur count
 
 /-- A claim's accounts for its pictures: on a drop of pictures, its pictures account, the SlotHashes
-sysvar and the Instructions sysvar; on a drop with none, Core's program in their place, and `count` 0. -/
+sysvar and the Instructions sysvar; on a drop with none, Core's program in their place, and `count` 0;
+on a drop of packs, whose claims draw nothing, its pictures account in all three places, and `count` 0. -/
 structure Pictures where
   pics : AccountView
   slotHashes : AccountView
@@ -1286,6 +1346,31 @@ address, by which the claim is alone in its transaction (`aloneRule`). -/
     SolanaM.require ((← loadU64 (AccountView.dataPtr slotHashes) 0) != 0) Err.invalidArgument
     aloneRule (AccountView.dataPtr ixs) (← AccountView.dataLen ixs) progId
     return ⟨pics, slotHashes, ixs, count⟩
+
+/-- The drop's rule on its card designs, applied to a claim of packs given `n` accounts on a drop of
+`count` pictures: the account after Core's program is the drop's pictures account, this program's, of
+the size for that many, at the address derived from the drop's (`isPicturesKey`), with every design
+added (6009 until then). Nothing is drawn when a pack is claimed, so the claim takes neither sysvar and
+need not be alone in its transaction; the pictures account is only read. It stands for the two sysvars
+too, and the count is 0: no picture is drawn. -/
+@[noinline] def packRule (c : ClaimAccounts) (n count : UInt64) (progId : Ptr) : SolanaM Pictures := do
+  SolanaM.require (count != 0) Err.invalidAccountData
+  SolanaM.require (n >= 9) Err.notEnoughAccountKeys
+  let pics ← nextDistinct c.coreProg
+  SolanaM.require (← pubkeyEq (AccountView.ownerPtr pics) progId) Err.illegalOwner
+  SolanaM.require ((← AccountView.dataLen pics) == picHeader + picEntry * count) Err.invalidAccountData
+  SolanaM.require (← isPicturesKey (AccountView.keyPtr pics) (AccountView.keyPtr c.drop) progId)
+    Err.invalidSeeds
+  let p := AccountView.dataPtr pics
+  SolanaM.require ((← loadU64 p 0) == picsMagic) Err.uninitializedAccount
+  SolanaM.require ((← loadU8 p picLoaded).toUInt64 == count) errNotLoaded
+  return ⟨pics, pics, pics, 0⟩
+
+/-- A claim's accounts for its pictures, on a drop with `cards` cards per pack: `pictureRule` on a drop
+claimed directly, `packRule` on a drop of packs. -/
+@[noinline] def claimPictures (c : ClaimAccounts) (n cards : UInt64) (progId : Ptr) : SolanaM Pictures := do
+  let count := (← loadU8 (AccountView.dataPtr c.drop) offPictures).toUInt64
+  if cards == 0 then pictureRule c n count progId else packRule c n count progId
 
 /-- Of the pictures from the one at `e` on, `fuel` of them, numbered from `i`: the first such that `r`
 is below what it has left, `r` going down by what each has left on the way. So with `r` below what
@@ -1372,6 +1457,33 @@ prefix and the number in decimal; the URI its URI prefix, the number and ".json"
   storeU32 e 0 0x6f736a2e -- ".jso"
   storeU8 e 4 0x6e        -- "n"
   storeU8 e 5 0           -- no plugins
+  return 6 + nameTotal + 4 + uriTotal + 1
+
+/-- Core's `CreateV1` data for pack `number` of a drop of packs whose account data is at `d`, written at
+`data`, which has 224 bytes; returns its length. As `createData`, but the URI is the URI prefix and
+"pack.json", the same for every pack: one metadata file serves them all. At most
+6 + (32 + 20) + 4 + (128 + 9) + 1 = 200 bytes. -/
+@[noinline] def packData (data d : Ptr) (number : UInt64) : SolanaM UInt64 := do
+  let nameLen := (← loadU8 d offNameLen).toUInt64
+  let uriLen := (← loadU8 d offUriLen).toUInt64
+  let scratch ← stackAlloc 24
+  let first ← writeDigits scratch 20 number 20
+  let num := scratch + first
+  let digits := 20 - first
+  storeU8 data 0 0
+  storeU8 data 1 0
+  let nameTotal := nameLen + digits
+  storeU32 data 2 nameTotal.toUInt32
+  memcpy (data + 6) (d + offName) nameLen
+  memcpy (data + 6 + nameLen) num digits
+  let u := data + 6 + nameTotal
+  let uriTotal := uriLen + 9
+  storeU32 u 0 uriTotal.toUInt32
+  memcpy (u + 4) (d + offUri) uriLen
+  let e := u + 4 + uriLen
+  storeU64 e 0 packJso    -- "pack.jso"
+  storeU8 e 8 0x6e        -- "n"
+  storeU8 e 9 0           -- no plugins
   return 6 + nameTotal + 4 + uriTotal + 1
 
 /-- Core's `CreateV1` data for NFT `number` of a drop of pictures whose account data is at `d`, of its
@@ -1502,7 +1614,8 @@ its collection's: the asset's keypair signs the claim, which is all the system p
 lamports there does not stop a claim; it gives them to the buyer.
 
 On a drop of pictures (`pp`), the NFT's picture is drawn and counted before Core is called
-(`pictureCreateData`); the pictures account is handed to no other program. -/
+(`pictureCreateData`); the pictures account is handed to no other program. On a drop of packs the NFT
+is a pack (`packData`). -/
 @[inline] def payAndMint (c : ClaimAccounts) (sp : Splits) (pp : Pictures) (number price : UInt64) :
     SolanaM Unit := do
   let d := AccountView.dataPtr c.drop
@@ -1525,7 +1638,8 @@ On a drop of pictures (`pp`), the NFT's picture is drawn and counted before Core
     systemTransfer c.sysProg c.asset c.buyer stray
   let bump ← loadU8 d offBump
   let data ← stackAlloc 224
-  let dataLen ← if pp.count == 0 then createData data d number
+  let cards := (← loadU8 d offCards).toUInt64
+  let dataLen ← if pp.count == 0 then (if cards == 0 then createData data d number else packData data d number)
     else pictureCreateData data d (AccountView.keyPtr c.drop) pp number
   let accs ← stackAlloc 48
   storeU64 accs 0  c.coreProg
@@ -1713,10 +1827,12 @@ structure Extras where
   let c ← claimAccounts a0 progId
   let d := AccountView.dataPtr c.drop
   -- on a drop of pictures, its pictures account and the two sysvars, after Core's program, and the
-  -- claim alone in its transaction (pictureRule)
-  let pp ← pictureRule c n (← loadU8 d offPictures).toUInt64 progId
-  let prev := if pp.count == 0 then c.coreProg else pp.ixs
-  let extra : UInt64 := if pp.count == 0 then 0 else 3
+  -- claim alone in its transaction (pictureRule); on a drop of packs, its pictures account alone
+  -- (packRule)
+  let cards := (← loadU8 d offCards).toUInt64
+  let pp ← claimPictures c n cards progId
+  let prev := if cards != 0 then pp.pics else if pp.count == 0 then c.coreProg else pp.ixs
+  let extra : UInt64 := if cards != 0 then 1 else if pp.count == 0 then 0 else 3
   let minted ← loadU64 d offMinted
   let cap ← loadU64 d offCap
   let collected ← loadU64 d offCollected
@@ -1794,7 +1910,7 @@ decreasing_by
 /-- Adds a batch of a drop's pictures: the next ones, in order. Only the wallet the opening recorded
 may, and it must sign. The batch begins at the first picture not yet added and goes no further than
 the drop's last; the supplies so far add up to no more than the cap, and once the last picture is in,
-to exactly the cap. After that no batch goes through: nothing about the pictures can change. -/
+to exactly the cap; on a drop of packs, the cap times the cards per pack. After that no batch goes through: nothing about the pictures can change. -/
 @[noinline] def addPictures (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) : SolanaM Unit := do
   let loader := a0
   AccountView.requireNonDup loader
@@ -1825,11 +1941,236 @@ to exactly the cap. After that no batch goes through: nothing about the pictures
   SolanaM.require (k >= 1 && first == loaded && first + k <= count) Err.invalidArgument
   let after ← addLoop p ixPtr 3 ixLen first k
   SolanaM.require (after == ixLen) Err.invalidInstructionData
-  -- the supplies: no more than the cap, and once every picture is in, the cap
+  -- the supplies: no more than the cap, and once every picture is in, the cap; on a drop of packs, the
+  -- cap times the cards per pack
   let sum ← loadU64 p picSum
   let cap ← loadU64 d offCap
-  SolanaM.require (sum <= cap && (first + k < count || sum == cap)) Err.invalidArgument
+  let cards := (← loadU8 d offCards).toUInt64
+  let total := if cards == 0 then cap else cap * cards
+  SolanaM.require (sum <= total && (first + k < count || sum == total)) Err.invalidArgument
   storeU8 p picLoaded (first + k).toUInt8
+
+/-! ## Opening a pack -/
+
+/-- A pack's new card assets, `fuel` of them, after the entry `prev`: each a full entry of its own that
+signed, listed at `out`, 8 bytes each. Found before Core is called, as a claim's are (`extraAssets`). -/
+def findCards (out : Ptr) (prev : AccountView) (fuel : UInt64) : SolanaM Unit := do
+  if h : fuel = 0 then
+    return ()
+  else
+    let card ← nextAsset prev
+    storeU64 out 0 card
+    findCards (out + 8) card (fuel - 1)
+termination_by fuel.toNat
+decreasing_by
+  have h1 : (1 : UInt64).toNat = 1 := rfl
+  have hpos : 0 < fuel.toNat := by
+    have hne : fuel.toNat ≠ 0 := fun hz => h (UInt64.toNat_inj.mp (by rw [hz]; rfl))
+    omega
+  change (fuel - 1).toNat < fuel.toNat
+  rw [UInt64.toNat_sub_of_le, h1]
+  · omega
+  · exact UInt64.le_iff_toNat_le.mpr (by rw [h1]; omega)
+
+/-- What an opening of a pack was given, once found: its accounts as a claim's (the holder as buyer and
+as treasury, the pack as the asset), and the pictures account and the two sysvars. -/
+structure PackAccounts where
+  c : ClaimAccounts
+  pp : Pictures
+
+/-- The accounts of an opening of a pack, given `n` of them, all found before Core is called. The
+holder signed; the drop is an open drop of this program's, of packs (6011 otherwise), and need not be
+writable, since an opening does not write it; the collection is the drop's; the system program and
+Core are themselves; after Core's program come the drop's pictures account, SlotHashes and Instructions,
+as for a claim on a drop of pictures, every design added (6009) and the opening alone in its
+transaction (`pictureRule`, 6010); and then exactly one new asset for each card of a pack, each an
+account of its own that signed, listed at `cards`. -/
+@[noinline] def packAccounts (a0 : AccountView) (n : UInt64) (progId cards : Ptr) : SolanaM PackAccounts := do
+  let holder := a0
+  AccountView.requireNonDup holder
+  let drop ← nextDistinct holder
+  let auth ← nextDistinct drop
+  let collection ← nextDistinct auth
+  let pack ← nextDistinct collection
+  let sysProg ← nextDistinct pack
+  let coreProg ← nextDistinct sysProg
+  SolanaM.require (← AccountView.isSigner holder) Err.missingRequiredSignature
+  SolanaM.require (← pubkeyEq (AccountView.ownerPtr drop) progId) Err.illegalOwner
+  SolanaM.require ((← AccountView.dataLen drop) == dropSize) Err.invalidAccountData
+  let d := AccountView.dataPtr drop
+  SolanaM.require ((← loadU64 d offMagic) == magic) Err.uninitializedAccount
+  checkSystemProg sysProg
+  SolanaM.require (← isCoreKey (AccountView.keyPtr coreProg)) Err.incorrectProgramId
+  requireRecorded drop collection offCollection
+  let k := (← loadU8 d offCards).toUInt64
+  SolanaM.require (k != 0) errNotAPack
+  SolanaM.require (n == 10 + k) Err.notEnoughAccountKeys
+  let c : ClaimAccounts := ⟨holder, drop, auth, holder, collection, pack, sysProg, coreProg⟩
+  let pp ← pictureRule c n (← loadU8 d offPictures).toUInt64 progId
+  findCards cards pp.ixs k
+  return ⟨c, pp⟩
+
+/-- That the account `pack` holds a pack of the drop whose account data is at `d`, held by `holder`:
+it is Core's, an asset (`[1, owner, 2, collection, name, uri, …]`), in the drop's collection, with the
+URI every pack of the drop has, the URI prefix and "pack.json" (6011 otherwise); and its owner is the
+holder (`IllegalOwner` otherwise). While the collection is the drop's, nobody but this program mints into
+it or changes what is in it, and it gives that URI to its packs and to nothing else, so the URI is what
+makes an asset of the collection a pack. What follows the URI (plugins the owner may have added) is not
+read. -/
+@[noinline] def checkPack (pack holder collection : AccountView) (d : Ptr) : SolanaM Unit := do
+  SolanaM.require (← isCoreKey (AccountView.ownerPtr pack)) errNotAPack
+  let len ← AccountView.dataLen pack
+  SolanaM.require (len >= 74) errNotAPack
+  let a := AccountView.dataPtr pack
+  SolanaM.require ((← loadU8 a 0) == coreKeyAsset) errNotAPack
+  SolanaM.require ((← loadU8 a 33) == coreAuthorityCollection) errNotAPack
+  SolanaM.require (← pubkeyEq (a + 34) (AccountView.keyPtr collection)) errNotAPack
+  let nameLen := (← loadU32 a 66).toUInt64
+  SolanaM.require (nameLen <= len - 74) errNotAPack
+  let u := a + 70 + nameLen
+  let prefixLen := (← loadU8 d offUriLen).toUInt64
+  SolanaM.require ((← loadU32 u 0).toUInt64 == prefixLen + 9 && prefixLen + 9 <= len - 74 - nameLen)
+    errNotAPack
+  if prefixLen != 0 then
+    let out ← stackAlloc 8
+    sysMemcmp (u + 4) (d + offUri) prefixLen out
+    SolanaM.require ((← loadU32 out 0) == 0) errNotAPack
+  SolanaM.require ((← loadU64 (u + 4 + prefixLen) 0) == packJso && (← loadU8 (u + 4 + prefixLen) 8) == 0x6e)
+    errNotAPack
+  SolanaM.require (← pubkeyEq (a + 1) (AccountView.keyPtr holder)) Err.illegalOwner
+
+/-- Metaplex Core's `BurnV1` of the asset `pack`, in `collection`, by its owner `holder`, who signed the
+transaction and so signs this call too. Core's accounts are: asset (W), collection (W), payer (W,S),
+authority (S; absent: the payer), system program, log wrapper; the authority and the log wrapper are
+left out, which Core reads from its own program's address in their place. The data is `[12, 0]`:
+BurnV1, no compression proof. Core leaves the asset's account one byte long, a 0, and sends the payer
+the rent of the bytes it no longer holds; the collection counts one fewer held. -/
+@[noinline] def coreBurn (coreProg pack collection holder sysProg : AccountView) : SolanaM Unit := do
+  -- 40B instruction + 6 × 16B metas + 5 × 56B infos + 8B data = 424 bytes
+  let buf ← stackAlloc 424
+  let metas := buf + 40
+  let infos := buf + 136
+  let data  := buf + 416
+  storeU8 data 0 12
+  storeU8 data 1 0
+  writeMeta metas        pack       1 0
+  writeMeta (metas + 16) collection 1 0
+  writeMeta (metas + 32) holder     1 1
+  writeMeta (metas + 48) coreProg   0 0
+  writeMeta (metas + 64) sysProg    0 0
+  writeMeta (metas + 80) coreProg   0 0
+  writeAccountInfo infos         pack
+  writeAccountInfo (infos + 56)  collection
+  writeAccountInfo (infos + 112) holder
+  writeAccountInfo (infos + 168) sysProg
+  writeAccountInfo (infos + 224) coreProg
+  writeInstruction buf (AccountView.keyPtr coreProg) metas 6 data 2
+  let rc ← sysInvokeSignedC buf infos 5 0 0
+  SolanaM.require (rc == 0) rc
+
+/-- The design of the next card of a drop of packs, whose pictures account's data is at `p` and whose
+account data is at `d`, of which `count` cards have been minted, of `total` in all (the supplies' sum):
+drawn and counted as `drawPicture` draws a picture, but on the count of cards and modulo the cards left,
+`total - count`. Returns the design's number, from 0. -/
+@[noinline] def drawCard (p d dropKey hash : Ptr) (count total : UInt64) : SolanaM UInt64 := do
+  SolanaM.require (count < total) errSoldOut
+  -- the count (8 bytes), the hash (32), and the three slices (48)
+  let buf ← stackAlloc 88
+  let out := buf + 8
+  let slices := buf + 40
+  storeU64 buf 0 count
+  storeU64 slices 0  hash
+  storeU64 slices 8  32
+  storeU64 slices 16 dropKey
+  storeU64 slices 24 32
+  storeU64 slices 32 buf
+  storeU64 slices 40 8
+  let rc ← sha256 slices 3 out
+  SolanaM.require (rc == 0) rc
+  let r := (← loadU64 out 0) % (total - count)
+  let designs := (← loadU8 d offPictures).toUInt64
+  let i ← pickLoop (p + picHeader) r 0 designs
+  let e := p + picHeader + picEntry * i
+  let made ← loadU32 e entMinted
+  storeU32 e entMinted (made + 1)
+  return i
+
+/-- One card of an opened pack, the drop having minted `count` cards before it of `total`. `ctx` holds
+nine accounts, 8 bytes each: Core's program, the card's new asset, the collection, the drop's authority,
+the holder and the system program (the six `coreCreateSigned` takes), then the drop, the pictures
+account and SlotHashes. Whatever is at the card's address goes to the holder; its design is drawn
+(`drawCard`); Core creates it in the collection, owned by the holder, named after its design, " #" and
+its number in the drop, `count + 1`, with the URI prefix, the design's number and ".json"
+(`pictureData`); and it is read back (`checkMinted`). -/
+@[noinline] def openCard (ctx : Ptr) (count total : UInt64) : SolanaM Unit := do
+  let card       ← loadU64 ctx 8
+  let collection ← loadU64 ctx 16
+  let holder     ← loadU64 ctx 32
+  let sysProg    ← loadU64 ctx 40
+  let drop       ← loadU64 ctx 48
+  let pics       ← loadU64 ctx 56
+  let slotHashes ← loadU64 ctx 64
+  let d := AccountView.dataPtr drop
+  let stray ← AccountView.lamports card
+  if stray != 0 then
+    systemTransfer sysProg card holder stray
+  let p := AccountView.dataPtr pics
+  let i ← drawCard p d (AccountView.keyPtr drop) (AccountView.dataPtr slotHashes + 16) count total
+  let data ← stackAlloc 224
+  let dataLen ← pictureData data d (p + picHeader + picEntry * i) i (count + 1)
+  let bump ← loadU8 d offBump
+  coreCreateSigned ctx data dataLen (AccountView.keyPtr drop) bump
+  checkMinted card holder collection data dataLen
+
+/-- The cards of an opened pack, `fuel` of them, listed at `cards`, the first being the drop's card
+number `count + 1` (`openCard`, each on the count the one before left). -/
+def cardLoop (ctx cards : Ptr) (count total fuel : UInt64) : SolanaM Unit := do
+  if h : fuel = 0 then
+    return ()
+  else
+    storeU64 ctx 8 (← loadU64 cards 0)
+    openCard ctx count total
+    cardLoop ctx (cards + 8) (count + 1) total (fuel - 1)
+termination_by fuel.toNat
+decreasing_by
+  have h1 : (1 : UInt64).toNat = 1 := rfl
+  have hpos : 0 < fuel.toNat := by
+    have hne : fuel.toNat ≠ 0 := fun hz => h (UInt64.toNat_inj.mp (by rw [hz]; rfl))
+    omega
+  change (fuel - 1).toNat < fuel.toNat
+  rw [UInt64.toNat_sub_of_le, h1]
+  · omega
+  · exact UInt64.le_iff_toNat_le.mpr (by rw [h1]; omega)
+
+/-- Opens a pack: checks it (`packAccounts`, `checkPack`), and that the drop has a pack sealed, fewer
+opened than minted (6011 otherwise); has Core burn it (`coreBurn`); has Core create its cards, one after
+another (`openCard`), the first being card number `opened × cards + 1` of the drop; and counts one more
+pack opened. Neither the drop's being sold out nor its stop matters: a pack can be opened at any
+time. -/
+@[noinline] def openPack (a0 : AccountView) (n : UInt64) (progId : Ptr) : SolanaM Unit := do
+  let cards ← stackAlloc 40
+  let o ← packAccounts a0 n progId cards
+  let c := o.c
+  let d := AccountView.dataPtr c.drop
+  checkPack c.asset c.buyer c.collection d
+  let p := AccountView.dataPtr o.pp.pics
+  let opened ← loadU64 p picOpened
+  SolanaM.require (opened < (← loadU64 d offMinted)) errNotAPack
+  let k := (← loadU8 d offCards).toUInt64
+  let total ← loadU64 p picSum
+  let first := opened * k
+  coreBurn c.coreProg c.asset c.collection c.buyer c.sysProg
+  let ctx ← stackAlloc 72
+  storeU64 ctx 0  c.coreProg
+  storeU64 ctx 16 c.collection
+  storeU64 ctx 24 c.auth
+  storeU64 ctx 32 c.buyer
+  storeU64 ctx 40 c.sysProg
+  storeU64 ctx 48 c.drop
+  storeU64 ctx 56 o.pp.pics
+  storeU64 ctx 64 o.pp.slotHashes
+  cardLoop ctx cards first total k
+  storeU64 p picOpened (opened + 1)
 
 def entrypoint (input : Ptr) : SolanaM Unit := do
   let (n, a0, ix, progId) ← Input.parseIxOnly input
@@ -1841,9 +2182,9 @@ def entrypoint (input : Ptr) : SolanaM Unit := do
     SolanaM.require (n == (if pictures == 0 then 6 else 7)) Err.notEnoughAccountKeys
     openDrop a0 n progId ix.ptr ix.len
   else if op == 1 then
-    -- eight accounts, three more on a drop of pictures, one more with a receipt, one more for each
-    -- treasury past the first, and one more for each NFT past the first: how many is the drop's to
-    -- say (pictureRule, walletRule)
+    -- eight accounts, three more on a drop of pictures or one on a drop of packs, one more with a
+    -- receipt, one more for each treasury past the first, and one more for each NFT past the first:
+    -- how many is the drop's to say (pictureRule, packRule, walletRule)
     SolanaM.require (n >= 8 && n <= 19) Err.notEnoughAccountKeys
     claim a0 n progId ix.ptr ix.len
   else if op == 2 then
@@ -1852,6 +2193,10 @@ def entrypoint (input : Ptr) : SolanaM Unit := do
   else if op == 3 then
     SolanaM.require (n == 3) Err.notEnoughAccountKeys
     addPictures a0 progId ix.ptr ix.len
+  else if op == 4 then
+    -- ten accounts, and one for each card of a pack: how many is the drop's to say (packAccounts)
+    SolanaM.require (n >= 11 && n <= 15) Err.notEnoughAccountKeys
+    openPack a0 n progId
   else
     SolanaM.fail Err.invalidInstructionData
 

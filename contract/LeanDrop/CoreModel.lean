@@ -3,13 +3,14 @@ import LeanDrop.Program
 /-!
 # A model of Metaplex Core, as far as a drop uses it
 
-lean-svm has a model of the System program and none of Metaplex Core. This is one, of the three
+lean-svm has a model of the System program and none of Metaplex Core. This is one, of the four
 instructions `LeanDrop.Program` sends Core and of nothing else:
 
 * `CreateCollectionV1`, with no plugins or with one `Royalties` plugin that has no rule set and no
   authority;
 * `CreateV1`, of an asset into a collection, with no plugins;
-* `UpdateCollectionV1`, with no new name and no new URI: a change of update authority, or nothing.
+* `UpdateCollectionV1`, with no new name and no new URI: a change of update authority, or nothing;
+* `BurnV1`, by its owner, of an asset in a collection with no plugins and no compression proof.
 
 For each it says when Core goes through and exactly what it leaves: every byte of the accounts it
 writes, their lengths, their owners, and the lamports it moves. It is our reading of Core, not Core:
@@ -238,12 +239,58 @@ def updateCollection (mem : UInt64 → UInt8) (inv : CpiInvocation) : UInt64 × 
     else (1, [])
   | _, _ => (1, [])
 
-/-- Core, as far as it is modelled: the three instructions above by their first byte, and a refusal of
+/-- `BurnV1`, of an asset in a collection, by its owner. Accounts: the asset (writable), its collection
+(writable), the payer (writable, signing), the authority (signing; absent: the payer), the System
+program (absent, or the System program), a log wrapper. Data: `[12, 0]`: no compression proof.
+
+The asset must be Core's, an asset with no plugins (`[1, owner, 2, collection, name, uri, 0]`), in the
+collection given, which is Core's and a collection holding at least one; and the authority its owner.
+What is left is Core's account of one byte, a 0 (`Key::Uninitialized`), and the rent of the bytes it
+no longer holds, `(length − 1) × rentPerByte`, is sent to the payer (`close_program_account`):
+whatever else it held, Core's fee among it, stays. The collection holds one fewer; its count of the
+assets ever minted into it does not change. -/
+def burnAsset (rentPerByte : UInt64) (mem : UInt64 → UInt8) (inv : CpiInvocation) :
+    UInt64 × List Patch :=
+  let d := inv.dataPtr
+  match info? mem inv.infos (metaKey mem inv 0), info? mem inv.infos (metaKey mem inv 1),
+      info? mem inv.infos (metaKey mem inv 2) with
+  | some asset, some coll, some payer =>
+    let a := asset.dataPtr
+    let n := (memReadU32 mem (a + 66)).toUInt64
+    let u := (memReadU32 mem (a + 70 + n)).toUInt64
+    let absent := isCore mem (metaKey mem inv 3)
+    let auth := if absent then payer.keyPtr else metaKey mem inv 3
+    let cn := (memReadU32 mem (coll.dataPtr + 33)).toUInt64
+    let cu := (memReadU32 mem (coll.dataPtr + 37 + cn)).toUInt64
+    let counts := coll.dataPtr + 41 + cn + cu
+    let held := memReadU32 mem (counts + 4)
+    let back := (asset.dataLen - 1) * rentPerByte
+    if inv.dataLen == 2 && mem (d + 1) == 0 &&
+        asset.isWritable && metaWritable mem inv 0 && keyEq mem asset.ownerPtr inv.progKeyPtr &&
+        asset.dataLen >= 75 && mem a == 1 && asset.dataLen == 75 + n + u && mem (a + 74 + n + u) == 0 &&
+        mem (a + 33) == 2 && keyEq mem (a + 34) coll.keyPtr &&
+        coll.isWritable && metaWritable mem inv 1 && isCollection mem inv coll &&
+        49 + cn + cu <= coll.dataLen && held != 0 &&
+        payer.isWritable && metaWritable mem inv 2 && metaSigner mem inv 2 &&
+        (absent || metaSigner mem inv 3) && keyEq mem auth (a + 1) &&
+        (isCore mem (metaKey mem inv 4) || isSystem mem (metaKey mem inv 4)) &&
+        !keyEq mem asset.keyPtr payer.keyPtr && !keyEq mem asset.keyPtr coll.keyPtr &&
+        !keyEq mem coll.keyPtr payer.keyPtr &&
+        memReadU64 mem asset.lamportsPtr >= back then
+      (0, setData asset [0] ++
+        [(asset.lamportsPtr, le64 (memReadU64 mem asset.lamportsPtr - back)),
+         (payer.lamportsPtr, le64 (memReadU64 mem payer.lamportsPtr + back)),
+         (counts + 4, le32 (held.toUInt64 - 1))])
+    else (1, [])
+  | _, _, _ => (1, [])
+
+/-- Core, as far as it is modelled: the four instructions above by their first byte, and a refusal of
 everything else. What it answers, and what it writes. -/
 def core (rentPerByte : UInt64) (mem : UInt64 → UInt8) (inv : CpiInvocation) : UInt64 × List Patch :=
   if inv.dataLen == 0 then (1, [])
   else if mem inv.dataPtr == 0 then createAsset rentPerByte mem inv
   else if mem inv.dataPtr == 1 then createCollection rentPerByte mem inv
+  else if mem inv.dataPtr == 12 then burnAsset rentPerByte mem inv
   else if mem inv.dataPtr == 16 then updateCollection mem inv
   else (1, [])
 

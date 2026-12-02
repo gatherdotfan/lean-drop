@@ -430,7 +430,7 @@ fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
 .picker-text small { color: var(--muted); font-size: 0.88rem; }
 
 /* one picture, or several drawn at random */
-.kind { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.6rem; }
+.kind { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: 0.6rem; }
 .kind-option { position: relative; display: flex; gap: 0.7rem; align-items: flex-start; padding: 0.85rem 0.95rem; border-radius: var(--r); cursor: pointer; background: var(--mat); box-shadow: inset 0 0 0 1.5px transparent; transition: box-shadow 0.15s, background-color 0.15s; }
 .kind-option:hover { box-shadow: inset 0 0 0 1.5px var(--line-strong); }
 .kind-option.on { background: var(--ultra-wash); box-shadow: inset 0 0 0 2px var(--ultra); }
@@ -704,6 +704,75 @@ fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
 .got-thumbs .got-thumb { width: 3.4rem; height: 3.4rem; }
 .got-thumbs .got-thumb + .got-thumb { margin-left: -1.3rem; }
 .got-thumbs .got-thumb:nth-child(even) { transform: rotate(3deg); }
+
+/* a drop of packs: the cards in a pack, the sum of its designs, its packs and the moment one is opened */
+.cards-picks button { min-width: 2.7rem; font-size: 1rem; padding: 0.4rem 0.85rem; }
+.packs-sum { display: grid; gap: 0.2rem; margin-top: 0.6rem; padding: 0.6rem 0.8rem; border-radius: var(--r-sm); background: var(--mat); max-width: none; font-size: 0.95rem; }
+.packs-sum b { font-family: var(--font-display), sans-serif; font-stretch: 80%; font-size: 1.3rem; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.packs-sum span + span { color: var(--muted); }
+.packs-sum span + span b { color: var(--ink); font-size: 1.1rem; }
+.packs-sum svg { width: 1rem; height: 1rem; color: var(--good); vertical-align: -0.12em; }
+.packs-sum.off { background: var(--bad-wash); box-shadow: inset 0 0 0 1.5px #f0bdb7; }
+.review-pack { display: flex; gap: 0.8rem; align-items: flex-start; }
+.review-pack img, .review-pack .review-missing { width: 4.75rem; height: 4.75rem; flex: none; border-radius: 4px; box-shadow: 0 0 0 1px var(--line); display: block; background: var(--mat); }
+.count .count-small { font-size: 1.1rem; color: var(--ink); }
+.card-kind { font-size: 0.84rem; color: var(--muted); line-height: 1.35; }
+
+.your-packs { display: grid; gap: 0.9rem; }
+.your-packs .pictures-head { margin-bottom: 0; }
+.pack-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.5rem; }
+.pack-list li { display: grid; grid-template-columns: 3.4rem minmax(0, 1fr) auto; gap: 0.5rem 0.8rem; align-items: center; padding: 0.5rem 0.6rem 0.5rem 0.5rem; background: var(--paper); border-radius: var(--r); box-shadow: inset 0 0 0 1px var(--line); }
+.pack-thumb { width: 3.4rem; height: 3.4rem; border-radius: var(--r-sm); overflow: hidden; background: var(--mat); }
+.pack-thumb img, .pack-thumb svg { width: 100%; height: 100%; object-fit: cover; display: block; }
+.pack-name { display: grid; min-width: 0; line-height: 1.25; }
+.pack-name b { overflow-wrap: anywhere; }
+.pack-name small { color: var(--muted); font-size: 0.84rem; }
+.pack-fail { grid-column: 1 / -1; }
+
+/* the reveal: the wrapper torn along its perforation, then the cards dealt out of it and turned over,
+   one after another. Every element's resting state is the end of it, so with reduced motion the cards
+   are simply there, face up. */
+.reveal { scroll-margin-top: 6rem; background: var(--night); color: var(--night-ink); border-radius: var(--r-lg); padding: clamp(1.1rem, 3vw, 1.6rem); overflow: hidden; position: relative; }
+.reveal:focus { outline: none; }
+.reveal:focus-visible { outline: 3px solid var(--mark); outline-offset: 3px; }
+.reveal h3 { font-size: clamp(1.45rem, 3vw, 1.95rem); font-stretch: 82%; letter-spacing: -0.015em; }
+.reveal > p { color: var(--night-muted); margin-top: 0.35rem; }
+.reveal > p:last-child { margin-top: 0; }
+.reveal .button { background: var(--mark); color: var(--ink); box-shadow: none; }
+.reveal .button:hover { background: #ffe27a; color: var(--ink); }
+.reveal-stage { position: relative; margin: 1.25rem 0 1.1rem; }
+.reveal-pack { position: absolute; left: 50%; top: -0.5rem; width: min(12rem, 62%); aspect-ratio: 1; transform: translateX(-50%); pointer-events: none; z-index: 2; }
+.reveal-pack img { position: absolute; inset: 0; width: 100%; height: 100%; display: block; opacity: 0; border-radius: var(--r-sm); }
+.reveal-pack-top { clip-path: inset(0 0 83.5% 0); animation: tear 0.75s var(--ease) 0.35s both; }
+.reveal-pack-body { clip-path: inset(16.5% 0 0 0); animation: spill 0.55s var(--ease) 0.95s both; }
+@keyframes tear { from { opacity: 1; transform: none; } 35% { opacity: 1; transform: translate(2%, -4%) rotate(2deg); } to { opacity: 0; transform: translate(22%, -48%) rotate(16deg); } }
+@keyframes spill { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(14%) scale(0.9); } }
+.reveal-cards { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(var(--k), minmax(0, 9.5rem)); justify-content: center; gap: clamp(0.4rem, 1.6vw, 0.8rem); perspective: 1000px; position: relative; z-index: 1; }
+.reveal-cards li { min-width: 0; }
+.reveal-flip { position: relative; transform-style: preserve-3d; animation: deal 1.05s var(--ease) calc(1.15s + var(--i) * 0.34s) backwards; }
+.reveal-face { backface-visibility: hidden; -webkit-backface-visibility: hidden; transform: rotateY(0deg); padding: clamp(0.3rem, 1vw, 0.5rem); animation: face-up 1.05s linear calc(1.15s + var(--i) * 0.34s) backwards; }
+.reveal-face figcaption { padding: 0.45rem 0.1rem 0.05rem; font-weight: 700; font-size: clamp(0.78rem, 2vw, 0.95rem); line-height: 1.2; overflow-wrap: anywhere; }
+.reveal-face figcaption a { color: var(--ink); text-decoration: none; }
+.reveal-face figcaption a:hover { color: var(--ultra); text-decoration: underline; }
+.reveal-back {
+  position: absolute; inset: 0; border-radius: var(--r); transform: rotateY(180deg); backface-visibility: hidden; -webkit-backface-visibility: hidden;
+  background: radial-gradient(circle at 50% 50%, var(--mark) 0 14%, transparent 14.5%), repeating-linear-gradient(45deg, var(--ultra) 0 7px, var(--ultra-deep) 7px 14px);
+  box-shadow: inset 0 0 0 4px #fff, inset 0 0 0 6px var(--mark);
+  opacity: 0; animation: face-down 1.05s linear calc(1.15s + var(--i) * 0.34s) backwards;
+}
+/* which side shows: swapped as the turn passes its half, where the eased turn is at about 64% */
+@keyframes face-up { 0%, 63.9% { opacity: 0; } 64%, 100% { opacity: 1; } }
+@keyframes face-down { 0%, 63.9% { opacity: 1; } 64%, 100% { opacity: 0; } }
+/* a stand-in wrapper to tear, while Arweave does not serve the pack's picture yet */
+.reveal-pack span { position: absolute; inset: 12% 18%; opacity: 0; border-radius: 4px; background: repeating-linear-gradient(-55deg, var(--ultra) 0 22px, #4553ff 22px 30px, var(--ultra) 30px 60px); }
+.reveal-pack span.reveal-pack-top { bottom: 80%; clip-path: none; border-bottom: 2px dashed rgba(255, 255, 255, 0.6); }
+.reveal-pack span.reveal-pack-body { top: 20%; clip-path: none; }
+@keyframes deal {
+  0% { opacity: 0; transform: translateY(-55%) scale(0.45) rotateY(180deg); }
+  30% { opacity: 1; transform: translateY(0) scale(1) rotateY(180deg); }
+  55% { transform: translateY(-3%) scale(1.03) rotateY(180deg); }
+  100% { transform: none; }
+}
 
 /* ---------------------------------------------------------------- loading */
 

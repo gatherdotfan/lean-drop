@@ -753,6 +753,225 @@ theorem createData_run (data d number len : UInt64) (s s' : SvmState)
   · intro x hx1 hx2
     rw [B13.frame x hx1, e3 x (by ow hscb), hm1]
 
+/-- "pack.json": the end of a pack's URI. -/
+def packJson : List UInt8 := [0x70, 0x61, 0x63, 0x6b, 0x2e, 0x6a, 0x73, 0x6f, 0x6e]
+
+/-- The eight bytes `writeU64` writes, in order (as `LeanDrop.VerifyCollection.u64Bytes`). -/
+def u64Le (v : UInt64) : List UInt8 := u32Bytes v.toUInt32 ++ u32Bytes (v >>> 32).toUInt32
+
+theorem wrote_writeU64' (s : SvmState) (a v : UInt64) (h : a.toNat + 8 ≤ 2 ^ 64) :
+    Wrote s (s.writeU64 a v) a (u64Le v) := by
+  have e4 : (a + 4).toNat = a.toNat + 4 := toNat_add_ofNat a 4 (by omega)
+  have W1 := wrote_writeU32 s a v.toUInt32 (by omega)
+  have W2 := wrote_writeU32 (s.writeU32 a v.toUInt32) (a + 4) (v >>> 32).toUInt32 (by rw [e4]; omega)
+  have B := ((Built.start s a 8).extend W1 (by simp) (by simp [u32Bytes])).extend W2
+    (by simp only [List.nil_append, u32Bytes, List.length_cons, List.length_nil]; rw [e4])
+    (by simp [u32Bytes])
+  rw [List.nil_append] at B
+  exact ⟨B.sp, B.bytes, fun x hx => B.frame x (by
+    simp only [u64Le, u32Bytes, List.length_append, List.length_cons, List.length_nil] at hx ⊢
+    omega)⟩
+
+theorem u64Le_packJso : u64Le packJso = [0x70, 0x61, 0x63, 0x6b, 0x2e, 0x6a, 0x73, 0x6f] := by decide
+
+/-- What `packData` writes, piece by piece, is `createV1`. -/
+theorem packV1_eq (nb ub dg : List UInt8) :
+    [] ++ [(0 : UInt8)] ++ [0] ++ le32 (nb.length + dg.length) ++ nb ++ dg
+        ++ le32 (ub.length + 9) ++ ub ++ [0x70, 0x61, 0x63, 0x6b, 0x2e, 0x6a, 0x73, 0x6f] ++ [0x6e] ++ [0]
+      = createV1 (nb ++ dg) (ub ++ packJson) := by
+  simp [createV1, packJson, Nat.add_assoc]
+
+theorem packV1_length (nb ub dg : List UInt8) :
+    (createV1 (nb ++ dg) (ub ++ packJson)).length
+      = 6 + (nb.length + dg.length) + 4 + (ub.length + 9) + 1 := by
+  simp [createV1, packJson, le32]
+  omega
+
+set_option maxHeartbeats 4000000 in
+/-- **`packData`, the data of a pack.** As `createData_run`: the `len ≤ 200` bytes written at `data` are
+Core's `CreateV1` for the name `prefix ++ number` and the URI `prefix ++ "pack.json"`; it takes 24 bytes
+of stack and writes nothing else but the 224 bytes at `data`. -/
+theorem packData_run (data d number len : UInt64) (s s' : SvmState)
+    (hl : Lengths s d)
+    (hdata : data.toNat + 224 ≤ 2 ^ 64)
+    (hd : d.toNat + 352 ≤ 2 ^ 64)
+    (hsp : 24 ≤ s.stackSp.toNat)
+    (hdd : data.toNat + 224 ≤ d.toNat ∨ d.toNat + 352 ≤ data.toNat)
+    (hsd : s.stackSp.toNat ≤ data.toNat ∨ data.toNat + 224 ≤ s.stackSp.toNat - 24)
+    (hsdr : s.stackSp.toNat ≤ d.toNat ∨ d.toNat + 352 ≤ s.stackSp.toNat - 24)
+    (h : packData data d number s = .ok len s') :
+    s'.readBytes data len.toNat =
+      createV1
+        (s.readBytes (d + offName) (s.readU8 (d + offNameLen)).toNat ++ decimal number.toNat)
+        (s.readBytes (d + offUri) (s.readU8 (d + offUriLen)).toNat ++ packJson) ∧
+    len.toNat ≤ 200 ∧
+    s'.stackSp = s.stackSp - 24 ∧
+    (∀ x : UInt64, (x.toNat < data.toNat ∨ data.toNat + 224 ≤ x.toNat) →
+      (x.toNat < s.stackSp.toNat - 24 ∨ s.stackSp.toNat ≤ x.toNat) → s'.mem x = s.mem x) := by
+  obtain ⟨hname, huri⟩ := hl
+  unfold packData at h
+  obtain ⟨_, _, h1, k1⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU8_ok h1
+  clear h1 h
+  obtain ⟨_, _, h1, k2⟩ := bind_ok k1
+  obtain ⟨rfl, rfl⟩ := loadU8_ok h1
+  clear h1 k1
+  generalize hNdef : (s.readU8 (d + offNameLen)).toUInt64 = nameLen at k2
+  generalize hUdef : (s.readU8 (d + offUriLen)).toUInt64 = uriLen at k2
+  have hN : nameLen.toNat = (s.readU8 (d + offNameLen)).toNat := by
+    rw [← hNdef]; exact UInt8.toNat_toUInt64 _
+  have hU : uriLen.toNat = (s.readU8 (d + offUriLen)).toNat := by
+    rw [← hUdef]; exact UInt8.toNat_toUInt64 _
+  rw [← hN] at hname ⊢
+  rw [← hU] at huri ⊢
+  clear hN hU hNdef hUdef
+  obtain ⟨scratch, s1, h1, k3⟩ := bind_ok k2
+  clear k2
+  obtain ⟨hscdef, hm1, hsp1⟩ := stackAlloc24_ok h1
+  clear h1
+  have h24 : (24 : UInt64).toNat = 24 := rfl
+  have h20 : (20 : UInt64).toNat = 20 := rfl
+  have hsc : scratch.toNat + 24 = s.stackSp.toNat := by
+    rw [hscdef, UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by rw [h24]; exact hsp)), h24]
+    omega
+  have hsplt := s.stackSp.toNat_lt
+  replace hsd : Hide (scratch.toNat + 24 ≤ data.toNat ∨ data.toNat + 224 ≤ scratch.toNat) := by
+    show _ ∨ _
+    omega
+  replace hsdr : Hide (scratch.toNat + 24 ≤ d.toNat ∨ d.toNat + 352 ≤ scratch.toNat) := by
+    show _ ∨ _
+    omega
+  replace hdd : Hide (data.toNat + 224 ≤ d.toNat ∨ d.toNat + 352 ≤ data.toNat) := hdd
+  have hscb : Hide (scratch.toNat + 24 = s.stackSp.toNat ∧ s.stackSp.toNat < 2 ^ 64) := ⟨hsc, hsplt⟩
+  clear hscdef hsp hsc hsplt
+  obtain ⟨first, s2, hwd, k4⟩ := bind_ok k3
+  clear k3
+  obtain ⟨e1, e2, e3, e4⟩ := writeDigits_spec _ _ _ _ _ (by ow hscb) hwd
+  clear hwd
+  generalize hnumdef : scratch + first = num at k4 e2
+  generalize hdigdef : 20 - first = digits at k4
+  have hK := decimal_length number.toNat_lt
+  have hdig : digits.toNat = (decimal number.toNat).length := by
+    rw [← hdigdef, UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by rw [h20]; omega)), h20]
+    omega
+  have hnum : Hide (num.toNat + (decimal number.toNat).length = scratch.toNat + 20) := by
+    show _ = _
+    rw [← hnumdef, toNat_add_of_lt _ _ (by ow hscb)]
+    omega
+  clear hnumdef hdigdef e1 h20 h24
+  obtain ⟨_, s3, h3, k5⟩ := bind_ok k4
+  obtain ⟨_, s4, h4, k6⟩ := bind_ok k5
+  clear k4 k5
+  generalize hntdef : nameLen + digits = nameTotal at k6
+  obtain ⟨_, s5, h5, k7⟩ := bind_ok k6
+  obtain ⟨_, s6, h6, k8⟩ := bind_ok k7
+  obtain ⟨_, s7, h7, k9⟩ := bind_ok k8
+  clear k6 k7 k8
+  generalize hudef : data + 6 + nameTotal = u at k9
+  generalize hutdef : uriLen + 9 = uriTotal at k9
+  obtain ⟨_, s8, h8, k10⟩ := bind_ok k9
+  obtain ⟨_, s9, h9, k11⟩ := bind_ok k10
+  clear k9 k10
+  generalize hedef : u + 4 + uriLen = e at k11
+  obtain ⟨_, s10, h10, k12⟩ := bind_ok k11
+  obtain ⟨_, s11, h11, k13⟩ := bind_ok k12
+  obtain ⟨_, s12, h12, k14⟩ := bind_ok k13
+  obtain ⟨hlen, rfl⟩ := pure_ok k14
+  clear k11 k12 k13 k14
+  have hon : Hide ((d + offName).toNat = d.toNat + 112) := by aw
+  have hou : Hide ((d + offUri).toNat = d.toNat + 144) := by aw
+  have hnt : Hide (nameTotal.toNat = nameLen.toNat + (decimal number.toNat).length) := by
+    rw [← hntdef]; aw
+  have hu : Hide (u.toNat = data.toNat + 6 + nameLen.toNat + (decimal number.toNat).length) := by
+    rw [← hudef]; aw hnt
+  have hut : Hide (uriTotal.toNat = uriLen.toNat + 9) := by
+    rw [← hutdef]; aw
+  have he : Hide (e.toNat = data.toNat + 10 + nameLen.toNat + (decimal number.toNat).length
+      + uriLen.toNat) := by
+    rw [← hedef]; aw hu
+  have a0 : Hide ((data + 0).toNat = data.toNat) := by aw
+  have a1 : Hide ((data + 1).toNat = data.toNat + 1) := by aw
+  have a2 : Hide ((data + 2).toNat = data.toNat + 2) := by aw
+  have a6 : Hide ((data + 6).toNat = data.toNat + 6) := by aw
+  have a6n : Hide ((data + 6 + nameLen).toNat = data.toNat + 6 + nameLen.toNat) := by aw
+  have u0 : Hide ((u + 0).toNat = data.toNat + 6 + nameLen.toNat + (decimal number.toNat).length) := by
+    aw hu
+  have u4 : Hide ((u + 4).toNat
+      = data.toNat + 10 + nameLen.toNat + (decimal number.toNat).length) := by
+    aw hu
+  have e0 : Hide ((e + 0).toNat = data.toNat + 10 + nameLen.toNat + (decimal number.toNat).length
+      + uriLen.toNat) := by
+    aw he
+  have e8' : Hide ((e + 8).toNat = data.toNat + 18 + nameLen.toNat + (decimal number.toNat).length
+      + uriLen.toNat) := by
+    aw he
+  have e9 : Hide ((e + 9).toNat = data.toNat + 19 + nameLen.toNat + (decimal number.toNat).length
+      + uriLen.toNat) := by
+    aw he
+  have hlenN : len.toNat = 6 + (nameLen.toNat + (decimal number.toNat).length) + 4
+      + (uriLen.toNat + 9) + 1 := by
+    rw [← hlen]; aw hnt hut
+  clear hntdef hudef hutdef hedef hlen
+  have hdrop : ∀ t : SvmState,
+      (∀ x : UInt64, (x.toNat < data.toNat ∨ data.toNat + 224 ≤ x.toNat) → t.mem x = s2.mem x) →
+      ∀ x : UInt64, d.toNat ≤ x.toNat → x.toNat < d.toNat + 352 → t.mem x = s.mem x := by
+    intro t ht x hx1 hx2
+    rw [ht x (by ow hdd), e3 x (by ow hsdr), hm1]
+  have hdigs : ∀ t : SvmState,
+      (∀ x : UInt64, (x.toNat < data.toNat ∨ data.toNat + 224 ≤ x.toNat) → t.mem x = s2.mem x) →
+      t.readBytes num digits.toNat = decimal number.toNat := by
+    intro t ht
+    rw [hdig]
+    refine Eq.trans ?_ e2
+    exact readBytes_eq_of_mem_eq (by ow hnum hscb) fun x _ _ => ht x (by ow hnum hsd)
+  have hnameb : ∀ t : SvmState,
+      (∀ x : UInt64, (x.toNat < data.toNat ∨ data.toNat + 224 ≤ x.toNat) → t.mem x = s2.mem x) →
+      t.readBytes (d + offName) nameLen.toNat = s.readBytes (d + offName) nameLen.toNat :=
+    fun t ht => readBytes_eq_of_mem_eq (by ow hon) fun x _ _ => hdrop t ht x (by ow hon) (by ow hon)
+  have hurib : ∀ t : SvmState,
+      (∀ x : UInt64, (x.toNat < data.toNat ∨ data.toNat + 224 ≤ x.toNat) → t.mem x = s2.mem x) →
+      t.readBytes (d + offUri) uriLen.toNat = s.readBytes (d + offUri) uriLen.toNat :=
+    fun t ht => readBytes_eq_of_mem_eq (by ow hou) fun x _ _ => hdrop t ht x (by ow hou) (by ow hou)
+  have B2 := Built.start s2 data 224
+  have B3 := B2.extend (storeU8_wrote h3) (by lw a0) (by lw)
+  have B4 := B3.extend (storeU8_wrote h4) (by lw a1) (by lw)
+  have W5 := storeU32_wrote h5 (by ow a2)
+  rw [u32Bytes_toUInt32, hnt.out] at W5
+  have B5 := B4.extend W5 (by lw a2) (by lw)
+  have W6 := memcpy_ok h6 (by ow a6) (by ow hon) (by ow a6 hon hdd)
+  rw [hnameb s5 B5.frame] at W6
+  have B6 := B5.extend W6 (by lw a6) (by lw)
+  have W7 := memcpy_ok h7 (by ow a6n) (by ow hnum hscb) (by ow a6n hnum hsd)
+  rw [hdigs s6 B6.frame] at W7
+  have B7 := B6.extend W7 (by lw a6n) (by lw)
+  have W8 := storeU32_wrote h8 (by ow u0)
+  rw [u32Bytes_toUInt32, hut.out] at W8
+  have B8 := B7.extend W8 (by lw u0) (by lw)
+  have W9 := memcpy_ok h9 (by ow u4) (by ow hou) (by ow u4 hou hdd)
+  rw [hurib s8 B8.frame] at W9
+  have B9 := B8.extend W9 (by lw u4) (by lw)
+  have W10 : Wrote s9 s10 (e + 0) (u64Le packJso) := by
+    simp only [storeU64, rawStoreU64] at h10
+    cases h10
+    exact wrote_writeU64' _ _ _ (by ow e0)
+  rw [u64Le_packJso] at W10
+  have B10 := B9.extend W10 (by lw e0) (by lw)
+  have B11 := B10.extend (storeU8_wrote h11) (by lw e8') (by lw)
+  have B12 := B11.extend (storeU8_wrote h12) (by lw e9) (by lw)
+  have key := packV1_eq (s.readBytes (d + offName) nameLen.toNat)
+    (s.readBytes (d + offUri) uriLen.toNat) (decimal number.toNat)
+  rw [readBytes_length, readBytes_length] at key
+  rw [key] at B12
+  have hcl : len.toNat = (createV1
+      (s.readBytes (d + offName) nameLen.toNat ++ decimal number.toNat)
+      (s.readBytes (d + offUri) uriLen.toNat ++ packJson)).length := by
+    rw [packV1_length, readBytes_length, readBytes_length, hlenN]
+  refine ⟨?_, by omega, ?_, ?_⟩
+  · rw [hcl]; exact B12.bytes
+  · rw [B12.sp, e4, hsp1]
+  · intro x hx1 hx2
+    rw [B12.frame x hx1, e3 x (by ow hscb), hm1]
+
 /-- **`createData`.** For the drop whose account data is at `d`, with a name prefix of `nameLen ≤ 32`
 bytes and a URI prefix of `uriLen ≤ 128` bytes (`Lengths`: what `open` checks before it records them,
 and what the drop's account says from then on), the `len ≤ 216` bytes written at `data` are exactly
@@ -829,6 +1048,20 @@ theorem createData_ok (data d number : UInt64) (s : SvmState) :
   apply ok_bind ha
   apply ok_bind hw
   iterate 11 (apply ok_bind; exact rfl)
+  rfl
+
+theorem packData_ok (data d number : UInt64) (s : SvmState) :
+    ∃ len s', packData data d number s = .ok len s' := by
+  obtain ⟨scratch, s1, ha⟩ : ∃ p s1, stackAlloc 24 s = .ok p s1 := ⟨_, _, rfl⟩
+  obtain ⟨first, s2, hw⟩ := writeDigits_ok scratch 20 20 number 20 s1 rfl
+  apply Exists.intro
+  apply Exists.intro
+  unfold packData
+  apply ok_bind; exact rfl
+  apply ok_bind; exact rfl
+  apply ok_bind ha
+  apply ok_bind hw
+  iterate 10 (apply ok_bind; exact rfl)
   rfl
 
 end LeanDrop.VerifyNames

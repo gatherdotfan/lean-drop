@@ -457,14 +457,18 @@ Core's program on a drop with no pictures, and on a drop of pictures the third e
 Instructions sysvar's, after the pictures account and SlotHashes: `LeanDrop.pictureRule`). -/
 def fixedEntry (s : SvmState) (c : ClaimAccounts) : AccountView :=
   if (s.readU8 (AccountView.dataPtr c.drop + offPictures)).toUInt64 = 0 then c.coreProg
-  else nextOf s (nextOf s (nextOf s c.coreProg))
+  else if (s.readU8 (AccountView.dataPtr c.drop + offCards)).toUInt64 = 0 then
+    nextOf s (nextOf s (nextOf s c.coreProg))
+  else nextOf s c.coreProg
 
 /-- On a drop of pictures, the three entries after Core's program (the pictures account, SlotHashes
 and Instructions: `LeanDrop.pictureRule`) are full entries. -/
 def PicEntries (s : SvmState) (c : ClaimAccounts) : Prop :=
   (s.readU8 (AccountView.dataPtr c.drop + offPictures)).toUInt64 = 0 ∨
-    (Full s (nextOf s c.coreProg) ∧ Full s (nextOf s (nextOf s c.coreProg)) ∧
-      Full s (nextOf s (nextOf s (nextOf s c.coreProg))))
+    ((s.readU8 (AccountView.dataPtr c.drop + offCards)).toUInt64 = 0 ∧
+      Full s (nextOf s c.coreProg) ∧ Full s (nextOf s (nextOf s c.coreProg)) ∧
+      Full s (nextOf s (nextOf s (nextOf s c.coreProg)))) ∨
+    ((s.readU8 (AccountView.dataPtr c.drop + offCards)).toUInt64 ≠ 0 ∧ Full s (nextOf s c.coreProg))
 
 /-- **What a claim's checks found of the drop's other treasuries.** The entry the others follow is
 `fixedEntry` (Metaplex Core's, or on a drop of pictures the Instructions sysvar's) on a drop with no
@@ -943,11 +947,21 @@ structure OpenChecked (s : SvmState) (a0 : AccountView) (progId ixPtr : Ptr) (ix
   before. (That its address is the one derived from the drop's is what the opening checks next, with
   `isPicturesKey`: `openChecks_ok`.) -/
   pics : (o.count = 0 ∧ o.pics = o.coreProg) ∨
-    (o.count ≠ 0 ∧ o.count.toNat ≤ 100 ∧ o.count.toNat ≤ o.cap.toNat ∧
+    (o.count ≠ 0 ∧ o.count.toNat ≤ 100 ∧
+      o.count.toNat ≤ (if (s.readU8 (ixPtr + ixCards)).toUInt64 == 0 then o.cap
+        else o.cap * (s.readU8 (ixPtr + ixCards)).toUInt64).toNat ∧
       Follows s o.coreProg o.pics ∧ Full s o.pics ∧ Writable s o.pics ∧
       SameKey s (AccountView.ownerPtr o.pics) progId ∧
       s.readU64 (o.pics + ABI.accDataLenOffset) = picHeader + picEntry * o.count ∧
       s.readU64 (AccountView.dataPtr o.pics) = 0)
+  /-- the cards per pack: at most 5; and on a drop of packs, some pictures (its designs), room in
+  Core's 32-bit counts for every pack and every card (`cap ≤ maxCap / (cards + 1)`), and no creator:
+  the 32 bytes at `ixCreator` all zero -/
+  cards : (s.readU8 (ixPtr + ixCards)).toUInt64 ≤ maxCards ∧
+    ((s.readU8 (ixPtr + ixCards)).toUInt64 = 0 ∨
+      (o.count ≠ 0 ∧ o.cap ≤ maxCap / ((s.readU8 (ixPtr + ixCards)).toUInt64 + 1) ∧
+        s.readU64 (ixPtr + ixCreator) = 0 ∧ s.readU64 (ixPtr + (ixCreator + 8)) = 0 ∧
+        s.readU64 (ixPtr + (ixCreator + 16)) = 0 ∧ s.readU64 (ixPtr + (ixCreator + 24)) = 0))
 
 /-- `openPictures`, but for its last check of the address: with no pictures, there are six accounts
 and nothing changes; with some, seven, and the checks `OpenChecked.pics` lists passed, after which
@@ -1100,6 +1114,18 @@ theorem openChecks_ok (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLe
   subst s1
   obtain ⟨cnt, s1, h1, h⟩ := bind_ok h
   obtain ⟨rfl, rfl⟩ := loadU8_ok h1
+  obtain ⟨kb, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU8_ok h1
+  obtain ⟨c0, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU64_ok h1
+  obtain ⟨c1, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU64_ok h1
+  obtain ⟨c2, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU64_ok h1
+  obtain ⟨c3, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU64_ok h1
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h
+  obtain ⟨hcards, rfl⟩ := require_ok' h1
   obtain ⟨pics, s1, h1, h⟩ := bind_ok h
   have hpics := openPictures_checks h1
   obtain ⟨rfl, rfl⟩ := pure_ok' h
@@ -1117,13 +1143,22 @@ theorem openChecks_ok (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLe
     by simpa using hm, by simpa [Signed] using hpsig, hsysk, hck hcb,
     rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, hn, hu, hcn, hcu, hcc, by simpa using hixlen,
     hname, huri, hsome, hsale, hcapfits, hwindow, hsplit,
-    ⟨p1, p2, p3, p4, p5, hsale, p6, p7⟩, rfl, ?_⟩⟩
+    ⟨p1, p2, p3, p4, p5, hsale, p6, p7⟩, rfl, ?_, ?_⟩⟩
   · rcases hpics with ⟨h0, hn6, -, rfl⟩ | ⟨h0, hn7, -, -, -, -, -, -, -, -, hk⟩
     · exact Or.inl ⟨h0, hn6, rfl⟩
     · exact Or.inr ⟨h0, hn7, hk⟩
   · rcases hpics with ⟨h0, -, rfl, -⟩ | ⟨h0, -, a1, a2, a3, a4, a5, a6, a7, a8, -⟩
     · exact Or.inl ⟨h0, rfl⟩
     · exact Or.inr ⟨h0, a1, a2, a3, a4, a5, a6, a7, a8⟩
+  · simp only [Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq, beq_iff_eq, bne_iff_ne, ne_eq,
+      UInt64.or_eq_zero_iff] at hcards
+    obtain ⟨hk5, hk⟩ := hcards
+    refine ⟨hk5, ?_⟩
+    rcases hk with hk | ⟨⟨⟨hc, hcap'⟩, ⟨⟨h0, h1⟩, h2⟩, h3⟩⟩
+    · exact Or.inl hk
+    · rcases hpics with ⟨h0', -⟩ | ⟨h0', -⟩
+      · exact absurd h0' hc
+      · exact Or.inr ⟨hc, hcap', h0, h1, h2, h3⟩
 
 /-- An opening's checks find one set of arguments: the six accounts are the instruction's first six,
 and the numbers are those in its data. -/

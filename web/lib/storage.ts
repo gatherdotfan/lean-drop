@@ -11,6 +11,7 @@
  */
 import { generateKeyPair, signBytes } from '@solana/kit';
 import { GATEWAY } from './config';
+import { PACK_PATH } from './lean-drop';
 
 /** Turbo's upload service. A data item signed with an Ed25519 key goes to `/v1/tx/solana`. */
 const UPLOAD_URL = 'https://upload.ardrive.io/v1/tx/solana';
@@ -177,12 +178,40 @@ export function collectionMetadata(name: string, description: string, first: Sto
 }
 
 /** An Arweave path manifest that answers `0.json` … `<N-1>.json` with the metadata of picture 0 to
- * N - 1. Stored, its address and a slash are the drop's URI prefix: an NFT of picture 3 is at
- * `https://arweave.net/<manifest>/3.json`. */
-export function pathManifest(metadata: Stored[]): string {
+ * N - 1, and on a drop of packs `pack.json` with the pack's. Stored, its address and a slash are the
+ * drop's URI prefix: an NFT of picture 3 is at `https://arweave.net/<manifest>/3.json`, and every pack
+ * at `https://arweave.net/<manifest>/pack.json`. */
+export function pathManifest(metadata: Stored[], pack?: Stored): string {
   const paths: Record<string, { id: string }> = {};
   metadata.forEach((m, i) => (paths[`${i}.json`] = { id: m.id }));
+  if (pack) paths[PACK_PATH] = { id: pack.id };
   return JSON.stringify({ manifest: 'arweave/paths', version: '0.2.0', paths });
+}
+
+// ---------------------------------------------------------------- a drop of packs
+
+/** The metadata every pack of a drop of packs shares, at `pack.json` in its manifest: the pack's name
+ * without its number, the description, the pack's art (drawn by the app), and how many cards it opens
+ * into. */
+export function packMetadata(name: string, description: string, art: Stored, cards: number): DropMetadata & { attributes: { trait_type: string; value: string | number }[] } {
+  return {
+    ...dropMetadata(name, description, art, 'image/png'),
+    attributes: [
+      { trait_type: 'Kind', value: 'Sealed pack' },
+      { trait_type: 'Cards', value: cards },
+    ],
+  };
+}
+
+/** The collection of a drop of packs: as a drop of random pictures' (its card designs, each with its
+ * supply, picture and metadata, which loading is finished from), with the pack's art as its picture, and
+ * a word that it is a drop of packs of `cards` cards, with where the pack's art and metadata are. */
+export function packCollectionMetadata(name: string, description: string, art: Stored, cards: number, pack: Stored, designs: ListedPicture[]) {
+  return {
+    ...dropMetadata(name, description, art, 'image/png'),
+    pictures: designs,
+    pack: { cards, image: art.url, metadata: pack.url },
+  };
 }
 
 /** The URI prefix of a drop of random pictures, for its stored path manifest. */

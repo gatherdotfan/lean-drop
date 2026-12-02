@@ -406,7 +406,8 @@ theorem addPictures_ok (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) 
         let first := (s.readU8 (ixPtr + 1)).toNat
         let k := (s.readU8 (ixPtr + 2)).toNat
         let count := (s.readU8 (AccountView.dataPtr drop + offPictures)).toNat
-        let cap := (s.readU64 (AccountView.dataPtr drop + offCap)).toNat
+        let cap := (if (s.readU8 (AccountView.dataPtr drop + offCards)).toUInt64 == 0 then s.readU64 (AccountView.dataPtr drop + offCap)
+          else s.readU64 (AccountView.dataPtr drop + offCap) * (s.readU8 (AccountView.dataPtr drop + offCards)).toUInt64).toNat
         s.readU64 (p + 0) = picsMagic ∧
         SameKey s (p + picLoader) (AccountView.keyPtr a0) ∧
         1 ≤ k ∧ first = (s.readU8 (p + picLoaded)).toNat ∧ first + k ≤ count ∧
@@ -548,6 +549,9 @@ theorem addPictures_ok (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) 
   obtain ⟨cap, s1, h1, h⟩ := bind_ok h
   obtain ⟨rfl, hs⟩ := loadU64_ok h1
   subst s1
+  obtain ⟨kc, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, hs⟩ := loadU8_ok h1
+  subst s1
   obtain ⟨_, s1, h1, h⟩ := bind_ok h
   obtain ⟨hcap, hs⟩ := require_ok' h1
   subst s1
@@ -609,7 +613,12 @@ theorem addPictures_ok (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) 
     have e16 : (d + offCap).toNat = d.toNat + 16 := by show (d + 16).toNat = _; aw
     exact readU64_congr (by omega) fun x h1 h2 =>
       (ufr x (Or.inl (by omega)) (Or.inl (by omega))).trans (FT x (by omega))
-  rw [hcapu] at hcap
+  have hcardsu : u.readU8 (d + offCards) = s.readU8 (d + offCards) := by
+    have e554 : (d + offCards).toNat = d.toNat + 554 := by show (d + 554).toNat = _; aw
+    exact (ufr _ (Or.inl (by omega)) (Or.inl (by omega))).trans (FT _ (by omega))
+  rw [hcapu, hcardsu] at hcap
+  generalize (if (s.readU8 (d + offCards)).toUInt64 == 0 then s.readU64 (d + offCap)
+    else s.readU64 (d + offCap) * (s.readU8 (d + offCards)).toUInt64) = total at hcap ⊢
   simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.or_eq_true, beq_iff_eq] at hcap
   obtain ⟨hle, hlast⟩ := hcap
   have hs' := VerifyNames.storeU8_ok h
@@ -746,7 +755,8 @@ theorem addPictures_keeps_the_sum (a0 : AccountView) (progId ixPtr : Ptr) (ixLen
             = (s.readU8 (AccountView.dataPtr drop + offPictures)).toNat →
           supplySum s' (AccountView.dataPtr pics + picHeader)
               (s'.readU8 (AccountView.dataPtr pics + picLoaded)).toNat
-            = (s.readU64 (AccountView.dataPtr drop + offCap)).toNat)) := by
+            = (if (s.readU8 (AccountView.dataPtr drop + offCards)).toUInt64 == 0 then s.readU64 (AccountView.dataPtr drop + offCap)
+              else s.readU64 (AccountView.dataPtr drop + offCap) * (s.readU8 (AccountView.dataPtr drop + offCards)).toUInt64).toNat)) := by
   obtain ⟨drop, pics, -, hfd, -, hfp, -, -, -, -, -, -, -, -, -, -, k⟩ :=
     addPictures_ok a0 progId ixPtr ixLen s s' h
   refine ⟨drop, pics, hfd, hfp, fun S hsum => ?_⟩
@@ -819,7 +829,8 @@ theorem addPictures_sets_what_is_left (a0 : AccountView) (progId ixPtr : Ptr) (i
             = (s.readU8 (AccountView.dataPtr drop + offPictures)).toNat →
           leftSum s' (AccountView.dataPtr pics + picHeader)
               (s.readU8 (AccountView.dataPtr drop + offPictures)).toNat
-            = (s.readU64 (AccountView.dataPtr drop + offCap)).toNat)) := by
+            = (if (s.readU8 (AccountView.dataPtr drop + offCards)).toUInt64 == 0 then s.readU64 (AccountView.dataPtr drop + offCap)
+              else s.readU64 (AccountView.dataPtr drop + offCap) * (s.readU8 (AccountView.dataPtr drop + offCards)).toUInt64).toNat)) := by
   obtain ⟨drop, pics, -, hfd, -, hfp, -, -, -, -, -, -, -, -, -, -, k⟩ :=
     addPictures_ok a0 progId ixPtr ixLen s s' h
   obtain ⟨drop', pics', hfd', hfp', ksum⟩ := addPictures_keeps_the_sum a0 progId ixPtr ixLen s s' h

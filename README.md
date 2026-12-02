@@ -8,7 +8,7 @@ does.
 | | |
 |---|---|
 | [`contract/`](contract) | The program, its proofs, its tests and the tools around them. Start with [contract/README.md](contract/README.md): what the program does, what is proven about it and what is not, how it is tested, how to build it and how to check a deployed copy against this source. |
-| [`web/`](web) | A self-service launchpad on top of the contract: upload one image, or up to a hundred drawn at random, get a drop of NFTs and a link to share. It runs on your own machine against devnet. [web/README.md](web/README.md) says what it does and how it uses the contract. |
+| [`web/`](web) | A self-service launchpad on top of the contract: upload one image, up to a hundred drawn at random, or the designs of a pack drop, and get a drop of NFTs and a link to share. It runs on your own machine against devnet. [web/README.md](web/README.md) says what it does and how it uses the contract. |
 
 ## In short
 
@@ -21,6 +21,9 @@ does.
 - A drop can instead have up to 100 pictures, each NFT drawn among them as it is minted. Its proofs
   are partial so far, and its draw is not secret: on mainnet a bot could choose its picture
   ([contract/README.md](contract/README.md#random-pictures) says how, and what is proven).
+- Or it can sell **packs**: tradable NFTs of 1 to 5 cards each, drawn from up to 100 designs when the
+  holder opens the pack. A pack drop never hands its collection back, so every pack can always be
+  opened ([contract/README.md](contract/README.md#pack-drops)).
 
 > **Experimental and unaudited.** lean-svm describes itself as for educational and research use only.
 > This program has been tested and is deployed on devnet
