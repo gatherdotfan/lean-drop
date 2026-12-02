@@ -184,6 +184,12 @@ collection, or a mint's price and NFT), and says how much it holds and how much 
 not: a transaction the wallet cannot pay for otherwise fails in simulation with a message that does not
 say why.
 
+Solana's public devnet server (`api.devnet.solana.com`) turns requests away with HTTP 429 when it is
+busy, which a few mints in a row can meet. The app waits and asks again, up to five times over about
+fifteen seconds, for requests to that server only ([`lib/patient-fetch.ts`](lib/patient-fetch.ts)):
+reads change nothing, and a signed transaction sent twice is the same transaction, taken at most once.
+If the server is still busy after that, the page says so plainly and shows what was minted.
+
 ## The client library
 
 [`lib/lean-drop.ts`](lib/lean-drop.ts) is the contract from the client's side, written from the layout

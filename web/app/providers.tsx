@@ -6,6 +6,9 @@ import { solanaRpc } from '@solana/kit-plugin-rpc';
 import { walletSigner } from '@solana/kit-plugin-wallet';
 import { ClientProvider } from '@solana/react';
 import { RPC_URL } from '@/lib/config';
+import { waitOutBusyServer } from '@/lib/patient-fetch';
+
+waitOutBusyServer(RPC_URL);
 
 // One client for the whole app. The connected wallet pays and signs. Version 0 transactions:
 // every wallet signs them, and nothing here needs more room.

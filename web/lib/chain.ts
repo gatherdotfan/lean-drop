@@ -79,6 +79,9 @@ export function explain(e: unknown, programError: (e: unknown) => { message: str
     cur = (cur as { cause?: unknown }).cause ?? (cur as { context?: unknown }).context;
   }
   if (/reject|denied|cancel/i.test(text)) return 'The wallet did not approve it.';
+  if (/\b429\b|Too Many Requests/i.test(all)) {
+    return 'Solana’s devnet server is turning requests away for the moment. Wait a little and try again; this page shows what was minted.';
+  }
   if (/insufficient|not enough|InsufficientFunds|no record of a prior credit|AccountNotFound|0x1\b/i.test(all)) {
     return 'The wallet does not hold enough devnet SOL for this. The faucet at faucet.solana.com gives devnet SOL away.';
   }
