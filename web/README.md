@@ -16,17 +16,28 @@ anywhere yet.
 
 ## Pages
 
-1. **Create a drop.** The creator connects a wallet, uploads an image, and enters:
-   - the collection's name and the NFTs' name (the NFTs are named with the name and their number,
-     "Name #7");
-   - how many NFTs;
-   - the price of one, in SOL (0 for a free drop);
-   - optionally, how many one wallet may claim;
-   - optionally, when claims start and when they stop.
+1. **Create a drop**, in five numbered steps, with the first NFT's print beside every step (on a phone,
+   a strip above the step that opens into the full print). A step indicator shows where you are, what
+   is done and what is left; a done step can be gone back to, and Next says what is missing until the
+   step is complete.
+   1. **Picture**: one image, chosen or dropped in.
+   2. **Name and description**: the NFTs are named with the name and their number ("Name #7"), and
+      the collection takes the name; the description is optional.
+   3. **How many and the price**: the supply, and the price of one in SOL (0 for a free drop).
+   4. **Extras**, all optional and skippable: split the price with up to three more wallets, sell in
+      up to three phases at their own prices, and limits (how many one wallet may claim, when claims
+      start and stop).
+   5. **Review and create**: everything in plain words, each with a way back to its step, the total if
+      every one sells, and what creating costs. Only here is a wallet asked for: the page checks it
+      holds enough devnet SOL, then stores the picture and one small metadata file on Arweave and asks
+      the wallet to approve one transaction that creates the drop. It ends on the drop's page with a
+      link to share.
 
-   On "Create", the app stores the picture and one small metadata file on Arweave, then asks the
-   wallet to approve one transaction that creates the drop. It ends on the drop's page with a link to
-   share.
+   The draft, picture included, is kept in the browser (`localStorage`) until the drop is created or
+   discarded ("Start over"), so a reload or a closed tab loses nothing; nothing leaves the machine before
+   "Create the drop". If the wallet refuses or the network fails, the page stays on the review with the
+   draft, and the files already stored on Arweave are kept with it, so trying again does not store
+   them twice.
 2. **A drop's page** (`/d/<drop address>`), which is the link buyers open. It shows the image, the name,
    the price, how many are left, when claims open or close, the per-wallet limit, and a mint button
    with a choice of how many to mint at once, one to five (no more than are left or than one wallet may

@@ -10,8 +10,8 @@ export default function CreatePage() {
         <div>
           <h1>Create a drop</h1>
           <p>
-            One picture, as many numbered NFTs of it as you say. Once the drop is created its supply, price and dates
-            cannot be changed by anyone, you included.
+            One picture, as many numbered NFTs of it as you say, in five steps. Your wallet is needed only at the last
+            one. Once the drop is created its supply, price and dates cannot be changed by anyone, you included.
           </p>
         </div>
       </div>
