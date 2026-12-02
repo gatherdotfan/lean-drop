@@ -55,7 +55,20 @@ async function connect(): Promise<{ client: Client; program: Address }> {
     const client = await createClient()
       .use(signerFromFile(new URL('../../keys/devnet-deployer.json', import.meta.url).pathname))
       .use(solanaDevnetRpc({ transactionConfig: { version: 0 } }));
-    return { client: client as unknown as Client, program: DEVNET_PROGRAM };
+    // the public devnet RPC answers 429 to bursts: wait and send again
+    const send = client.sendTransaction.bind(client);
+    const patient = async (ixs: Instruction[]) => {
+      for (let i = 0; ; i++) {
+        try {
+          return await send(ixs as never);
+        } catch (e) {
+          const said = String(e) + JSON.stringify(e, (_, v) => (typeof v === 'bigint' ? String(v) : v));
+          if (i >= 6 || !/429|Too Many Requests/.test(said)) throw e;
+          await new Promise((r) => setTimeout(r, 4000 * (i + 1)));
+        }
+      }
+    };
+    return { client: { ...client, sendTransaction: patient } as unknown as Client, program: DEVNET_PROGRAM };
   }
   const { litesvm } = await import('@solana/kit-plugin-litesvm');
   const client = await createClient()
@@ -108,7 +121,7 @@ async function main() {
   const buyer = await generateKeyPairSigner();
   const treasury = await generateKeyPairSigner();
   await client.sendTransaction([
-    getTransferSolInstruction({ source: payer, destination: buyer.address, amount: lamports(20_000_000n) }),
+    getTransferSolInstruction({ source: payer, destination: buyer.address, amount: lamports(40_000_000n) }),
     getTransferSolInstruction({ source: payer, destination: treasury.address, amount: lamports(10_000_000n) }),
   ]);
 
@@ -283,6 +296,50 @@ async function main() {
   );
   splitState = await readDrop(splitDrop);
   check('and the drop counts the whole price', splitState.collected === 1_000_001n && splitState.minted === 1n);
+
+  // ---- a drop of five, its price split 70 and 30 percent: one claim of three, then three more when two are left
+  const manyKey = await generateKeyPairSigner();
+  await client.sendTransaction(
+    await openDropInstructions({
+      program,
+      drop: manyKey,
+      payer,
+      treasury: treasury.address,
+      others: [{ address: partner.address, share: 30 }],
+      cap: 5n,
+      price: 2_000n,
+      namePrefix: 'Many #',
+      uriPrefix: 'https://example.com/many/',
+      collectionName: 'Many',
+      collectionUri: 'https://example.com/many/collection.json',
+      dropRent,
+    }),
+  );
+  const many = manyKey.address;
+  let manyState = await readDrop(many);
+  const three = [await generateKeyPairSigner(), await generateKeyPairSigner(), await generateKeyPairSigner()];
+  const manyFirst = (await data(treasury.address))!.lamports;
+  const manySecond = (await data(partner.address))!.lamports;
+  await client.sendTransaction(
+    await claimInstructions({ program, drop: many, state: manyState, buyer, asset: three[0]!, moreAssets: three.slice(1) }),
+  );
+  manyState = await readDrop(many);
+  const got1 = (await data(treasury.address))!.lamports - manyFirst;
+  const got2 = (await data(partner.address))!.lamports - manySecond;
+  check(
+    'one claim mints three NFTs, each paid for and split 70 and 30 percent',
+    manyState.minted === 3n && manyState.collected === 6_000n && got1 === 4_200n && got2 === 1_800n,
+    `${got1} and ${got2}`,
+  );
+  const numbers = await Promise.all(three.map(async (k) => decodeAsset((await data(k.address))!.data)?.name));
+  check('numbered one after another', numbers.join() === 'Many #1,Many #2,Many #3', numbers.join());
+  const another = [await generateKeyPairSigner(), await generateKeyPairSigner(), await generateKeyPairSigner()];
+  await refusedWith(
+    'a claim of three more, when two are left, is refused whole',
+    6001,
+    await claimInstructions({ program, drop: many, state: manyState, buyer, asset: another[0]!, moreAssets: another.slice(1) }),
+  );
+  check('and mints none of them', (await readDrop(many)).minted === 3n);
 
   console.log(`\n${passed} passed, ${failed} failed`);
   if (mode === 'devnet') {

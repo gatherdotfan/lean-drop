@@ -24,12 +24,14 @@ Metaplex Core create the next numbered NFT in the collection, owned by them.
 - **Royalties,** if the opening asks for them, fixed for good.
 - **A split,** if the drop wants one: the price of every claim is shared among up to four wallets, by
   whole percents fixed at the opening.
+- **Up to five in one claim,** numbered one after another, each paid for and counted as a claim of one
+  would be; a claim gets all it asked for or nothing.
 - **A start and a stop,** if the drop wants them: claims are taken only between the two.
 - **A limit per wallet,** if the drop wants one, counted on chain in an account only this program can
   write to.
 - **An allowlist,** if the drop wants one: the root of a Merkle tree of wallets is recorded at the
   opening, and each claim proves its buyer is in the tree. The list itself stays off chain.
-- **Small.** 17 KB of sBPF, no heap allocation. A claim costs about 14,900 compute units, nearly all of it
+- **Small.** 31 KB of sBPF, no heap allocation. A claim costs about 14,900 compute units, nearly all of it
   Metaplex Core's, and about 600 more on a drop with a limit per wallet.
 
 > **Experimental and unaudited.** lean-svm describes itself as for educational and research use only,
@@ -259,6 +261,25 @@ changed.
 
 A drop with one treasury, the first, gets the whole price, as every drop did before the split.
 
+### Several NFTs in one claim
+
+A claim can mint up to five NFTs (`maxPerClaim`). For each one more than the first, it names one more
+new asset after all its other accounts, a new keypair that signs the claim as the first asset's does.
+The NFTs are numbered one after another, from `minted + 1`, and each is paid for and counted as a claim
+of one would be: its price is split among the treasuries, the drop counts it as minted and its price as
+collected, and on a drop with a limit per wallet the receipt counts it.
+
+A claim gets exactly what it asked for, or nothing. If the drop has fewer left than the claim asks for,
+it is refused with error 6001; if the wallet may claim fewer, with error 6002; and nothing is minted,
+paid or counted. Every extra asset must sign the claim (`MissingRequiredSignature`) and be an account of
+its own, not one the claim names already.
+
+The program finds all the claim's accounts before it calls Core for the first NFT. Core makes an asset
+by growing its account, and an account's entry in what Solana gives a program records its length when
+the program was called, so walking to the next entry from one that has grown since would land in the
+wrong place. The differential test ([below](#the-compiled-program-beside-the-lean-definition)) caught
+an early version that did, on claims of three or more.
+
 ### The call into Metaplex Core
 
 lean-svm ships helpers for the System and Token programs only. `coreCreateSigned` in
@@ -271,7 +292,7 @@ wrapper) are passed as Core's own address, which is how Core reads an absent acc
 
 ## What is proven
 
-Twenty-two layers, all checked by Lean, with no `sorry` and no axiom of our own. Every theorem rests on
+Twenty-three layers, all checked by Lean, with no `sorry` and no axiom of our own. Every theorem rests on
 Lean's `propext`, `Quot.sound` and `Classical.choice` at most: `make proofs` prints what each rests on
 and fails if any names another axiom ([`scripts/axioms.py`](scripts/axioms.py)), and CI runs it.
 
@@ -291,6 +312,9 @@ go through or are refused:
   minted.
 - `numbered_from_one`, `numbers_distinct`, `numbers_within_cap`: the NFTs are numbered 1, 2, 3, … in the
   order they are claimed, so no number is issued twice and none is above the cap.
+- `claimK_eq_claims`, `claimK_sound`, `claimK_refused_iff`: a claim of `k` NFTs, one to five, is `k`
+  claims of one in a row, refused whole when any of them would be. So all of the above holds of claims
+  of several too, and their NFTs are numbered one after another.
 
 **The program's own functions** ([`LeanDrop/Verify.lean`](LeanDrop/Verify.lean)). Whether a drop may open
 is decided by `openStep`, and which NFT a claim mints and the counts it writes by `claimStep`. These
@@ -329,8 +353,9 @@ above, joined to the instructions themselves:
 
 - `claim_ok`: a claim that goes through passed its checks, read the drop's four counts from its account,
   ran `claimStep` on them, and left exactly that function's two results in the account's `minted` and
-  `collected`.
-- `claim_is_the_model's`: so the counts before and after a claim are one step of the model. Everything
+  `collected` (for a claim of several NFTs, the results of its last `claimStep`, one for each NFT).
+- `claim_is_the_model's`: so the counts before and after a claim are one step of the model for each NFT it
+  minted. Everything
   proven of the model is true of what the instruction leaves on chain.
 - `openDrop_ok`, `openDrop_opens`: an opening that goes through passed its checks and left the drop as the
   model's opened drop: its cap and price as given, nothing minted, nothing collected.
@@ -405,7 +430,7 @@ instructions, in [A drop's whole life](#a-drops-whole-life) below.
 **A claim changes nothing in a drop but its two counts** ([`LeanDrop/VerifyFrame.lean`](LeanDrop/VerifyFrame.lean)).
 Between reading a drop's counts and writing them back, a claim calls two other programs: the System
 program, to pay each of the drop's treasuries its part and to send the buyer whatever is at the new NFT's address, and Metaplex
-Core, to create the NFT.
+Core, to create the NFT. A claim of several NFTs makes those calls again for each.
 
 - `payAndMint_keeps_drop`: none of those calls, nor the stack writes around them, changes a single byte
   of the drop's 560 bytes of data.
@@ -431,10 +456,22 @@ These assume:
 - that the System program's transfer behaves as lean-svm models it (`SystemModelled`). A claim on a free drop
   with nothing at the new NFT's address makes no such call and needs no such assumption, and `systemModelled_with` shows the assumption leaves Core
   free to do anything;
-- that no account's data is over Solana's limit of 10 MiB, that the stack lies below the input with 2,152
-  bytes free, and that the input is below 2^48, as on Solana (`Setting`);
+- that no account's data is over Solana's limit of 10 MiB, the new assets of a claim of several
+  included, that the stack lies below the input with 9,672 bytes free (272, and 1,880 for each NFT of a
+  claim of five: lean-svm counts the stack each call takes and never gives it back), and that the input
+  is below 2^48, as on Solana (`Setting`);
 - that the prefix lengths recorded in the drop are in range (`Lengths`), which holds of every drop this
-  program opened: see above.
+  program opened: see above;
+- for a claim of more than one NFT only (`ManySetting`): that the drop has one to four treasuries and its
+  collection room for its counts, which every drop this program opened has (`openDrop_records_a_split`,
+  `Life.room`), and that each call to Core leaves the lengths of the buyer, the drop's authority, the
+  collection, the System program and Core's own account as it found them (`CallsKeepLengths`).
+  lean-svm's machine lets a called program set the length of any writable account it is given, and
+  bounds what the next call may write by that length. Solana lets only an account's owner change its
+  length, which rules this out for all of them but the collection, which Core owns; that Core leaves the
+  collection's length alone when it mints into it is taken from the model of Core, which does
+  (`CoreModelled.keeps_lengths`), and from the tests. A claim of one NFT calls Core once and assumes
+  none of this.
 
 **The lamports a claim moves** ([`LeanDrop/VerifyPayment.lean`](LeanDrop/VerifyPayment.lean)). Against
 lean-svm's model of the System program's transfer (`SystemModelled`), and with nothing assumed of Core:
@@ -446,8 +483,8 @@ lean-svm's model of the System program's transfer (`SystemModelled`), and with n
   drop's treasuries that is not the buyer has exactly its part of the price more than when the claim
   began (`restIn` for the first, `cutIn` for the others); the buyer has what it paid them (`paidAll`)
   less, and whatever was at the new NFT's address more; that address holds nothing; and no other
-  account's bytes have changed. And **at the end of the claim each such treasury still has exactly its
-  part more**, whatever Core did, since Core is not handed the treasuries.
+  account's bytes have changed. And **at the end of the claim each such treasury has exactly its part
+  more for each NFT the claim minted**, whatever Core did, since Core is not handed the treasuries.
 - `claim_pays_the_split`: and those parts are the split the drop was opened with. Each treasury but the
   first gets its share of the price, rounded down (`Math.cut`); the first gets what they leave
   (`Math.rest`); the parts add up to the price exactly (`Math.split_adds_up`); a treasury the drop
@@ -456,7 +493,7 @@ lean-svm's model of the System program's transfer (`SystemModelled`), and with n
 - `claim_collects_what_the_treasury_got`: so on a drop whose split it can pay (`DropSplit`, which every
   opening leaves: `openDrop_records_a_split`) and with none of its treasuries the buyer (`NoneIsBuyer`),
   what a claim adds to the drop's count of SOL collected is what its treasuries gained between them:
-  the recorded price. (A claim by a treasury itself adds the price to the count and moves only the other
+  the recorded price, once for each NFT. (A claim by a treasury itself adds the price to the count and moves only the other
   treasuries' parts: see [The treasury's own claims](#the-treasurys-own-claims).)
 - `openDrop_sweeps_the_collection`: of an opening. When it comes to call Core, the collection's address
   holds nothing and the payer has what was there.
@@ -504,7 +541,9 @@ the files above).
   (`ReceiptChecked`).
 - `claim_counts_the_wallet`, `claim_adds_one_to_the_receipt`: a claim that goes through on a drop with no
   limit had eight accounts, and one more for each treasury past the first. On a drop with a limit it had
-  nine and those, the ninth was the buyer's receipt for that drop, its count was below the limit, and the claim left exactly one more in it.
+  nine and those, the ninth was the buyer's receipt for that drop, its count was below the limit, and the claim left as many more in it
+  as NFTs it minted, no more than the limit (`Math.attempts`). Either way, a claim of several had one more
+  account, a new asset, for each NFT past the first.
 - `openDrop_ok`, `claim_keeps_cap_and_price`: an opening records the limit it was given, and no claim
   changes it.
 
@@ -612,6 +651,9 @@ answered (`checkMinted`), so this needs no model of Core at all:
   number. **For any program answering at Core's address.**
 - `claim_leaves_an_nft_of_the_drop`: with the collection as the one the drop recorded, and the buyer as
   the wallet that signed.
+- `claim_leaves_the_nfts`, `claim_leaves_nfts_of_the_drop`: the same of each NFT of a claim of several,
+  the first at the claim's sixth account and the others at the new assets after all its other accounts,
+  in order, each with its own number: one more than the drop had minted, then the next, and so on.
 
 These assume the layout of memory (`Setting`, `Lengths`) and, for a claim that makes any transfer, the
 System program as lean-svm models it. That last is again lean-svm's memory and not Solana: there, a
@@ -619,21 +661,24 @@ System program that could do anything might enlarge what Core may write until it
 own stack, where the bytes it compares with are kept. Only what Core does with lamports, and with the
 collection's counts, still rests on the model below.
 
-**If Core is as modelled** ([`LeanDrop/VerifyCore.lean`](LeanDrop/VerifyCore.lean)). Every layer above
+**If Core is as modelled** ([`LeanDrop/VerifyCore.lean`](LeanDrop/VerifyCore.lean), and
+[`LeanDrop/VerifyMany.lean`](LeanDrop/VerifyMany.lean), which carries it from one NFT of a claim to the
+next). Every layer above
 takes Metaplex Core to do anything at all. This one takes it to do what
 [`LeanDrop/CoreModel.lean`](LeanDrop/CoreModel.lean) says (`CoreModelled`; see
 [A model of Metaplex Core](#a-model-of-metaplex-core)), and proves what an instruction that goes through
 then leaves in its accounts, from the program's first step to its last:
 
-- `claim_makes_the_nft`: a claim leaves, at the NFT's address, an account of Core's holding exactly
-  `[1, buyer, 2, collection, name, uri, 0]`, the name and the URI being the drop's prefixes and the next
-  number (which no longer needs the model: see just above). In it are the rent for those bytes and
-  Core's fee. If no treasury is the buyer, the buyer has
-  less by the price and by what the NFT's account holds, to the lamport, and each treasury has its part
-  of the price more (`claim_mints_and_pays_the_split`); the collection's two counts are one more each. Every other byte of the accounts the claim names is as it was, apart from the drop's
+- `claim_makes_the_nft`: a claim of `k` NFTs, one to five, leaves, at each new asset's address, an
+  account of Core's holding exactly `[1, buyer, 2, collection, name, uri, 0]`, the name and the URI
+  being the drop's prefixes and that NFT's number (which no longer needs the model: see just above). In
+  each are the rent for those bytes and Core's fee. If no treasury is the buyer, the buyer has less by
+  the price `k` times and by what the new accounts hold, to the lamport, and each treasury has its part
+  of the price `k` times more (`claim_mints_and_pays_the_split`); the collection's two counts are `k`
+  more each. Every other byte of the accounts the claim names is as it was, apart from the drop's
   own two counts. And for it to have gone through, the NFT's address held nothing and the drop's
   authority was the collection's update authority.
-- `claim_counts_with_the_collection`: the drop's count and the collection's go up together, so if they
+- `claim_counts_with_the_collection`: the drop's count and the collection's go up together, by `k`, so if they
   agreed before a claim they agree after it.
 - `handBack_changes_only_the_authority`: a handing back writes the creator's address over the
   collection's update authority and changes nothing else from the stack up: not the rest of the
@@ -691,9 +736,10 @@ claims. What differs is the money:
 - `claim_moves_the_lamports` (this file's): otherwise, when it comes to call Core, the buyer holds what
   it held and what was at the NFT's address, less only the other treasuries' parts.
 - `claim_makes_the_nft` (this file's): with Core as modelled, the NFT is made as for any claim, and the
-  buyer ends with what it had, plus what was at the NFT's address, less what the NFT's account now
-  holds, and less the other treasuries' parts. Its own part is not in that sum.
-- `claim_counts_the_price`: the drop still counts one more minted and the price more collected. So
+  buyer ends with what it had, plus what was at the new assets' addresses, less what their accounts now
+  hold, and less the other treasuries' parts once for each NFT. Its own part is not in that sum.
+- `claim_counts_the_price`: the drop still counts one more minted and the price more collected for each
+  NFT. So
   what a drop counts as collected is the price times the claims, not lamports that moved.
 - `checked_setting_can_hold`: the assumptions of these can all hold at once, shown on a written-out
   input with seven full accounts, each with an address of its own, and the eight bytes of the repeat.
@@ -757,10 +803,13 @@ the accounts Core is given:
 | data | `CreateV1` of the name and the URI: the drop's prefixes, the next number, and `.json` for the URI; no plugins |
 | seeds | `"auth"`, the drop's address, the bump the drop recorded |
 
-`claim_sends` also says what the claim did before that call (`BeforeCore`: the treasuries' parts paid and the NFT's
-address swept, where the System program is as modelled) and after it (`AfterCore`: it wrote the answer
+A claim of several NFTs makes that call once for each, the first with the claim's sixth account as the
+new NFT and the others with the new assets after it; the table is its first.
+`claim_sends` also says what the claim did before its first call (`BeforeCore`: the treasuries' parts paid and the NFT's
+address swept, where the System program is as modelled) and after its last (`AfterCore`: it wrote the answer
 of its check of the NFT on its own stack, the drop's two counts and, on a drop with a limit, the buyer's
-receipt, and nothing else).
+receipt, and nothing else; for a claim of several this takes `ManySetting` and the System program as
+modelled, or a free claim).
 `claim_asks_for_the_recorded_collection`: the collection named is the one the drop recorded.
 
 - `Called`: "sent" means lean-svm's own call went through on that memory and that invocation, so Core
@@ -808,8 +857,8 @@ are as modelled (`Life`). At every point of every such life:
   `"auth"` and the drop), until a handing back, and the creator the drop recorded after one. A life
   has at most one handing back (`Life.hands_back_once`): once the collection is the creator's, none
   goes through.
-- `Life.nfts`: the NFTs its claims made are as many as the drop has minted, no more than its cap, and
-  the one made by the `i`-th claim is exactly Core's asset `[1, buyer, 2, collection, name, uri, 0]`
+- `Life.nfts`: the NFTs its claims made, one to five each, are as many as the drop has minted, no more than its cap, and
+  the `i`-th made is exactly Core's asset `[1, buyer, 2, collection, name, uri, 0]`
   with the drop's prefixes and the number `i`: 1, 2, 3, … in the order claimed.
 - `Life.text`, `Life.own_collection`: the prefixes are text and the collection recorded is the
   program's address for `"coll"` and the drop, with nothing assumed of the opening: a life's opening
@@ -856,7 +905,7 @@ each a small function of its own:
 - `claim_goes_through`: with the System program as lean-svm models it and Core as modelled, **a claim
   for which `claimReady` is true goes through.** Nothing else is assumed. It covers every kind of
   claim: on a drop with one treasury or a split among up to four, a treasury of its own or the buyer, with or without a limit per wallet, with or without an
-  allowlist. `good_claim_mints` adds what it then leaves (`Minted`).
+  allowlist, of one NFT or up to five. `good_claim_mints` adds what it then leaves of each (`Minted`).
 - `a_claim_goes_through`, `the_good_claim_goes_through`: and there is one. On a written-out input
   (a drop with a price, a separate treasury, and lamports someone had sent to the NFT's address, so
   that all three calls are made), Lean's kernel computes `claimReady` to be true, and so a run of
@@ -864,6 +913,9 @@ each a small function of its own:
 - `the_split_claim_is_ready`, `the_split_claim_pays_both`, `the_split_claim_goes_through`: and one on a
   drop that splits its price 60 and 40 between two treasuries, where the kernel computes that the claim
   is ready, pays 600 and 400 of a price of 1,000, and goes through.
+- `the_triple_claim_is_ready`, `the_triple_claim_is_of_three`, `the_triple_claim_goes_through`,
+  `the_triple_claim_mints_three`: and one claim of three NFTs, which the kernel computes to be ready, to
+  go through, and to mint NFTs numbered 1, 2 and 3, leaving the drop's count at 3.
 - `claim_finds_its_split`: every claim that goes through has its other treasuries as the program found
   them, so the theorems that take them (`∀ sp, SplitChecked …`) are about every claim, not none.
 
@@ -1202,7 +1254,7 @@ listed above as not proven and which `make diff` tests.
   twice: a wrong treasury is a drop that
   pays the wrong address, or one no claim can go through on (if it is one of the claim's other accounts).
 - Royalties are the only plugin a drop's collection can have.
-- One NFT per claim.
+- At most five NFTs per claim, so the program's stack and a transaction's accounts stay within Solana's limits.
 - "Text" means well-formed UTF-8 and nothing more. A prefix can still hold control characters,
   characters that do not show, or letters that look like others.
 - An allowlist cannot be changed after the opening, and it is only as good as the tree it is the root

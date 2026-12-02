@@ -26,3 +26,4 @@ import LeanDrop.VerifyNft
 import LeanDrop.VerifyLife
 import LeanDrop.Ready
 import LeanDrop.VerifyReady
+import LeanDrop.VerifyMany

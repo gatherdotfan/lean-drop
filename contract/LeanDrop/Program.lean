@@ -53,7 +53,8 @@ Drop account (560 bytes, owned by the program; created by whoever opens the drop
                  buyer (W,S), drop (W), authority, treasury (W), collection (W), asset (W,S),
                  system program, Metaplex Core program,
                  then, on a drop with a limit per wallet, the buyer's receipt (W),
-                 then the drop's other treasuries, if it has more than one (W).
+                 then the drop's other treasuries, if it has more than one (W),
+                 then up to four more new assets (W,S), for up to five NFTs in one claim.
                  A treasury may be the buyer: it then pays itself its share, and nothing is moved.
     2 HandBack   [2]
                  creator (W,S), drop (W), authority, collection (W),
@@ -62,6 +63,10 @@ Drop account (560 bytes, owned by the program; created by whoever opens the drop
 A claim's price is split among the drop's treasuries by their shares: each but the first gets its share
 of the price, rounded down, and the first gets the rest, so that together they get exactly the price
 (`shareOf`).
+
+A claim mints one NFT for each new asset it is given, one to five (`maxPerClaim`), numbered one after
+another, and pays the price for each. If the drop has fewer left, or the wallet may claim fewer, the
+whole claim is refused: a buyer gets exactly what the claim asked for, or nothing.
 
 The NFT a claim creates is number `minted + 1`: its name is the name prefix followed by that number,
 its URI the URI prefix, the number and ".json". The asset is a new keypair the buyer signs with; the
@@ -213,6 +218,8 @@ abbrev ixTreasuries  : UInt64 := 244
 abbrev ixHeader      : UInt64 := 352
 /-- The most treasuries a drop can split its price among. -/
 abbrev maxTreasuries : UInt64 := 4
+/-- The most NFTs one claim can mint. -/
+abbrev maxPerClaim : UInt64 := 5
 
 /-- A claim on a drop that has minted its cap: custom error 6001, a number neither the system program
 nor Metaplex Core uses, whose own errors a failed claim can also end with. -/
@@ -1062,6 +1069,24 @@ own, or the buyer named again. Returns the entry, to go on from, and the account
   else
     return ⟨c.buyer, c.buyer, c.buyer⟩
 
+/-- `k` entries on from `acc`, whatever they are. -/
+def skipEntries (acc : AccountView) (k : UInt64) : SolanaM AccountView := do
+  if h : k = 0 then
+    return acc
+  else
+    let next ← AccountView.nextCursor acc
+    skipEntries next (k - 1)
+termination_by k.toNat
+decreasing_by
+  have h1 : (1 : UInt64).toNat = 1 := rfl
+  have hpos : 0 < k.toNat := by
+    have hne : k.toNat ≠ 0 := fun hz => h (UInt64.toNat_inj.mp (by rw [hz]; rfl))
+    omega
+  change (k - 1).toNat < k.toNat
+  rw [UInt64.toNat_sub_of_le, h1]
+  · omega
+  · exact UInt64.le_iff_toNat_le.mpr (by rw [h1]; omega)
+
 /-- The price to the treasury, and NFT `number` from Metaplex Core to the buyer.
 
 Core will not make an asset at an address that holds lamports, and anyone can send lamports to an
@@ -1187,15 +1212,69 @@ account is the buyer's receipt (`receiptCount`), and the count must be below the
 @[inline] def walletRule (c : ClaimAccounts) (n : UInt64) (progId : Ptr) (limit others : UInt64) :
     SolanaM (Ptr × UInt64 × AccountView) := do
   if limit == 0 then
-    SolanaM.require (n == 8 + others) Err.notEnoughAccountKeys
+    SolanaM.require (n >= 8 + others && n <= 8 + others + (maxPerClaim - 1)) Err.notEnoughAccountKeys
     return (0, 0, c.coreProg)
   else
-    SolanaM.require (n == 9 + others) Err.notEnoughAccountKeys
+    SolanaM.require (n >= 9 + others && n <= 9 + others + (maxPerClaim - 1)) Err.notEnoughAccountKeys
     let receipt ← nextDistinct c.coreProg
     let count ← receiptCount receipt c.buyer c.drop progId
     let newCount ← receiptStep count limit
     return (AccountView.dataPtr receipt, newCount, receipt)
 
+
+/-- One more NFT of a claim, after its first, at the new asset `asset`: it is the drop's next number
+(`claimStep`, on the counts the drop holds now), it counts against the wallet's limit if the drop has
+one (`receiptStep`, on the count the receipt at `receiptData` holds now), its price is paid and the
+NFT minted as for the first (`payAndMint`), and the new counts are written, as for the first. -/
+@[noinline] def mintOneMore (c : ClaimAccounts) (sp : Splits) (asset : AccountView) (receiptData : Ptr)
+    (price cap limit : UInt64) : SolanaM Unit := do
+  let d := AccountView.dataPtr c.drop
+  let minted ← loadU64 d offMinted
+  let collected ← loadU64 d offCollected
+  let (number, newCollected) ← claimStep minted cap price collected
+  if limit != 0 then
+    let count ← loadU64 receiptData 0
+    let newCount ← receiptStep count limit
+    storeU64 receiptData 0 newCount
+  payAndMint { c with asset := asset } sp number price
+  storeU64 d offMinted number
+  storeU64 d offCollected newCollected
+
+/-- A claim's new assets after its first, if it has more: the entry after `prev` and those after it,
+`more` of them, each a full entry that signed. The unused ones are the first asset. They are all found
+before any NFT is minted: an entry's place in the input is fixed when the input is laid out, but the
+length an account's entry holds changes once Core has made the NFT in it, and stepping on from it by
+that length would land in the wrong place. -/
+structure Extras where
+  a2 : AccountView
+  a3 : AccountView
+  a4 : AccountView
+  a5 : AccountView
+
+/-- The next account after `prev`, which must be a full entry that signed: a new asset. -/
+@[noinline] def nextAsset (prev : AccountView) : SolanaM AccountView := do
+  let asset ← nextDistinct prev
+  SolanaM.require (← AccountView.isSigner asset) Err.missingRequiredSignature
+  return asset
+
+@[noinline] def extraAssets (c : ClaimAccounts) (prev : AccountView) (more : UInt64) : SolanaM Extras := do
+  if more >= 1 then
+    let a2 ← nextAsset prev
+    if more >= 2 then
+      let a3 ← nextAsset a2
+      if more >= 3 then
+        let a4 ← nextAsset a3
+        if more >= 4 then
+          let a5 ← nextAsset a4
+          return ⟨a2, a3, a4, a5⟩
+        else
+          return ⟨a2, a3, a4, c.asset⟩
+      else
+        return ⟨a2, a3, c.asset, c.asset⟩
+    else
+      return ⟨a2, c.asset, c.asset, c.asset⟩
+  else
+    return ⟨c.asset, c.asset, c.asset, c.asset⟩
 
 @[noinline] def claim (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : UInt64) : SolanaM Unit := do
   let c ← claimAccounts a0 progId
@@ -1216,11 +1295,26 @@ account is the buyer's receipt (`receiptCount`), and the count must be below the
   let (receiptData, newCount, last) ← walletRule c n progId limit (treasuries - 1)
   -- the drop's other treasuries, if it has more than one
   let sp ← splitAccounts c last treasuries
+  -- the claim's other new assets, one for each NFT past the first, after the treasuries; found
+  -- before anything is minted (extraAssets)
+  let fixed := (if limit == 0 then 8 else 9) + (treasuries - 1)
+  let more := n - fixed
+  let lastTreasury ← skipEntries last (treasuries - 1)
+  let ex ← extraAssets c lastTreasury more
   payAndMint c sp number price
   if receiptData != 0 then
     storeU64 receiptData 0 newCount
   storeU64 d offMinted number
   storeU64 d offCollected newCollected
+  -- and the claim's other NFTs (mintOneMore)
+  if more >= 1 then
+    mintOneMore c sp ex.a2 receiptData price cap limit
+    if more >= 2 then
+      mintOneMore c sp ex.a3 receiptData price cap limit
+      if more >= 3 then
+        mintOneMore c sp ex.a4 receiptData price cap limit
+        if more >= 4 then
+          mintOneMore c sp ex.a5 receiptData price cap limit
 
 def entrypoint (input : Ptr) : SolanaM Unit := do
   let (n, a0, ix, progId) ← Input.parseIxOnly input
@@ -1230,9 +1324,9 @@ def entrypoint (input : Ptr) : SolanaM Unit := do
     SolanaM.require (n == 6) Err.notEnoughAccountKeys
     openDrop a0 progId ix.ptr ix.len
   else if op == 1 then
-    -- eight accounts, a ninth with a receipt, and one more for each treasury past the first: how
-    -- many is the drop's to say (walletRule)
-    SolanaM.require (n >= 8 && n <= 12) Err.notEnoughAccountKeys
+    -- eight accounts, a ninth with a receipt, one more for each treasury past the first, and one
+    -- more for each NFT past the first: how many is the drop's to say (walletRule)
+    SolanaM.require (n >= 8 && n <= 16) Err.notEnoughAccountKeys
     claim a0 n progId ix.ptr ix.len
   else if op == 2 then
     SolanaM.require (n == 6) Err.notEnoughAccountKeys

@@ -61,7 +61,7 @@ As in `LeanDrop.VerifySends`: there are a memory `mem` and a call `inv` such tha
 ## What is assumed
 
 `LeanDrop.VerifyFrame.Setting`, of the machine: no account's data is longer than Solana's 10 MiB, the
-input is below `2^48`, and the stack is below the input with 2152 bytes to take. It is needed to know
+input is below `2^48`, and the stack is below the input with 9672 bytes to take. It is needed to know
 that the addresses read through the call's pointers are the accounts' own, as they were.
 
 `LeanDrop.VerifyNames.Lengths`, of the drop: its two prefixes are no longer than a drop opens with.
@@ -533,7 +533,8 @@ def AfterMint (s : SvmState) (c : ClaimAccounts) (mem' fin : UInt64 → UInt8) :
 `fin` the memory the claim ends with:
 
 * the answer of its check of what Core made (`LeanDrop.checkMinted`): 4 bytes of its own stack, at
-  some `out` among the 2152 bytes below the stack pointer the claim began with;
+  some `out` among the 9672 bytes below the stack pointer the claim began with (the most a claim
+  takes of its stack: `LeanDrop.VerifyFrame.Setting.room`);
 * the drop's two counts, `minted` and `collected`, which are bytes 32 to 48 of its data;
 * and, on a drop with a limit per wallet, the buyer's count, which is the first 8 bytes of the data of
   the receipt, the entry that follows Metaplex Core's in the instruction's input.
@@ -543,7 +544,7 @@ Every other byte is in `fin` as it is in `mem'`. (What it writes to the drop and
 what the check found is `LeanDrop.VerifyNft.claim_leaves_the_nft`.) The limit is the one the drop
 records in `s`, the state the claim began in. -/
 def AfterCore (s : SvmState) (c : ClaimAccounts) (mem' fin : UInt64 → UInt8) : Prop :=
-  ∃ out : UInt64, s.stackSp.toNat ≤ out.toNat + 2152 ∧ out.toNat + 8 ≤ s.stackSp.toNat ∧
+  ∃ out : UInt64, s.stackSp.toNat ≤ out.toNat + 9672 ∧ out.toNat + 8 ≤ s.stackSp.toNat ∧
     ∀ x : UInt64,
       (x.toNat < out.toNat ∨ out.toNat + 4 ≤ x.toNat) →
       (x.toNat < (AccountView.dataPtr c.drop).toNat + 32 ∨
@@ -554,30 +555,168 @@ def AfterCore (s : SvmState) (c : ClaimAccounts) (mem' fin : UInt64 → UInt8) :
             (AccountView.dataPtr receipt).toNat + 8 ≤ x.toNat)) →
       fin x = mem' x
 
+/-- **The last of a claim's NFTs past its first**: of a run of `mintOneMore`s at a list of new assets
+that is not empty, the last ends with a `payAndMint` at one of them, and after it writes the drop's
+two counts, the first of them the number of the NFT it made, and nothing else. -/
+theorem Mints.last_call {c : ClaimAccounts} {sp : Splits} {rd : Ptr} {price cap limit : UInt64} :
+    ∀ {as : List AccountView} {s s' : SvmState}, Mints c sp rd price cap limit as s s' → as ≠ [] →
+      ∃ (a : AccountView) (number newCollected : UInt64) (t u : SvmState),
+        payAndMint { c with asset := a } sp number price t = .ok () u ∧
+        s' = (u.writeU64 (AccountView.dataPtr c.drop + offMinted) number).writeU64
+          (AccountView.dataPtr c.drop + offCollected) newCollected := by
+  intro as s s' h hne
+  induction h with
+  | nil => exact absurd rfl hne
+  | @cons a as s t u hm hrest ih =>
+    cases as with
+    | cons b bs => exact ih (List.cons_ne_nil _ _)
+    | nil =>
+      cases hrest
+      obtain ⟨number, newCollected, t1, u1, -, -, hpm, rfl⟩ := mintOneMore_run hm
+      exact ⟨a, number, newCollected, t1, u1, hpm, rfl⟩
+
+/-- Writing the drop's two counts writes nothing else. -/
+theorem writes_keep {u : SvmState} {c : ClaimAccounts} {number newCollected : UInt64}
+    (hd : (AccountView.dataPtr c.drop).toNat + 48 ≤ 2 ^ 64) (x : UInt64)
+    (hx : x.toNat < (AccountView.dataPtr c.drop).toNat + 32 ∨
+      (AccountView.dataPtr c.drop).toNat + 48 ≤ x.toNat) :
+    ((u.writeU64 (AccountView.dataPtr c.drop + offMinted) number).writeU64
+      (AccountView.dataPtr c.drop + offCollected) newCollected).mem x = u.mem x := by
+  have ec : (AccountView.dataPtr c.drop + offCollected).toNat
+      = (AccountView.dataPtr c.drop).toNat + 40 := by
+    show (AccountView.dataPtr c.drop + 40).toNat = _; aw
+  have em : (AccountView.dataPtr c.drop + offMinted).toNat
+      = (AccountView.dataPtr c.drop).toNat + 32 := by
+    show (AccountView.dataPtr c.drop + 32).toNat = _; aw
+  rw [writeU64_frame _ _ x _ (by rw [ec]; omega) (by rw [ec]; omega),
+    writeU64_frame _ _ x _ (by rw [em]; omega) (by rw [em]; omega)]
+
+/-- So writing the drop's two counts is all `AfterMint` lets be written. -/
+theorem afterMint_of_writes {s u : SvmState} {c : ClaimAccounts} {number newCollected : UInt64}
+    (hd : (AccountView.dataPtr c.drop).toNat + 48 ≤ 2 ^ 64) :
+    AfterMint s c u.mem ((u.writeU64 (AccountView.dataPtr c.drop + offMinted) number).writeU64
+      (AccountView.dataPtr c.drop + offCollected) newCollected).mem :=
+  fun x hx _ => writes_keep hd x hx
+
+set_option maxHeartbeats 4000000 in
+/-- **The last call to Metaplex Core of a claim of more than one NFT**: from a state where `Kept`
+holds of the new assets `rest` still to mint, not none of them, the last `mintOneMore` made a call
+(`Called`) of the machine's model of the other programs, and after it wrote the answer of its check of
+what Core made, 4 bytes of its stack at `out`, within 1880 bytes for each NFT below the stack pointer
+it began with, and the drop's two counts; every other byte the run ends with is as that call left
+it. -/
+theorem Kept.last_call {s : SvmState} {c : ClaimAccounts} {sp : Splits} {rd : Ptr}
+    {price cap limit : UInt64} {xs : List AccountView}
+    (hP : Placed s c sp rd limit xs)
+    (hm : SystemModelled s ∨ (price = 0 ∧ ∀ A ∈ xs, s.readU64 (A + ABI.accLamportsOffset) = 0))
+    (hsys : IsSystem s (AccountView.keyPtr c.sysProg))
+    (hcore : IsCore s (AccountView.keyPtr c.coreProg))
+    (hkl : CallsKeepLengths s c) (hl : Lengths s (AccountView.dataPtr c.drop)) :
+    ∀ (rest : List AccountView) (u u' : SvmState), rest <:+ xs → Kept s u c sp rest →
+      Mints c sp rd price cap limit rest u u' → rest ≠ [] →
+      ∃ (mem : UInt64 → UInt8) (inv : CpiInvocation) (mem' : UInt64 → UInt8) (out : UInt64),
+        Called s.cpiHandler mem inv mem' ∧
+        u.stackSp.toNat ≤ out.toNat + 1880 * rest.length ∧ out.toNat + 8 ≤ u.stackSp.toNat ∧
+        ∀ x : UInt64, (x.toNat < out.toNat ∨ out.toNat + 4 ≤ x.toNat) →
+          (x.toNat < (AccountView.dataPtr c.drop).toNat + 32 ∨
+            (AccountView.dataPtr c.drop).toNat + 48 ≤ x.toNat) → u'.mem x = mem' x := by
+  intro rest
+  induction rest with
+  | nil => intro _ _ _ _ _ h; exact absurd rfl h
+  | cons a rest ih =>
+    intro u u' hsuf hK hm' _
+    cases hm' with
+    | cons hstep hrest =>
+      rename_i t1
+      obtain ⟨hK', -, -, -, -, -, t, u1, number, newCollected, hpm, Lt, hroomT, hstkT, hlt, hmt,
+        -, hhT, htsp, -, hu', -⟩ := Kept.step hP hsuf hK hm hsys hcore hkl hl hstep
+      obtain ⟨-, hs1, hs2⟩ := payAndMint_took_of_layout hpm Lt hroomT hstkT hlt hmt
+      have hsp1 : t1.stackSp = u1.stackSp := by rw [hu']; rfl
+      by_cases hr : rest = []
+      · subst hr
+        cases hrest
+        -- this is the last NFT, and its call
+        obtain ⟨w, v, accs, data, dataLen, hcall, hchk, hhw, hw0, hw1, hw2, hd1, hd2, hdl, r0, r1,
+          r2, r3, r4, r5, -, -⟩ := payAndMint_call_of_layout hpm Lt hroomT hstkT hlt hmt
+        have l1 := Lt.drop
+        have l2 := Lt.auth
+        have l4 := Lt.collection
+        have l5 := Lt.asset
+        have la := Lt.asset_fits
+        have l7 := Lt.coreProg
+        have l8 := Lt.top
+        have l9 := Lt.sysAfter
+        dsimp only at l1 l2 l4 l5 la l7 l8 l9 hstkT r0 r1 r2 r3 r4 r5 hd2
+        have hlt0 := c.auth.toNat_lt
+        obtain ⟨hvsp, -⟩ := coreCreateSigned_took hcall (by omega)
+        obtain ⟨t0, buf, hb, th0, -, hinv, -⟩ := coreCreateSigned_sends (c := { c with asset := a })
+          hcall (by omega)
+          (fun A hA => by
+            simp only [List.mem_cons, List.mem_nil_iff, or_false] at hA
+            rcases hA with rfl | rfl | rfl | rfl | rfl | rfl <;> exact ⟨by omega, by omega⟩)
+          ⟨by show _ ≤ (c.drop + 8).toNat; aw, by show (c.drop + 8).toNat + 32 ≤ _; aw⟩
+          ⟨by omega, by omega⟩ r0 r1 r2 r3 r4 r5
+        obtain ⟨ssp, -, sfr⟩ := VerifyMinted.checkMinted_frame hchk (by omega)
+        have hcalled := called_of_sysInvoke hinv
+        rw [th0, hhw, hhT] at hcalled
+        have hd : (AccountView.dataPtr c.drop).toNat + 48 ≤ 2 ^ 64 := by
+          show (c.drop + 88).toNat + 48 ≤ _; aw
+        have htsp' : t.stackSp.toNat = u.stackSp.toNat := by rw [htsp]
+        refine ⟨_, _, _, u1.stackSp, hcalled, ?_, by omega, fun x h1 h2 => ?_⟩
+        · simp only [List.length_cons, List.length_nil]; omega
+        · rw [hu', writes_keep hd x h2]
+          exact sfr x h1
+      · obtain ⟨mem, inv, mem', out, hc, h1, h2, hfr⟩ := ih t1 u'
+          (List.IsSuffix.trans (List.suffix_cons a rest) hsuf) hK' hrest hr
+        rw [hsp1] at h1 h2
+        have htsp' : t.stackSp.toNat = u.stackSp.toNat := by rw [htsp]
+        refine ⟨mem, inv, mem', out, hc, ?_, by omega, hfr⟩
+        simp only [List.length_cons]; omega
+
 /-- A claim that goes through, around its calls: `LeanDrop.VerifyFrame.claim_around_its_calls`, with
 what is as it was said of every byte from the stack pointer up, and with all a claim writes after its
 calls. It passed its checks; and, of the other treasuries its checks found (`SplitChecked`), on the
 machine a claim runs on (`Setting`), it reached `payAndMint` with them in a state `t` and left it in
 `s3`, with the number of the NFT one more than the drop had minted; every byte from the stack pointer
 up is in `t` as it was in `s`, at most 272 bytes of stack have been taken (40 for the clock, 120 for
-the check of a proof, 112 for the check of a receipt), the model of the other programs is as it was,
-and `s'` differs from `s3` as `AfterMint` says. -/
+the check of a proof, 112 for the check of a receipt), and the model of the other programs is as it
+was. And its last NFT, the first or the last of those past it, was a `payAndMint` that left a state
+`uL`, from which the claim wrote the drop's two counts, the first of them that NFT's number, and
+nothing else: `s'` differs from `uL` as `AfterMint` says. For any program at Core's address. -/
 theorem claim_run (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : UInt64)
     (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧ ∀ sp : Splits, SplitChecked s c sp →
       Setting s c sp → Lengths s (AccountView.dataPtr c.drop) →
-      ∃ (t s3 : SvmState) (number : UInt64),
+      (∃ (t s3 : SvmState) (number : UInt64),
         payAndMint c sp number (s.readU64 (AccountView.dataPtr c.drop + offPrice)) t = .ok () s3 ∧
         number.toNat = (s.readU64 (AccountView.dataPtr c.drop + offMinted)).toNat + 1 ∧
         t.stackSp.toNat ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ t.stackSp.toNat + 272 ∧
         t.cpiHandler = s.cpiHandler ∧
-        (∀ y : UInt64, s.stackSp.toNat ≤ y.toNat → t.mem y = s.mem y) ∧
-        AfterMint s c s3.mem s'.mem := by
+        (∀ y : UInt64, s.stackSp.toNat ≤ y.toNat → t.mem y = s.mem y)) ∧
+      ∃ (aL : AccountView) (numL : UInt64) (tL uL : SvmState),
+        payAndMint { c with asset := aL } sp numL (s.readU64 (AccountView.dataPtr c.drop + offPrice))
+          tL = .ok () uL ∧
+        s'.readU64 (AccountView.dataPtr c.drop + offMinted) = numL ∧
+        AfterMint s c uL.mem s'.mem := by
   obtain ⟨c, hc, hrun⟩ := claim_around_its_calls a0 n progId ixPtr ixLen s s' h
   refine ⟨c, hc, fun sp hsp hs hl => ?_⟩
-  obtain ⟨t, s3, number, hpm, hnum, -, -, -, -, wh, -, -, -, -, ⟨tsp1, tsp2, hup⟩, hafter⟩ :=
-    hrun sp hsp hs hl
-  exact ⟨t, s3, number, hpm, hnum, tsp1, tsp2, wh, hup, fun x h1 h2 => hafter x h1 h2⟩
+  obtain ⟨t, s3, s7, number, hpm, hnum, -, -, -, -, wh, -, -, -, -, ⟨tsp1, tsp2, hup⟩, hafter,
+    ⟨-, -, hm7, -⟩, -, -, xs, rd, hlen, -, -, hmints, -⟩ := hrun sp hsp hs hl
+  refine ⟨⟨t, s3, number, hpm, hnum, tsp1, tsp2, wh, hup⟩, ?_⟩
+  by_cases hx : xs = []
+  · subst hx
+    cases hmints
+    exact ⟨c.asset, number, t, s3, hpm, hm7, fun x h1 h2 => hafter x h1 h2⟩
+  · obtain ⟨a, numL, nc, tL, uL, hpmL, rfl⟩ := Mints.last_call hmints hx
+    have L := layout hc hsp hs
+    have l2 := L.auth
+    have hlt0 := c.auth.toNat_lt
+    have hd : (AccountView.dataPtr c.drop).toNat + 48 < 2 ^ 64 := by
+      show (c.drop + 88).toNat + 48 < _; aw
+    refine ⟨a, numL, tL, uL, hpmL, ?_, afterMint_of_writes (Nat.le_of_lt hd)⟩
+    have e : (AccountView.dataPtr c.drop).toNat + 48 < 18446744073709551616 := by omega
+    rw [read_other_field _ _ _ _ _ e (by decide) (by decide) (by decide),
+      Bytes.readU64_writeU64_same]
 
 /-- A transfer, with nothing assumed of the program called, from a state that is `s` from the stack
 pointer up: every byte from there up that is none of those the program may write of the payer or the
@@ -628,7 +767,8 @@ theorem payAndMint_before_mint {c : ClaimAccounts} {sp : Splits} {number : UInt6
   have l3 := L.treasury
   have l4 := L.collection
   have l5 := L.asset
-  have l6 := L.sysProg
+  have l6 := L.asset_fits
+  have l9 := L.sysAfter
   have l7 := L.coreProg
   have l8 := L.top
   have hupB : ∀ y : UInt64, c.buyer.toNat ≤ y.toNat → t.mem y = s.mem y :=
@@ -733,7 +873,8 @@ theorem payAndMint_before_mint {c : ClaimAccounts} {sp : Splits} {number : UInt6
           have m3 := L.t3
           have m4 := L.t4
           simp only [List.mem_cons, List.mem_nil_iff, or_false] at hA
-          rcases hA with rfl | rfl | rfl | rfl <;> omega
+          rcases L.sysProg with h6 | ⟨h61, h62, h63, h64, h65, h66⟩ <;>
+            rcases hA with rfl | rfl | rfl | rfl <;> omega
     by_cases q1 : paidTo c c.treasury (restIn s (AccountView.dataPtr c.drop)
       (s.readU64 (AccountView.dataPtr c.drop + offPrice))) = 0
     · obtain rfl := p1.none q1
@@ -821,7 +962,10 @@ from the stack pointer up, as it was in `s` outside what the payments and the sw
 and, with the System program as lean-svm models it, `Paid`. The memory the claim ends with,
 `s'.mem`, is `mem'` but for the answer of the claim's check of what Core made, on its own stack, the
 drop's two counts and, on a drop with a limit per wallet, the buyer's count in the receipt
-(`AfterCore`). And what the call asks (`asked`) is exactly:
+(`AfterCore`, of the claim's last call to Core: this one, for a claim of one NFT; for a claim of
+more, the last of its others', with what a claim of more than one NFT takes: `ManySetting`, and the
+System program as lean-svm models it or a free claim with nothing at its new assets' addresses).
+And what the call asks (`asked`, of the claim's first call) is exactly:
 
 * of the program at Metaplex Core's address;
 * naming eight accounts: the asset, writable and signing; the collection, writable; the account given
@@ -855,7 +999,10 @@ theorem claim_sends (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen 
         ∃ (mem mem' : UInt64 → UInt8) (inv : CpiInvocation),
           BeforeCore s c sp mem ∧
           Called s.cpiHandler mem inv mem' ∧
-          AfterCore s c mem' s'.mem ∧
+          ((n = fixedOf s c ∨ (ManySetting s c n ∧ (SystemModelled s ∨
+              (s.readU64 (AccountView.dataPtr c.drop + offPrice) = 0 ∧ NoSweep s c n)))) →
+            ∃ (memL : UInt64 → UInt8) (invL : CpiInvocation) (memL' : UInt64 → UInt8),
+              Called s.cpiHandler memL invL memL' ∧ AfterCore s c memL' s'.mem) ∧
           asked mem inv =
             { program := coreAddress
               metas := [(s.readBytes (AccountView.keyPtr c.asset) 32, true, true),
@@ -870,9 +1017,21 @@ theorem claim_sends (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen 
                 (nftUri s (AccountView.dataPtr c.drop))
               seeds := [[authTag, s.readBytes (AccountView.keyPtr c.drop) 32,
                          [s.readU8 (AccountView.dataPtr c.drop + offBump)]]] }) := by
-  obtain ⟨c, hc, hrun⟩ := claim_run a0 n progId ixPtr ixLen s s' h
+  obtain ⟨c, hc, hrun⟩ := claim_around_its_calls a0 n progId ixPtr ixLen s s' h
+  obtain ⟨c2, hc2, hparts⟩ := claim_parts a0 n progId ixPtr ixLen s s' h
+  obtain rfl := claimChecked_unique hc hc2
   refine ⟨c, hc, fun sp hsp hs hl hm => ?_⟩
-  obtain ⟨t, s3, number, hpm, hnum, tsp1, tsp2, th, hup, hafter⟩ := hrun sp hsp hs hl
+  obtain ⟨t, s3, s7, number, hpm, hnum, -, -, -, -, th, -, -, -, -, ⟨tsp1, tsp2, hup⟩, hafter7, -, -,
+    -, xs, rd, hlen, -, -, hmints, -⟩ := hrun sp hsp hs hl
+  -- a claim of one NFT ends with what it wrote after its one call
+  have hafter : n = fixedOf s c → AfterMint s c s3.mem s'.mem := by
+    intro hone
+    have hx : xs = [] := by
+      rw [hone, UInt64.sub_self] at hlen
+      exact List.length_eq_zero_iff.mp (by simpa using hlen)
+    subst hx
+    cases hmints
+    exact fun x h1 h2 => hafter7 x h1 h2
   have L := layout hc hsp hs
   have hroom := hs.room
   have hstack := hs.stack
@@ -881,7 +1040,7 @@ theorem claim_sends (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen 
   have l3 := L.treasury
   have l4 := L.collection
   have l5 := L.asset
-  have l6 := L.sysProg
+  have l6 := (layout_low hc hsp hs).2.2
   have l7 := L.coreProg
   have l8 := L.top
   have m2 := L.t2
@@ -975,9 +1134,48 @@ theorem claim_sends (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen 
             (by unfold OffAccount; revert x1 x2; aw) (by unfold OffAccount; revert x1 x2; aw))
   have hcalled := called_of_sysInvoke hinv
   rw [vh.trans (uh.trans mh)] at hcalled
+  -- the last call: the one above for a claim of one NFT, and the last of its others' for a claim of
+  -- more
+  have hlast : (n = fixedOf s c ∨ (ManySetting s c n ∧ (SystemModelled s ∨
+      (s.readU64 (AccountView.dataPtr c.drop + offPrice) = 0 ∧ NoSweep s c n)))) →
+      ∃ (memL : UInt64 → UInt8) (invL : CpiInvocation) (memL' : UInt64 → UInt8),
+        Called s.cpiHandler memL invL memL' ∧ AfterCore s c memL' s'.mem := by
+    intro hcase
+    by_cases hone : n = fixedOf s c
+    · exact ⟨v.mem, _, w.mem, hcalled, s3.stackSp, by omega, by omega,
+        fun x hx g1 g2 => (hafter hone x g1 g2).trans (sfr x hx)⟩
+    obtain ⟨hMS, hmod⟩ := hcase.resolve_left hone
+    obtain ⟨t', s3', s7', number', _, xs', rd', hpm', Lt', hroomT', hstkT', hlt', wh', hup', hsp1',
+      hsp2', -, -, -, -, hsp7', -, hlen', -, hmints', -, hmore'⟩ := hparts sp hsp hs hl hMS hmod
+    have hx0 : xs' ≠ [] := by
+      intro hx
+      rw [hx] at hlen'
+      have h0 : n - fixedOf s c = 0 := UInt64.toNat_inj.mp (by simpa using hlen'.symm)
+      have := congrArg (· + fixedOf s c) h0
+      exact hone (by simpa using this)
+    obtain ⟨-, hP, hK, hkl, -, hm''⟩ := hmore' hx0
+    have hxl : xs'.length ≤ 4 := by
+      have := (hmore' hx0).1.few
+      exact this
+    obtain ⟨memL, invL, memL', out, hcL, o1, o2, ofr⟩ :=
+      Kept.last_call hP hm'' hc.system hc.core hkl hl xs' s7' s' (List.suffix_refl xs') hK hmints'
+        hx0
+    have hmt' : (IsSystem t' (AccountView.keyPtr c.sysProg) ∧ SystemModelled t') ∨
+        (s.readU64 (AccountView.dataPtr c.drop + offPrice) = 0 ∧
+          t'.readU64 (c.asset + ABI.accLamportsOffset) = 0) := by
+      rcases hmod with hm1 | ⟨hp0, hz, -⟩
+      · exact Or.inl ⟨isSystem_of_frame hc.system (by omega) fun y hy _ => hup' y (by omega),
+          hm1.of_handler wh'⟩
+      · refine Or.inr ⟨hp0, ?_⟩
+        rw [← hz]
+        exact readU64_congr (by show (c.asset + 72).toNat + 8 ≤ _; aw) fun y hy _ =>
+          hup' y (by revert hy; show (c.asset + 72).toNat ≤ _ → _; aw)
+    obtain ⟨-, ht1, ht2⟩ := payAndMint_took_of_layout hpm' Lt' hroomT' hstkT' hlt' hmt'
+    rw [hsp7'] at o1 o2
+    exact ⟨memL, invL, memL', hcL, out, by omega, by omega, fun x h1 h2 _ => ofr x h1 h2⟩
   refine ⟨v.mem, w.mem, _, ⟨fun x hx g0 g1 g2 g3 g4 g5 =>
       (hvm x hx).trans (hbefore.kept x hx g0 g1 g2 g3 g4 g5), fun hmodel => ?_⟩, hcalled,
-    ⟨s3.stackSp, by omega, by omega, fun x hx g1 g2 => (hafter x g1 g2).trans (sfr x hx)⟩, ?_⟩
+    hlast, ?_⟩
   · obtain ⟨p1, p2, p3, p4, p5, p6, p7, p8⟩ := hbefore.paid hmodel
     have hlam : ∀ A : UInt64, s.stackSp.toNat ≤ A.toNat → A.toNat + 80 ≤ 2 ^ 64 →
         v.readU64 (A + ABI.accLamportsOffset) = m.readU64 (A + ABI.accLamportsOffset) :=
@@ -1047,7 +1245,10 @@ theorem claim_asks_for_the_recorded_collection (a0 : AccountView) (n : UInt64) (
         ∃ (mem mem' : UInt64 → UInt8) (inv : CpiInvocation),
           BeforeCore s c sp mem ∧
           Called s.cpiHandler mem inv mem' ∧
-          AfterCore s c mem' s'.mem ∧
+          ((n = fixedOf s c ∨ (ManySetting s c n ∧ (SystemModelled s ∨
+              (s.readU64 (AccountView.dataPtr c.drop + offPrice) = 0 ∧ NoSweep s c n)))) →
+            ∃ (memL : UInt64 → UInt8) (invL : CpiInvocation) (memL' : UInt64 → UInt8),
+              Called s.cpiHandler memL invL memL' ∧ AfterCore s c memL' s'.mem) ∧
           asked mem inv =
             { program := coreAddress
               metas :=

@@ -12,6 +12,11 @@ moment it opens and through any sequence of claims, however many and whether the
 * the NFTs are numbered 1, 2, 3, … in the order they are claimed, so no number is issued twice and
   none is above the cap.
 
+And of claims of up to five NFTs each, all or nothing (`claimK`), through any sequence of them:
+
+* a claim of `k` is exactly `k` single claims, all going through, and is refused, changing nothing,
+  when the drop has fewer than `k` left; the three facts above hold just the same.
+
 And of one wallet's count on a drop that limits what a wallet may claim, through any number of attempts
 by that wallet (`LeanDrop.Program.receiptStep` is the program's, and `LeanDrop.Verify` proves the two
 agree):
@@ -386,5 +391,171 @@ theorem unused_cuts {count s1 s2 s3 s4 : Nat} (h : Split count s1 s2 s3 s4) (pri
   obtain ⟨-, -, -, h2, h3, h4, -⟩ := h
   have z : ∀ s : Nat, s = 0 → cut price s = 0 := fun s hs => by rw [hs]; simp [cut]
   exact ⟨fun hc => z _ (by omega), fun hc => z _ (by omega), fun hc => z _ (by omega)⟩
+
+/-! ## Claims of up to five NFTs
+
+One claim may mint `k` NFTs, one to five (the program's `maxPerClaim`), all or nothing: they are
+numbered `minted + 1` to `minted + k`, and if the drop has fewer than `k` left the whole claim is
+refused and the drop is as it was. -/
+
+/-- A claim of `k` NFTs: refused when `k` is 0 or more than five, or the drop has fewer than `k` left;
+otherwise the numbers of the NFTs it mints, and the drop after. -/
+def claimK (d : Drop) (k : Nat) : Option (List Nat × Drop) :=
+  if k = 0 ∨ 5 < k ∨ d.cap < d.minted + k then
+    none
+  else
+    some (List.range' (d.minted + 1) k,
+      { d with minted := d.minted + k, collected := d.collected + k * d.price })
+
+/-- `k` single claims on a drop with room for `k` more all go through: they mint the next `k`
+numbers, and add `k` to the count minted and `k` times the price to what is collected. -/
+theorem claims_with_room (k : Nat) : ∀ d : Drop, d.minted + k ≤ d.cap →
+    claims d k = (List.range' (d.minted + 1) k,
+      { d with minted := d.minted + k, collected := d.collected + k * d.price }) := by
+  induction k with
+  | zero => intro d _; simp [claims]
+  | succ k ih =>
+    intro d h
+    unfold claims
+    have hc : claim d = some (d.minted + 1,
+        { d with minted := d.minted + 1, collected := d.collected + d.price }) := by
+      unfold claim
+      split
+      · rfl
+      · omega
+    rw [hc]
+    simp only
+    rw [ih _ (by simp only; omega), List.range'_succ]
+    obtain ⟨cap, price, minted, collected⟩ := d
+    simp only [Drop.mk.injEq, Prod.mk.injEq, true_and]
+    rw [Nat.add_mul, Nat.one_mul]
+    omega
+
+/-- **A claim of `k` NFTs is exactly `k` single claims, all going through**, when `k` is one to five
+and the drop has room for `k` more. -/
+theorem claimK_eq_claims {d : Drop} {k : Nat} (h1 : 1 ≤ k) (h5 : k ≤ 5) (h : d.minted + k ≤ d.cap) :
+    claimK d k = some (claims d k) := by
+  rw [claims_with_room k d h]
+  unfold claimK
+  split
+  · omega
+  · rfl
+
+/-- A claim of `k` NFTs is refused exactly when `k` is 0 or more than five, or the drop has fewer than
+`k` left. -/
+theorem claimK_refused_iff (d : Drop) (k : Nat) :
+    claimK d k = none ↔ (k = 0 ∨ 5 < k ∨ d.cap < d.minted + k) := by
+  unfold claimK
+  split <;> simp_all
+
+/-- A claim of `k` NFTs that goes through was of one to five, keeps a drop sound, changes neither its
+cap nor its price, adds exactly `k` to the count minted and `k` times the price to what is collected,
+and mints the next `k` numbers. -/
+theorem claimK_sound {d d' : Drop} {k : Nat} {ns : List Nat} (hs : Sound d)
+    (h : claimK d k = some (ns, d')) :
+    Sound d' ∧ d'.cap = d.cap ∧ d'.price = d.price ∧ d'.minted = d.minted + k ∧
+      d'.collected = d.collected + k * d.price ∧ ns = List.range' (d.minted + 1) k ∧
+      1 ≤ k ∧ k ≤ 5 := by
+  unfold claimK at h
+  split at h
+  · cases h
+  · next hk =>
+    simp only [Option.some.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    obtain ⟨_, hc⟩ := hs
+    refine ⟨⟨by simp only; omega, ?_⟩, rfl, rfl, rfl, rfl, rfl, by omega, by omega⟩
+    simp only [hc, Nat.mul_add, Nat.mul_comm k d.price]
+
+/-- A claim of one NFT is a single claim. -/
+theorem claimK_one (d : Drop) : claimK d 1 = (claim d).map (fun p => ([p.1], p.2)) := by
+  unfold claimK claim
+  split <;> split
+  · omega
+  · rfl
+  · simp [List.range']
+  · omega
+
+/-- Claims of the sizes in `ks`, one after the other, each going through or refused: the numbers of
+the NFTs minted, in order, and the drop after. -/
+def claimsK (d : Drop) : List Nat → List Nat × Drop
+  | [] => ([], d)
+  | k :: ks =>
+    match claimK d k with
+    | none => claimsK d ks
+    | some (ns, d') => (ns ++ (claimsK d' ks).1, (claimsK d' ks).2)
+
+/-- Any sequence of claims of up to five keeps a drop sound, and its cap and price as they were. -/
+theorem claimsK_sound (ks : List Nat) : ∀ d : Drop, Sound d →
+    Sound (claimsK d ks).2 ∧ (claimsK d ks).2.cap = d.cap ∧ (claimsK d ks).2.price = d.price ∧
+    d.minted ≤ (claimsK d ks).2.minted := by
+  induction ks with
+  | nil => intro d hs; exact ⟨hs, rfl, rfl, Nat.le_refl _⟩
+  | cons k ks ih =>
+    intro d hs
+    unfold claimsK
+    cases hc : claimK d k with
+    | none => exact ih d hs
+    | some r =>
+      obtain ⟨ns, d'⟩ := r
+      obtain ⟨hs', hcap, hprice, hm, _⟩ := claimK_sound hs hc
+      obtain ⟨h1, h2, h3, h4⟩ := ih d' hs'
+      exact ⟨h1, by simp only; rw [h2, hcap], by simp only; rw [h3, hprice], by simp only; omega⟩
+
+/-- The numbers minted by any sequence of claims of up to five are the next ones in order: from a drop
+that has minted `m`, they are `m + 1, m + 2, …` up to the count minted after. -/
+theorem claimsK_numbers (ks : List Nat) : ∀ d : Drop, Sound d →
+    (claimsK d ks).1 = List.range' (d.minted + 1) ((claimsK d ks).2.minted - d.minted) := by
+  induction ks with
+  | nil => intro d _; simp [claimsK]
+  | cons k ks ih =>
+    intro d hs
+    unfold claimsK
+    cases hc : claimK d k with
+    | none => exact ih d hs
+    | some r =>
+      obtain ⟨ns, d'⟩ := r
+      obtain ⟨hs', _, _, hm, _, hn, _⟩ := claimK_sound hs hc
+      have hle := (claimsK_sound ks d' hs').2.2.2
+      simp only
+      rw [ih d' hs', hn, hm]
+      have e : (claimsK d' ks).2.minted - d.minted = k + ((claimsK d' ks).2.minted - (d.minted + k)) := by
+        omega
+      rw [e, ← List.range'_append_1, Nat.add_right_comm]
+
+/-- However many claims of up to five are made on a drop, it never mints more than its cap. -/
+theorem never_over_cap_k (cap price : Nat) (ks : List Nat) :
+    (claimsK (opened cap price) ks).2.minted ≤ cap := by
+  obtain ⟨hs, hcap, _, _⟩ := claimsK_sound ks (opened cap price) (opened_sound cap price)
+  have := hs.1
+  rw [hcap] at this
+  exact this
+
+/-- What it counts as collected is exactly the price times what it has minted. -/
+theorem collected_is_price_times_minted_k (cap price : Nat) (ks : List Nat) :
+    (claimsK (opened cap price) ks).2.collected = price * (claimsK (opened cap price) ks).2.minted := by
+  obtain ⟨hs, _, hprice, _⟩ := claimsK_sound ks (opened cap price) (opened_sound cap price)
+  have := hs.2
+  rw [hprice] at this
+  exact this
+
+/-- Its NFTs are numbered 1, 2, 3, … up to the count minted. -/
+theorem numbered_from_one_k (cap price : Nat) (ks : List Nat) :
+    (claimsK (opened cap price) ks).1 = List.range' 1 (claimsK (opened cap price) ks).2.minted := by
+  have := claimsK_numbers ks (opened cap price) (opened_sound cap price)
+  simpa [opened] using this
+
+/-- So no number is issued twice. -/
+theorem numbers_distinct_k (cap price : Nat) (ks : List Nat) :
+    (claimsK (opened cap price) ks).1.Nodup := by
+  rw [numbered_from_one_k]
+  exact List.nodup_range'
+
+/-- And every number issued is between 1 and the cap. -/
+theorem numbers_within_cap_k (cap price : Nat) (ks : List Nat) (n : Nat)
+    (h : n ∈ (claimsK (opened cap price) ks).1) : 1 ≤ n ∧ n ≤ cap := by
+  rw [numbered_from_one_k] at h
+  have hcap := never_over_cap_k cap price ks
+  have := List.mem_range'_1.mp h
+  omega
 
 end LeanDrop.Math

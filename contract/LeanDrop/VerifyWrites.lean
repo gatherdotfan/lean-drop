@@ -138,10 +138,366 @@ theorem when_ok {β : Type} {c : Bool} {m : SolanaM Unit} {k : SolanaM β} {s s'
   · obtain ⟨_, s1, h1, h2⟩ := bind_ok (m := m) (f := fun _ => k) (by simpa using h)
     exact ⟨s1, Or.inr ⟨rfl, h1⟩, h2⟩
 
+/-! ## A claim of several NFTs
+
+A claim mints one NFT for each new asset it names, up to five (`maxPerClaim`). Its first new asset is
+its sixth account (`ClaimAccounts.asset`), and the others come after all its other accounts: after the
+receipt, if the drop has a limit per wallet, and after the drop's other treasuries. The program finds
+them all before it mints anything (`skipEntries` to the last treasury's entry, then `extraAssets`), and
+after the first NFT mints each of the others with `mintOneMore`. Here is what those functions do. -/
+
+/-- The entry `k` entries on from `acc`, each the one that follows the one before. -/
+def Skips (s : SvmState) : AccountView → Nat → AccountView → Prop
+  | a, 0, r => r = a
+  | a, k + 1, r => ∃ e : AccountView, Follows s a e ∧ Skips s e k r
+
+/-- **`skipEntries` only reads**, and goes `k` entries on. -/
+theorem skipEntries_ok : ∀ (k : Nat) (acc r : AccountView) (j : UInt64) (s s' : SvmState),
+    j.toNat = k → skipEntries acc j s = .ok r s' → s' = s ∧ Skips s acc k r := by
+  intro k
+  induction k with
+  | zero =>
+    intro acc r j s s' hj h
+    have hj0 : j = 0 := UInt64.toNat_inj.mp (by rw [hj]; rfl)
+    subst hj0
+    unfold skipEntries at h
+    simp only [dite_true] at h
+    obtain ⟨rfl, rfl⟩ := pure_ok h
+    exact ⟨rfl, rfl⟩
+  | succ k ih =>
+    intro acc r j s s' hj h
+    have hj0 : ¬ j = 0 := fun h0 => by rw [h0] at hj; cases hj
+    unfold skipEntries at h
+    rw [dif_neg hj0] at h
+    obtain ⟨e, s1, h1, h⟩ := bind_ok h
+    obtain ⟨rfl, hf⟩ := nextCursor_ok h1
+    have h1n : (1 : UInt64).toNat = 1 := rfl
+    have hj' : (j - 1).toNat = k := by
+      rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by rw [h1n]; omega)), h1n]
+      omega
+    obtain ⟨rfl, hs⟩ := ih e r (j - 1) s s' hj' h
+    exact ⟨rfl, e, hf, hs⟩
+
+/-- The entry after `prev`, which `nextAsset` passes: a full entry, which signed. -/
+theorem nextAsset_ok {prev a : AccountView} {s s' : SvmState} (h : nextAsset prev s = .ok a s') :
+    s = s' ∧ Follows s prev a ∧ Full s a ∧ Signed s a := by
+  unfold nextAsset at h
+  obtain ⟨a', s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, hf, hfull⟩ := nextDistinct_ok h1
+  obtain ⟨b, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := isSigner_ok h1
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h
+  obtain ⟨hb, rfl⟩ := require_ok' h1
+  obtain ⟨rfl, rfl⟩ := pure_ok' h
+  exact ⟨rfl, hf, hfull, by simpa [Signed] using hb⟩
+
+/-- After the entry `prev`, the entries that follow are the accounts `xs`, one each and in order, each
+a full entry that signed: new assets. -/
+def AssetsFrom (s : SvmState) : AccountView → List AccountView → Prop
+  | _, [] => True
+  | prev, a :: rest => Follows s prev a ∧ Full s a ∧ Signed s a ∧ AssetsFrom s a rest
+
+/-- The new assets past the first that a claim found (`Extras`), when it has `more` of them: the first
+`more` of the four, in order. -/
+def extraList (ex : Extras) (more : UInt64) : List AccountView :=
+  if more ≥ 4 then [ex.a2, ex.a3, ex.a4, ex.a5]
+  else if more ≥ 3 then [ex.a2, ex.a3, ex.a4]
+  else if more ≥ 2 then [ex.a2, ex.a3]
+  else if more ≥ 1 then [ex.a2]
+  else []
+
+theorem ge_lower {more : UInt64} {j k : UInt64} (hjk : j.toNat ≤ k.toNat) (h : ¬ more ≥ j) :
+    ¬ more ≥ k := fun hk =>
+  h (UInt64.le_iff_toNat_le.mpr (Nat.le_trans hjk (UInt64.le_iff_toNat_le.mp hk)))
+
+theorem extraList_length (ex : Extras) (more : UInt64) :
+    (extraList ex more).length = min more.toNat 4 := by
+  unfold extraList
+  have g : ∀ k : UInt64, k.toNat < 5 → (more ≥ k ↔ k.toNat ≤ more.toNat) := fun k _ => by
+    rw [ge_iff_le, UInt64.le_iff_toNat_le]
+  have g4 := g 4 (by decide)
+  have g3 := g 3 (by decide)
+  have g2 := g 2 (by decide)
+  have g1 := g 1 (by decide)
+  have e4 : (4 : UInt64).toNat = 4 := rfl
+  have e3 : (3 : UInt64).toNat = 3 := rfl
+  have e2 : (2 : UInt64).toNat = 2 := rfl
+  have e1 : (1 : UInt64).toNat = 1 := rfl
+  rw [e4] at g4
+  rw [e3] at g3
+  rw [e2] at g2
+  rw [e1] at g1
+  by_cases c4 : more ≥ 4
+  · have := g4.mp c4
+    simp only [c4, ↓reduceIte, List.length_cons, List.length_nil]; omega
+  · have k4 := mt g4.mpr c4
+    by_cases c3 : more ≥ 3
+    · have := g3.mp c3
+      simp only [c4, c3, ↓reduceIte, List.length_cons, List.length_nil]; omega
+    · have k3 := mt g3.mpr c3
+      by_cases c2 : more ≥ 2
+      · have := g2.mp c2
+        simp only [c4, c3, c2, ↓reduceIte, List.length_cons, List.length_nil]; omega
+      · have k2 := mt g2.mpr c2
+        by_cases c1 : more ≥ 1
+        · have := g1.mp c1
+          simp only [c4, c3, c2, c1, ↓reduceIte, List.length_cons, List.length_nil]; omega
+        · have k1 := mt g1.mpr c1
+          simp only [c4, c3, c2, c1, ↓reduceIte, List.length_nil]; omega
+
+/-- **`extraAssets` only reads**, and the new assets it returns are the entries after `prev`, as many
+as `more` asks for, up to four, each a full entry that signed. -/
+theorem extraAssets_ok {c : ClaimAccounts} {prev : AccountView} {more : UInt64} {ex : Extras}
+    {s s' : SvmState} (h : extraAssets c prev more s = .ok ex s') :
+    s = s' ∧ AssetsFrom s prev (extraList ex more) := by
+  unfold extraAssets at h
+  by_cases c1 : more ≥ 1
+  · rw [if_pos c1] at h
+    obtain ⟨a2, s1, h1, h⟩ := bind_ok h
+    obtain ⟨rfl, f2, u2, g2⟩ := nextAsset_ok h1
+    by_cases c2 : more ≥ 2
+    · rw [if_pos c2] at h
+      obtain ⟨a3, s1, h1, h⟩ := bind_ok h
+      obtain ⟨rfl, f3, u3, g3⟩ := nextAsset_ok h1
+      by_cases c3 : more ≥ 3
+      · rw [if_pos c3] at h
+        obtain ⟨a4, s1, h1, h⟩ := bind_ok h
+        obtain ⟨rfl, f4, u4, g4⟩ := nextAsset_ok h1
+        by_cases c4 : more ≥ 4
+        · rw [if_pos c4] at h
+          obtain ⟨a5, s1, h1, h⟩ := bind_ok h
+          obtain ⟨rfl, f5, u5, g5⟩ := nextAsset_ok h1
+          obtain ⟨rfl, rfl⟩ := pure_ok' h
+          refine ⟨rfl, ?_⟩
+          simp only [extraList, c4, ↓reduceIte]
+          exact ⟨f2, u2, g2, f3, u3, g3, f4, u4, g4, f5, u5, g5, trivial⟩
+        · rw [if_neg c4] at h
+          obtain ⟨rfl, rfl⟩ := pure_ok' h
+          refine ⟨rfl, ?_⟩
+          simp only [extraList, c4, c3, ↓reduceIte]
+          exact ⟨f2, u2, g2, f3, u3, g3, f4, u4, g4, trivial⟩
+      · rw [if_neg c3] at h
+        obtain ⟨rfl, rfl⟩ := pure_ok' h
+        have c4 : ¬ more ≥ 4 := ge_lower (by decide) c3
+        refine ⟨rfl, ?_⟩
+        simp only [extraList, c4, c3, c2, ↓reduceIte]
+        exact ⟨f2, u2, g2, f3, u3, g3, trivial⟩
+    · rw [if_neg c2] at h
+      obtain ⟨rfl, rfl⟩ := pure_ok' h
+      have c3 : ¬ more ≥ 3 := ge_lower (by decide) c2
+      have c4 : ¬ more ≥ 4 := ge_lower (by decide) c2
+      refine ⟨rfl, ?_⟩
+      simp only [extraList, c4, c3, c2, c1, ↓reduceIte]
+      exact ⟨f2, u2, g2, trivial⟩
+  · rw [if_neg c1] at h
+    obtain ⟨rfl, rfl⟩ := pure_ok' h
+    have c2 : ¬ more ≥ 2 := ge_lower (by decide) c1
+    have c3 : ¬ more ≥ 3 := ge_lower (by decide) c1
+    have c4 : ¬ more ≥ 4 := ge_lower (by decide) c1
+    refine ⟨rfl, ?_⟩
+    simp only [extraList, c4, c3, c2, c1, ↓reduceIte]
+    trivial
+
+/-- What a claim does after its first NFT: one more for each of its other new assets
+(`mintOneMore`), as many as `more` says, up to four. -/
+def claimTail (c : ClaimAccounts) (sp : Splits) (ex : Extras) (receiptData : Ptr)
+    (price cap limit more : UInt64) : SolanaM Unit := do
+  if more ≥ 1 then
+    mintOneMore c sp ex.a2 receiptData price cap limit
+    if more ≥ 2 then
+      mintOneMore c sp ex.a3 receiptData price cap limit
+      if more ≥ 3 then
+        mintOneMore c sp ex.a4 receiptData price cap limit
+        if more ≥ 4 then
+          mintOneMore c sp ex.a5 receiptData price cap limit
+
+/-- `mintOneMore`, at each of the new assets `as` in turn, from `s` to `s'`: each going through, from
+the state the one before left. -/
+inductive Mints (c : ClaimAccounts) (sp : Splits) (receiptData : Ptr) (price cap limit : UInt64) :
+    List AccountView → SvmState → SvmState → Prop
+  /-- no more NFTs -/
+  | nil (s : SvmState) : Mints c sp receiptData price cap limit [] s s
+  /-- one more, at the new asset `a`, and then the others -/
+  | cons {a : AccountView} {as : List AccountView} {s t u : SvmState} :
+      mintOneMore c sp a receiptData price cap limit s = .ok () t →
+      Mints c sp receiptData price cap limit as t u →
+      Mints c sp receiptData price cap limit (a :: as) s u
+
+/-- **What a claim does after its first NFT is one `mintOneMore` at each of its other new assets**, in
+order: those `extraList` gives. -/
+theorem claimTail_mints {c : ClaimAccounts} {sp : Splits} {ex : Extras} {receiptData : Ptr}
+    {price cap limit more : UInt64} {s s' : SvmState}
+    (h : claimTail c sp ex receiptData price cap limit more s = .ok () s') :
+    Mints c sp receiptData price cap limit (extraList ex more) s s' := by
+  unfold claimTail at h
+  by_cases c1 : more ≥ 1
+  · rw [if_pos c1] at h
+    obtain ⟨_, s2, h2, h⟩ := bind_ok h
+    by_cases c2 : more ≥ 2
+    · rw [if_pos c2] at h
+      obtain ⟨_, s3, h3, h⟩ := bind_ok h
+      by_cases c3 : more ≥ 3
+      · rw [if_pos c3] at h
+        obtain ⟨_, s4, h4, h⟩ := bind_ok h
+        by_cases c4 : more ≥ 4
+        · rw [if_pos c4] at h
+          simp only [extraList, c4, ↓reduceIte]
+          exact .cons h2 (.cons h3 (.cons h4 (.cons h (.nil _))))
+        · rw [if_neg c4] at h
+          obtain ⟨-, rfl⟩ := pure_ok h
+          simp only [extraList, c4, c3, ↓reduceIte]
+          exact .cons h2 (.cons h3 (.cons h4 (.nil _)))
+      · rw [if_neg c3] at h
+        obtain ⟨-, rfl⟩ := pure_ok h
+        have c4 : ¬ more ≥ 4 := ge_lower (by decide) c3
+        simp only [extraList, c4, c3, c2, ↓reduceIte]
+        exact .cons h2 (.cons h3 (.nil _))
+    · rw [if_neg c2] at h
+      obtain ⟨-, rfl⟩ := pure_ok h
+      have c3 : ¬ more ≥ 3 := ge_lower (by decide) c2
+      have c4 : ¬ more ≥ 4 := ge_lower (by decide) c2
+      simp only [extraList, c4, c3, c2, c1, ↓reduceIte]
+      exact .cons h2 (.nil _)
+  · rw [if_neg c1] at h
+    obtain ⟨-, rfl⟩ := pure_ok h
+    have c2 : ¬ more ≥ 2 := ge_lower (by decide) c1
+    have c3 : ¬ more ≥ 3 := ge_lower (by decide) c1
+    have c4 : ¬ more ≥ 4 := ge_lower (by decide) c1
+    simp only [extraList, c4, c3, c2, c1, ↓reduceIte]
+    exact .nil _
+
+/-- **One more NFT, step by step.** `mintOneMore` read the drop's two counts and ran `claimStep` on them
+with the cap and price it was given; on a drop with a limit per wallet it read the count at
+`receiptData`, which was below the limit, and wrote one more there; then it paid and minted, as for
+the first NFT but at the new asset `a` (`payAndMint`), from `t` to `u`, and wrote the two counts. -/
+theorem mintOneMore_run {c : ClaimAccounts} {sp : Splits} {a : AccountView} {receiptData : Ptr}
+    {price cap limit : UInt64} {s s' : SvmState}
+    (h : mintOneMore c sp a receiptData price cap limit s = .ok () s') :
+    ∃ (number newCollected : UInt64) (t u : SvmState),
+      claimStep (s.readU64 (AccountView.dataPtr c.drop + offMinted)) cap price
+        (s.readU64 (AccountView.dataPtr c.drop + offCollected)) s = .ok (number, newCollected) s ∧
+      ((limit = 0 ∧ t = s) ∨
+        (limit ≠ 0 ∧ (s.readU64 receiptData).toNat < limit.toNat ∧
+          (s.readU64 receiptData + 1).toNat = (s.readU64 receiptData).toNat + 1 ∧
+          t = s.writeU64 receiptData (s.readU64 receiptData + 1))) ∧
+      payAndMint { c with asset := a } sp number price t = .ok () u ∧
+      s' = (u.writeU64 (AccountView.dataPtr c.drop + offMinted) number).writeU64
+        (AccountView.dataPtr c.drop + offCollected) newCollected := by
+  unfold mintOneMore at h
+  obtain ⟨minted, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU64_ok h1
+  obtain ⟨collected, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU64_ok h1
+  obtain ⟨⟨number, newCollected⟩, s1, h1, h⟩ := bind_ok h
+  obtain rfl := claimStep_same h1
+  simp only at h
+  have e0 : receiptData + 0 = receiptData := UInt64.add_zero _
+  by_cases hl : limit = 0
+  · have hl' : (limit != 0) = false := by simp [hl]
+    rw [hl'] at h
+    simp only [Bool.false_eq_true, ↓reduceIte] at h
+    obtain ⟨_, u, hpm, h⟩ := bind_ok h
+    obtain ⟨_, u1, hm, h⟩ := bind_ok h
+    rw [storeU64_ok hm] at h
+    rw [storeU64_ok h]
+    exact ⟨number, newCollected, s, u, h1, Or.inl ⟨hl, rfl⟩, hpm, rfl⟩
+  · have hl' : (limit != 0) = true := by simp [hl]
+    rw [hl'] at h
+    simp only [↓reduceIte] at h
+    obtain ⟨count, s2, h2, k2⟩ := bind_ok h
+    obtain ⟨rfl, rfl⟩ := loadU64_ok h2
+    obtain ⟨newCount, s3, h3, k3⟩ := bind_ok k2
+    obtain ⟨-, hnew, -, hs3⟩ := receiptStep_ok _ _ _ _ _ h3
+    have hs3' := hs3.symm
+    subst hs3'
+    obtain ⟨_, t, ht, k4⟩ := bind_ok k3
+    obtain ⟨_, u, hpm, k5⟩ := bind_ok k4
+    obtain ⟨_, u1, hm, k6⟩ := bind_ok k5
+    rw [storeU64_ok hm] at k6
+    rw [storeU64_ok k6]
+    rw [storeU64_ok ht, e0] at hpm
+    rw [e0] at hnew h3
+    have h2 := h3
+    have hlt : (s.readU64 receiptData).toNat < limit.toNat := by
+      unfold receiptStep at h2
+      obtain ⟨_, s3, h3, -⟩ := bind_ok h2
+      obtain ⟨hlt, -⟩ := require_ok h3
+      exact UInt64.lt_iff_toNat_lt.mp (by simpa using hlt)
+    have h1n : (1 : UInt64).toNat = 1 := rfl
+    have hadd : (s.readU64 receiptData + 1).toNat = (s.readU64 receiptData).toNat + 1 := by
+      have := limit.toNat_lt
+      rw [UInt64.toNat_add, h1n]; exact Nat.mod_eq_of_lt (by omega)
+    have hnc : newCount = s.readU64 receiptData + 1 := UInt64.toNat_inj.mp (by rw [hnew, hadd])
+    subst hnc
+    exact ⟨number, newCollected, s.writeU64 receiptData (s.readU64 receiptData + 1), u, h1,
+      Or.inr ⟨hl, hlt, hadd, rfl⟩, hpm, rfl⟩
+
+/-- The last of some `mintOneMore`s wrote, as the drop's two counts, `claimStep`'s two results on the
+counts it read, with the cap and price it was given. -/
+theorem Mints.last {c : ClaimAccounts} {sp : Splits} {receiptData : Ptr} {price cap limit : UInt64}
+    {as : List AccountView} {s s' : SvmState} (h : Mints c sp receiptData price cap limit as s s')
+    (hne : as ≠ []) (hd : (AccountView.dataPtr c.drop).toNat + 48 < 18446744073709551616) :
+    ∃ (m col : UInt64) (t : SvmState), claimStep m cap price col t =
+      .ok (s'.readU64 (AccountView.dataPtr c.drop + offMinted),
+        s'.readU64 (AccountView.dataPtr c.drop + offCollected)) t := by
+  induction h with
+  | nil => exact absurd rfl hne
+  | @cons a as s t u hm hrest ih =>
+    cases as with
+    | cons b bs => exact ih (List.cons_ne_nil _ _)
+    | nil =>
+      cases hrest
+      obtain ⟨number, newCollected, -, -, hstep, -, -, rfl⟩ := mintOneMore_run hm
+      refine ⟨s.readU64 (AccountView.dataPtr c.drop + offMinted),
+        s.readU64 (AccountView.dataPtr c.drop + offCollected), s, ?_⟩
+      rw [read_other_field _ _ _ _ _ hd (by decide) (by decide) (by decide),
+        Bytes.readU64_writeU64_same, Bytes.readU64_writeU64_same]
+      exact hstep
+
+/-- How many accounts a claim of one NFT has, as the drop in the state `s` says: eight, or nine on a
+drop with a limit per wallet (the receipt), and one for each of its treasuries past the first. A claim
+of more has one more for each NFT past its first. This is the program's own `fixed` (`LeanDrop.claim`),
+of the drop as it is in `s`. -/
+def fixedOf (s : SvmState) (c : ClaimAccounts) : UInt64 :=
+  (if ((s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 == 0) = true then 8 else 9) +
+    ((s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 - 1)
+
+/-- The entry the drop's other treasuries' entries follow, as a claim's checks find it: Core's on a
+drop with no limit per wallet, and on a drop with one the buyer's receipt, a full entry after Core's
+of a receipt's 8 bytes (`LeanDrop.VerifyChecks.SplitChecked`). -/
+def LastFixed (s : SvmState) (c : ClaimAccounts) (last : AccountView) : Prop :=
+  ((s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 = 0 ∧ last = c.coreProg) ∨
+    ((s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 ≠ 0 ∧
+      Follows s c.coreProg last ∧ Full s last ∧
+      s.readU64 (last + ABI.accDataLenOffset) = receiptSize)
+
+/-- After all of a claim's other accounts, the entries `xs`: one after another from the last of the
+drop's treasuries' entries (as many entries after `LastFixed`'s as the drop has treasuries past the
+first), each a full entry that signed. These are where a claim's new assets past its first are. -/
+def ExtrasFrom (s : SvmState) (c : ClaimAccounts) (xs : List AccountView) : Prop :=
+  ∃ last prev : AccountView, LastFixed s c last ∧
+    Skips s last ((s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 - 1).toNat prev ∧
+    AssetsFrom s prev xs
+
+/-- **A claim's new assets past its first, as its checks find them**: as many as its accounts are
+past those of a claim of one NFT (`fixedOf`), up to four, each a full entry that signed, after all its
+other accounts (`ExtrasFrom`). A claim of `k` NFTs mints them at its sixth account and at these, in
+order. -/
+structure ExtrasChecked (s : SvmState) (c : ClaimAccounts) (n : UInt64) (xs : List AccountView) :
+    Prop where
+  found : ExtrasFrom s c xs
+  count : xs.length = (n - fixedOf s c).toNat
+  few : xs.length ≤ 4
+
 /-! ## A claim -/
 
 /-- A claim that goes through passed every check; it ran `claimStep` on the four counts in the drop's
-account; and it left that function's two results in the account's `minted` and `collected`. -/
+account; and it left in the account's `minted` and `collected` either that function's two results,
+which is what a claim of one NFT does, or, for a claim of several, `claimStep`'s two results on the
+counts the drop held when the claim minted its last NFT, with the cap and the price it read when it
+began. (That those counts are the ones the NFTs before it left, so that a claim of `k` NFTs counts `k`
+more, is `LeanDrop.VerifyFrame.claim_counts`: it needs to know where the accounts are, which this does
+not.) -/
 theorem claim_ok (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : UInt64)
     (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ (c : ClaimAccounts) (number newCollected : UInt64),
@@ -151,8 +507,13 @@ theorem claim_ok (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : U
                 (s.readU64 (AccountView.dataPtr c.drop + offPrice))
                 (s.readU64 (AccountView.dataPtr c.drop + offCollected)) s = .ok (number, newCollected) s ∧
       ((AccountView.dataPtr c.drop).toNat + 48 < 18446744073709551616 →
-        s'.readU64 (AccountView.dataPtr c.drop + offMinted) = number ∧
-        s'.readU64 (AccountView.dataPtr c.drop + offCollected) = newCollected) := by
+        (s'.readU64 (AccountView.dataPtr c.drop + offMinted) = number ∧
+          s'.readU64 (AccountView.dataPtr c.drop + offCollected) = newCollected) ∨
+        ∃ (m col : UInt64) (t : SvmState),
+          claimStep m (s.readU64 (AccountView.dataPtr c.drop + offCap))
+            (s.readU64 (AccountView.dataPtr c.drop + offPrice)) col t =
+          .ok (s'.readU64 (AccountView.dataPtr c.drop + offMinted),
+            s'.readU64 (AccountView.dataPtr c.drop + offCollected)) t) := by
   unfold claim at h
   obtain ⟨c, s1, h1, h⟩ := bind_ok h
   obtain ⟨rfl, hc⟩ := claimAccounts_ok _ _ _ _ _ h1
@@ -174,20 +535,36 @@ theorem claim_ok (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : U
   obtain ⟨⟨receiptData, newCount, last⟩, s3, _, h⟩ := bind_ok h -- the wallet's rule
   simp only at h
   obtain ⟨sp, s3, _, h⟩ := bind_ok h                          -- the other treasuries
+  obtain ⟨lastT, s3, _, h⟩ := bind_ok h                       -- to the last of them
+  obtain ⟨ex, s3, _, h⟩ := bind_ok h                          -- the other new assets
   obtain ⟨_, s4, _, h⟩ := bind_ok h                           -- the payment and the mint
   obtain ⟨s5, _, h⟩ := when_ok h                              -- the wallet's count
   obtain ⟨_, s6, h6, h⟩ := bind_ok h
+  obtain ⟨_, s7, h7, htail⟩ := bind_ok h
   have e6 := storeU64_ok h6
-  have e7 := storeU64_ok h
+  have e7 := storeU64_ok h7
   subst e6; subst e7
-  refine ⟨c, number, newCollected, hc, h1, fun hd => ⟨?_, ?_⟩⟩
-  · rw [read_other_field _ _ _ _ _ hd (by decide) (by decide) (by decide)]
-    exact Bytes.readU64_writeU64_same _ _ _
-  · exact Bytes.readU64_writeU64_same _ _ _
+  have hm := claimTail_mints htail
+  refine ⟨c, number, newCollected, hc, h1, fun hd => ?_⟩
+  generalize extraList ex _ = as at hm
+  cases as with
+  | nil =>
+    cases hm
+    left
+    refine ⟨?_, ?_⟩
+    · rw [read_other_field _ _ _ _ _ hd (by decide) (by decide) (by decide)]
+      exact Bytes.readU64_writeU64_same _ _ _
+    · exact Bytes.readU64_writeU64_same _ _ _
+  | cons a as =>
+    exact Or.inr (hm.last (List.cons_ne_nil _ _) hd)
 
-/-- So a claim that goes through is one step of the model: the counts in the drop's account before and
-after it are `LeanDrop.Math.claim`'s. The NFT it mints is number `minted + 1`, at most the cap, and
-the account counts one more minted and the price more collected. -/
+/-- So the last NFT of a claim that goes through is one step of the model: the counts in the drop's
+account after it are `LeanDrop.Math.claim`'s, from the counts the drop held before that NFT. For a
+claim of one NFT those are the counts it began with: it mints number `minted + 1`, at most the cap,
+and the account counts one more minted and the price more collected (the first case). For a claim of
+several, the last NFT is one step from whatever the drop held before it (the second); that a claim of
+`k` NFTs is `k` steps from the counts it began with is `LeanDrop.VerifyFrame.claim_is_k_steps`, which
+needs to know where the accounts are. -/
 theorem claim_is_the_model's (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : UInt64)
     (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧
@@ -195,19 +572,28 @@ theorem claim_is_the_model's (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr
         let d := AccountView.dataPtr c.drop
         let cap := s.readU64 (d + offCap)
         let price := s.readU64 (d + offPrice)
-        Math.claim (asDrop cap price (s.readU64 (d + offMinted)) (s.readU64 (d + offCollected))) =
+        (Math.claim (asDrop cap price (s.readU64 (d + offMinted)) (s.readU64 (d + offCollected))) =
           some ((s'.readU64 (d + offMinted)).toNat,
                 asDrop cap price (s'.readU64 (d + offMinted)) (s'.readU64 (d + offCollected))) ∧
         (s'.readU64 (d + offMinted)).toNat = (s.readU64 (d + offMinted)).toNat + 1 ∧
         (s'.readU64 (d + offMinted)).toNat ≤ cap.toNat ∧
-        (s'.readU64 (d + offCollected)).toNat = (s.readU64 (d + offCollected)).toNat + price.toNat) := by
+        (s'.readU64 (d + offCollected)).toNat = (s.readU64 (d + offCollected)).toNat + price.toNat) ∨
+        ∃ m col : UInt64,
+          Math.claim (asDrop cap price m col) =
+            some ((s'.readU64 (d + offMinted)).toNat,
+                  asDrop cap price (s'.readU64 (d + offMinted)) (s'.readU64 (d + offCollected))) ∧
+          (s'.readU64 (d + offMinted)).toNat = m.toNat + 1 ∧
+          (s'.readU64 (d + offMinted)).toNat ≤ cap.toNat ∧
+          (s'.readU64 (d + offCollected)).toNat = col.toNat + price.toNat) := by
   obtain ⟨c, number, newCollected, hc, hstep, hw⟩ := claim_ok a0 n progId ixPtr ixLen s s' h
   refine ⟨c, hc, fun hd => ?_⟩
-  obtain ⟨hm, hcol⟩ := hw hd
-  obtain ⟨hmodel, hnum, hcap, hnc, _⟩ := claimStep_ok _ _ _ _ _ _ _ _ hstep
   simp only
-  rw [hm, hcol]
-  exact ⟨hmodel, hnum, hcap, hnc⟩
+  rcases hw hd with ⟨hm, hcol⟩ | ⟨m, col, t, hlast⟩
+  · obtain ⟨hmodel, hnum, hcap, hnc, _⟩ := claimStep_ok _ _ _ _ _ _ _ _ hstep
+    rw [hm, hcol]
+    exact Or.inl ⟨hmodel, hnum, hcap, hnc⟩
+  · obtain ⟨hmodel, hnum, hcap, hnc, _⟩ := claimStep_ok _ _ _ _ _ _ _ _ hlast
+    exact Or.inr ⟨m, col, hmodel, hnum, hcap, hnc⟩
 
 /-! ## A claim, and the time -/
 
@@ -373,30 +759,32 @@ theorem WalletSetting.after {s t : SvmState} {c : ClaimAccounts} {progId : Ptr}
   exact OffStackOf.after ((hs.receipt receipt ((T.follows hs.core (by omega)).mp hf)).part
     ABI.accKeyOffset 32 (by decide)) T
 
-/-- **A claim counts the wallet.** A claim that goes through, on a drop with no limit per wallet, had
-eight accounts and one for each of the drop's treasuries past the first. On a drop with a limit it had
-nine and one for each of those: the ninth was a full entry of the input, the
-buyer's receipt for this drop (`ReceiptChecked`: writable, this program's, 8 bytes, at the address
-derived from the buyer and the drop); the count in it was below the limit; and after the claim it holds
-that count and one more. So the count before and after is one step of `LeanDrop.Math.attempt`.
+/-- **A claim counts the wallet, of a claim of one NFT.** What `claim_counts_the_wallet` says, with
+what it says of the count a claim leaves in the receipt said of a claim of one NFT (nine accounts and
+one for each treasury past the first), which needs nothing of where the accounts are: after it the
+receipt holds the count and one more, one step of `LeanDrop.Math.attempt`. A claim of more calls
+Metaplex Core between its writes to the receipt, and what it leaves there is
+`claim_counts_the_wallet`'s, which takes where the accounts are
+(`LeanDrop.VerifyFrame.claim_adds_k_to_the_receipt`).
 
 `WalletSetting` is what this assumes of where things are: that what a claim reads after it has asked
 the time and checked its allowlist is not in the stack that the clock, the proof and the check of the
 address take. The last part assumes
 that the receipt's data is above the drop's two counts, as it is in an instruction's input, and does
 not run off the end of the address space. -/
-theorem claim_counts_the_wallet (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
+theorem claim_counts_the_wallet_of_one (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr)
     (ixLen : UInt64) (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧
       (WalletSetting s c progId →
         let limit := (s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64
         let others := (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toUInt64 - 1
-        (limit = 0 ∧ n = 8 + others) ∨
-        (∃ receipt count : UInt64, limit ≠ 0 ∧ n = 9 + others ∧
+        (limit = 0 ∧ (8 + others ≤ n ∧ n ≤ 8 + others + 4)) ∨
+        (∃ receipt count : UInt64, limit ≠ 0 ∧ (9 + others ≤ n ∧ n ≤ 9 + others + 4) ∧
           Follows s c.coreProg receipt ∧ Full s receipt ∧
           ReceiptChecked s receipt c.buyer c.drop progId count ∧
           count.toNat < limit.toNat ∧
-          ((AccountView.dataPtr c.drop).toNat + 48 ≤ (AccountView.dataPtr receipt).toNat →
+          (n = 9 + others →
+            (AccountView.dataPtr c.drop).toNat + 48 ≤ (AccountView.dataPtr receipt).toNat →
             (AccountView.dataPtr receipt).toNat + 8 ≤ 2 ^ 64 →
             (s'.readU64 (AccountView.dataPtr receipt)).toNat = count.toNat + 1 ∧
             Math.attempt limit.toNat count.toNat
@@ -423,10 +811,14 @@ theorem claim_counts_the_wallet (a0 : AccountView) (n : UInt64) (progId ixPtr : 
   obtain ⟨rfl, rfl⟩ := loadU8_ok h2
   obtain ⟨⟨receiptData, newCount, last⟩, s3, hrule, h⟩ := bind_ok h
   simp only at h
-  obtain ⟨sp, s3', _, h⟩ := bind_ok h
+  obtain ⟨sp, s3a, _, h⟩ := bind_ok h
+  obtain ⟨lastT, s3b, _, h⟩ := bind_ok h
+  obtain ⟨ex, s3c, _, h⟩ := bind_ok h
   obtain ⟨_, s4, _, h⟩ := bind_ok h
   obtain ⟨s5, hrec, h⟩ := when_ok h
-  obtain ⟨_, s6, h6, h7⟩ := bind_ok h
+  obtain ⟨_, s6, h6, h⟩ := bind_ok h
+  obtain ⟨_, s7, h7, htail⟩ := bind_ok h
+  have hm := claimTail_mints htail
   refine ⟨c, hc, fun hs => ?_⟩
   simp only
   -- the time and the allowlist were checked first: what is read after them is read as it was before
@@ -434,7 +826,7 @@ theorem claim_counts_the_wallet (a0 : AccountView) (n : UInt64) (progId ixPtr : 
   obtain ⟨-, -, W⟩ := windowRule_ok hwin (by omega)
   have hsw := W.sp_ge
   have T : Took s sa 160 := (took_of_clock W).trans (allowRule_frame hallow (by omega))
-  rw [T.readU32 hs.limit (by omega), T.readU8 hs.count (by omega)] at hrule
+  rw [T.readU32 hs.limit (by omega), T.readU8 hs.count (by omega)] at hrule hm
   rcases walletRule_ok hrule (hs.after T) with ⟨hl, hn, -, -⟩ |
     ⟨receipt, count, hl, hn, hfol, hfull, hchecked, hlt, hr, hadd, -⟩
   · exact Or.inl ⟨hl, hn⟩
@@ -444,7 +836,15 @@ theorem claim_counts_the_wallet (a0 : AccountView) (n : UInt64) (progId ixPtr : 
       (T.mem hoff (by omega) receipt (Nat.le_refl _) (by omega)).symm.trans hfull
     replace hchecked := ReceiptChecked.before T hoff hs.buyer hs.drop hs.program (by omega)
       hchecked
-    refine Or.inr ⟨receipt, count, hl, hn, hfol, hfull, hchecked, hlt, fun habove hnw => ?_⟩
+    refine Or.inr ⟨receipt, count, hl, hn, hfol, hfull, hchecked, hlt, fun hone habove hnw => ?_⟩
+    -- a claim of one NFT: nothing after its first
+    have hl' : ((s.readU32 (AccountView.dataPtr c.drop + offLimit)).toUInt64 == 0) = false := by
+      simpa using hl
+    rw [hl', hone] at hm
+    simp only [Bool.false_eq_true, ↓reduceIte, UInt64.sub_self] at hm
+    have e0 : extraList ex 0 = [] := by simp [extraList]
+    rw [e0] at hm
+    cases hm
     simp only [Prod.mk.injEq] at hr
     obtain ⟨rfl, rfl, -⟩ := hr
     have hne : (AccountView.dataPtr receipt != 0) = true := by
