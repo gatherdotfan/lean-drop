@@ -447,7 +447,7 @@ theorem _root_.LeanDrop.VerifyCore.claim_mints_where_the_authority_is_not_the_bu
       = nftCost r s (AccountView.dataPtr c.drop)
           ((s.readU64 (AccountView.dataPtr c.drop + offMinted)).toNat + 1) := by
     unfold nftCost; rw [r9, r10, hnum]
-  obtain ⟨-, -, -, -, ep⟩ := cuts_of_frame L hup (s.readU64 (AccountView.dataPtr c.drop + offPrice))
+  obtain ⟨-, -, -, -, ep⟩ := cuts_of_frame L hup (VerifyWindow.priceNow s (AccountView.dataPtr c.drop))
   have tlamB : t.readU64 (c.buyer + ABI.accLamportsOffset) = s.readU64 (c.buyer + ABI.accLamportsOffset) :=
     lamports_congr (by omega) fun x h1 h2 => hup x (by omega)
   have tlamA : t.readU64 (c.asset + ABI.accLamportsOffset) = s.readU64 (c.asset + ABI.accLamportsOffset) :=
@@ -484,7 +484,7 @@ theorem _root_.LeanDrop.VerifyCore.claim_mints_where_the_authority_is_not_the_bu
       (s'.readU32 (collCounts s (AccountView.dataPtr c.collection) + 4)).toNat
         = (s7.readU32 (collCounts s (AccountView.dataPtr c.collection) + 4)).toNat + xs.length ∧
       (s'.readU64 (c.buyer + ABI.accLamportsOffset)).toNat
-          + xs.length * paidAll s c sp (s.readU64 (AccountView.dataPtr c.drop + offPrice))
+          + xs.length * paidAll s c sp (VerifyWindow.priceNow s (AccountView.dataPtr c.drop))
           + (xs.map fun A => (s'.readU64 (A + ABI.accLamportsOffset)).toNat).sum
         = (s7.readU64 (c.buyer + ABI.accLamportsOffset)).toNat
           + (xs.map fun A => (s.readU64 (A + ABI.accLamportsOffset)).toNat).sum ∧
@@ -723,7 +723,7 @@ theorem _root_.LeanDrop.VerifyCore.claim_mints_and_pays_the_split (r : UInt64) (
         CoreModelled r s → DistinctAccounts s a0 8 → CollectionFits s c.collection →
         DropSplit s (AccountView.dataPtr c.drop) →
         let d := AccountView.dataPtr c.drop
-        let price := s.readU64 (d + offPrice)
+        let price := VerifyWindow.priceNow s d
         let count := (s.readU8 (d + offTreasuries)).toNat
         let k := (n - fixedOf s c).toNat + 1
         (cutIn s d price 1).toNat = Math.cut price.toNat (shareIn s d 1).toNat ∧
@@ -767,7 +767,7 @@ theorem _root_.LeanDrop.VerifyCore.claim_mints_and_pays_the_split (r : UInt64) (
   obtain ⟨xs, hlen, hEC, M⟩ := hmints sp hsp hs hl (Or.inr ⟨hsplit.split.1, hsplit.split.2.1⟩) hsys hcorem
     hdist hfits
   obtain ⟨a1, a2, a3, a4, asum, u2, u3, u4⟩ := hsplit.amounts
-    (s.readU64 (AccountView.dataPtr c.drop + offPrice))
+    (VerifyWindow.priceNow s (AccountView.dataPtr c.drop))
   have hMS := manySetting_of_model (n := n) (Or.inr ⟨hsplit.split.1, hsplit.split.2.1⟩) hcorem
     (hc.authority_is_not_the_buyer hdist) hfits
   obtain ⟨-, -, -, -, -, hcol⟩ := hcounts sp hsp hs hl hMS (Or.inl hsys)

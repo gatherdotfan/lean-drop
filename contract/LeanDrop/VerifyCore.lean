@@ -1868,7 +1868,7 @@ structure Claimed (r : UInt64) (s s' : SvmState) (c : ClaimAccounts) (sp : Split
   /-- The buyer has what it had and what was at the new assets' addresses, less the price once for
   each NFT and less what the new assets now hold. -/
   buyer_lamports : (s'.readU64 (c.buyer + ABI.accLamportsOffset)).toNat
-      + (xs.length + 1) * (s.readU64 (AccountView.dataPtr c.drop + offPrice)).toNat
+      + (xs.length + 1) * (VerifyWindow.priceNow s (AccountView.dataPtr c.drop)).toNat
       + (s'.readU64 (c.asset + ABI.accLamportsOffset)).toNat
       + (xs.map fun A => (s'.readU64 (A + ABI.accLamportsOffset)).toNat).sum
     = (s.readU64 (c.buyer + ABI.accLamportsOffset)).toNat
@@ -1879,24 +1879,24 @@ structure Claimed (r : UInt64) (s s' : SvmState) (c : ClaimAccounts) (sp : Split
   treasury_lamports : (s'.readU64 (c.treasury + ABI.accLamportsOffset)).toNat
     = (s.readU64 (c.treasury + ABI.accLamportsOffset)).toNat
       + (xs.length + 1)
-        * (restIn s (AccountView.dataPtr c.drop) (s.readU64 (AccountView.dataPtr c.drop + offPrice))).toNat
+        * (restIn s (AccountView.dataPtr c.drop) (VerifyWindow.priceNow s (AccountView.dataPtr c.drop))).toNat
   /-- And each other treasury the drop has, its share of the price rounded down, for each NFT. -/
   others_lamports :
     (2 ≤ (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toNat →
       (s'.readU64 (sp.t2 + ABI.accLamportsOffset)).toNat
         = (s.readU64 (sp.t2 + ABI.accLamportsOffset)).toNat
           + (xs.length + 1) * (cutIn s (AccountView.dataPtr c.drop)
-              (s.readU64 (AccountView.dataPtr c.drop + offPrice)) 1).toNat) ∧
+              (VerifyWindow.priceNow s (AccountView.dataPtr c.drop)) 1).toNat) ∧
     (3 ≤ (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toNat →
       (s'.readU64 (sp.t3 + ABI.accLamportsOffset)).toNat
         = (s.readU64 (sp.t3 + ABI.accLamportsOffset)).toNat
           + (xs.length + 1) * (cutIn s (AccountView.dataPtr c.drop)
-              (s.readU64 (AccountView.dataPtr c.drop + offPrice)) 2).toNat) ∧
+              (VerifyWindow.priceNow s (AccountView.dataPtr c.drop)) 2).toNat) ∧
     (4 ≤ (s.readU8 (AccountView.dataPtr c.drop + offTreasuries)).toNat →
       (s'.readU64 (sp.t4 + ABI.accLamportsOffset)).toNat
         = (s.readU64 (sp.t4 + ABI.accLamportsOffset)).toNat
           + (xs.length + 1) * (cutIn s (AccountView.dataPtr c.drop)
-              (s.readU64 (AccountView.dataPtr c.drop + offPrice)) 3).toNat)
+              (VerifyWindow.priceNow s (AccountView.dataPtr c.drop)) 3).toNat)
   /-- The collection counts one more minted for each NFT, -/
   minted : (s'.readU32 (collCounts s (AccountView.dataPtr c.collection))).toNat
     = (s.readU32 (collCounts s (AccountView.dataPtr c.collection))).toNat + (xs.length + 1)
@@ -1983,7 +1983,7 @@ structure Minted (r : UInt64) (s s' : SvmState) (c : ClaimAccounts) (sp : Splits
   drop's treasuries that are not itself once for each NFT, and less what the new assets now hold: the
   NFTs' costs. -/
   buyer_lamports : (s'.readU64 (c.buyer + ABI.accLamportsOffset)).toNat
-      + (xs.length + 1) * paidAll s c sp (s.readU64 (AccountView.dataPtr c.drop + offPrice))
+      + (xs.length + 1) * paidAll s c sp (VerifyWindow.priceNow s (AccountView.dataPtr c.drop))
       + (s'.readU64 (c.asset + ABI.accLamportsOffset)).toNat
       + (xs.map fun A => (s'.readU64 (A + ABI.accLamportsOffset)).toNat).sum
     = (s.readU64 (c.buyer + ABI.accLamportsOffset)).toNat
@@ -1994,21 +1994,21 @@ structure Minted (r : UInt64) (s s' : SvmState) (c : ClaimAccounts) (sp : Splits
     (s'.readU64 (c.treasury + ABI.accLamportsOffset)).toNat
     = (s.readU64 (c.treasury + ABI.accLamportsOffset)).toNat
       + (xs.length + 1)
-        * (restIn s (AccountView.dataPtr c.drop) (s.readU64 (AccountView.dataPtr c.drop + offPrice))).toNat
+        * (restIn s (AccountView.dataPtr c.drop) (VerifyWindow.priceNow s (AccountView.dataPtr c.drop))).toNat
   /-- And each other that is not the buyer, its amount for each NFT. -/
   others_lamports :
     (sp.t2 ≠ c.buyer → (s'.readU64 (sp.t2 + ABI.accLamportsOffset)).toNat
       = (s.readU64 (sp.t2 + ABI.accLamportsOffset)).toNat
         + (xs.length + 1) * (cutIn s (AccountView.dataPtr c.drop)
-            (s.readU64 (AccountView.dataPtr c.drop + offPrice)) 1).toNat) ∧
+            (VerifyWindow.priceNow s (AccountView.dataPtr c.drop)) 1).toNat) ∧
     (sp.t3 ≠ c.buyer → (s'.readU64 (sp.t3 + ABI.accLamportsOffset)).toNat
       = (s.readU64 (sp.t3 + ABI.accLamportsOffset)).toNat
         + (xs.length + 1) * (cutIn s (AccountView.dataPtr c.drop)
-            (s.readU64 (AccountView.dataPtr c.drop + offPrice)) 2).toNat) ∧
+            (VerifyWindow.priceNow s (AccountView.dataPtr c.drop)) 2).toNat) ∧
     (sp.t4 ≠ c.buyer → (s'.readU64 (sp.t4 + ABI.accLamportsOffset)).toNat
       = (s.readU64 (sp.t4 + ABI.accLamportsOffset)).toNat
         + (xs.length + 1) * (cutIn s (AccountView.dataPtr c.drop)
-            (s.readU64 (AccountView.dataPtr c.drop + offPrice)) 3).toNat)
+            (VerifyWindow.priceNow s (AccountView.dataPtr c.drop)) 3).toNat)
   /-- The collection counts one more minted for each NFT, -/
   minted : (s'.readU32 (collCounts s (AccountView.dataPtr c.collection))).toNat
     = (s.readU32 (collCounts s (AccountView.dataPtr c.collection))).toNat + (xs.length + 1)
@@ -2042,7 +2042,7 @@ buyer has what it had and what was at the asset's address, less what the asset n
 nothing else. -/
 theorem Minted.buyer_lamports_own {r : UInt64} {s s' : SvmState} {c : ClaimAccounts} {sp : Splits}
     {xs : List AccountView} (M : Minted r s s' c sp xs)
-    (h0 : paidAll s c sp (s.readU64 (AccountView.dataPtr c.drop + offPrice)) = 0) :
+    (h0 : paidAll s c sp (VerifyWindow.priceNow s (AccountView.dataPtr c.drop)) = 0) :
     (s'.readU64 (c.buyer + ABI.accLamportsOffset)).toNat
       + (s'.readU64 (c.asset + ABI.accLamportsOffset)).toNat
       + (xs.map fun A => (s'.readU64 (A + ABI.accLamportsOffset)).toNat).sum
@@ -2100,7 +2100,7 @@ theorem Minted.claimed {r : UInt64} {s s' : SvmState} {c : ClaimAccounts} {sp : 
     {xs : List AccountView}
     (M : Minted r s s' c sp xs) (hsplit : DropSplit s (AccountView.dataPtr c.drop))
     (hsp : SplitChecked s c sp) (hne : NoneIsBuyer s c sp) : Claimed r s s' c sp xs := by
-  have hpaid := paidAll_none hsplit hne hsp (s.readU64 (AccountView.dataPtr c.drop + offPrice))
+  have hpaid := paidAll_none hsplit hne hsp (VerifyWindow.priceNow s (AccountView.dataPtr c.drop))
   have hb := M.buyer_lamports
   rw [hpaid] at hb
   obtain ⟨n1, n2, n3, n4⟩ := hne
@@ -3527,6 +3527,7 @@ theorem openDrop_around_its_call (a0 : AccountView) (progId ixPtr : Ptr) (ixLen 
   -- the writes to the drop's account
   obtain ⟨_, c1, hc1, h⟩ := bind_ok h
   obtain ⟨_, cs, hcs, h⟩ := bind_ok h
+  obtain ⟨_, cp, hcp, h⟩ := bind_ok h
   obtain ⟨_, c2, hc2, h⟩ := bind_ok h
   obtain ⟨_, cr, hcr, h⟩ := bind_ok h
   obtain ⟨_, c3, hc3, h⟩ := bind_ok h
@@ -3563,6 +3564,10 @@ theorem openDrop_around_its_call (a0 : AccountView) (progId ixPtr : Ptr) (ixLen 
     have e101 : (101 : UInt64).toNat = 101 := rfl
     have CS := memcpy_touch hcs (by rw [e352, e101]; omega)
     rw [e352, e101] at CS
+    have e456 : (d + offPhase2).toNat = d.toNat + 456 := by show (d + 456).toNat = _; aw
+    have e97 : (97 : UInt64).toNat = 97 := rfl
+    have CP := memcpy_touch hcp (by rw [e456, e97]; omega)
+    rw [e456, e97] at CP
     obtain ⟨C1, -⟩ := pubkeyCopy_run hc1 (by omega)
     obtain ⟨C2, -⟩ := pubkeyCopy_run hc2 (by omega)
     obtain ⟨CR, -⟩ := pubkeyCopy_run hcr (by omega)
@@ -3576,7 +3581,8 @@ theorem openDrop_around_its_call (a0 : AccountView) (progId ixPtr : Ptr) (ixLen 
     rw [e112] at M1
     rw [e144] at M2
     have W : Touch t c5 d.toNat (d.toNat + 560) :=
-      ((((((C1.mono (by omega) (by omega)).trans (CS.mono (by omega) (by omega))).trans
+      ((((((C1.mono (by omega) (by omega)).trans
+        ((CS.mono (by omega) (by omega)).trans (CP.mono (by omega) (by omega)))).trans
         (C2.mono (by omega) (by omega))).trans
         (CR.mono (by omega) (by omega))).trans (C3.mono (by omega) (by omega))).trans
         (M1.mono (by omega) (by omega))).trans (M2.mono (by omega) (by omega))

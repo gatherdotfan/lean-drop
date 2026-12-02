@@ -770,6 +770,63 @@ theorem checkSplit_ok {ixPtr : Ptr} {s s' : SvmState} {u : Unit} (h : checkSplit
 
 /-! ## The checks of an opening -/
 
+/-- **What an opening's check of its phases finds** (`checkPhases`), of the phases in its data: one to
+three, each starting after the one before, its stop after the last one's start (`phaseStep`), and
+the price of each phase past the first, times the cap, fitting in 64 bits (`openStep`). It reads only. -/
+theorem checkPhases_ok {ixPtr : Ptr} {cap start stop : UInt64} {s s' : SvmState} {u : Unit}
+    (h : checkPhases ixPtr cap start stop s = .ok u s') :
+    let count := (s.readU8 (ixPtr + ixPhases)).toUInt64
+    let s2 := s.readU64 (ixPtr + ixPhase2)
+    let s3 := s.readU64 (ixPtr + ixPhase3)
+    s' = s ∧ 1 ≤ count.toNat ∧ count.toNat ≤ 3 ∧ (2 ≤ count.toNat → start.toNat < s2.toNat) ∧
+      (3 ≤ count.toNat → s2.toNat < s3.toNat) ∧
+      (stop.toNat = 0 ∨ Math.lastStart count.toNat start.toNat s2.toNat s3.toNat < stop.toNat) ∧
+      (2 ≤ count.toNat → (s.readU64 (ixPtr + (ixPhase2 + 8))).toNat * cap.toNat < 2 ^ 64) ∧
+      (3 ≤ count.toNat → (s.readU64 (ixPtr + (ixPhase3 + 8))).toNat * cap.toNat < 2 ^ 64) := by
+  cases u
+  unfold checkPhases at h
+  obtain ⟨c0, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU8_ok h1
+  obtain ⟨x2, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU64_ok h1
+  obtain ⟨x3, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU64_ok h1
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h
+  obtain ⟨a1, a2, a3, a4, a5, rfl⟩ := phaseStep_ok _ _ _ _ _ _ _ h1
+  have e2 : (2 : UInt64).toNat = 2 := rfl
+  have e3 : (3 : UInt64).toNat = 3 := rfl
+  have i2 : ∀ c : UInt64, c ≥ 2 ↔ 2 ≤ c.toNat := fun c => by
+    rw [ge_iff_le, UInt64.le_iff_toNat_le, e2]
+  have i3 : ∀ c : UInt64, c ≥ 3 ↔ 3 ≤ c.toNat := fun c => by
+    rw [ge_iff_le, UInt64.le_iff_toNat_le, e3]
+  dsimp only at h ⊢
+  have third : ∀ t' : SvmState,
+      (if (s1.readU8 (ixPtr + ixPhases)).toUInt64 ≥ 3 then
+        (loadU64 ixPtr (ixPhase3 + 8) >>= fun p => openStep cap p) else pure ()) s1 = .ok () t' →
+      t' = s1 ∧ (3 ≤ (s1.readU8 (ixPtr + ixPhases)).toUInt64.toNat →
+        (s1.readU64 (ixPtr + (ixPhase3 + 8))).toNat * cap.toNat < 2 ^ 64) := by
+    intro t' h
+    by_cases c3 : (s1.readU8 (ixPtr + ixPhases)).toUInt64 ≥ 3
+    · rw [if_pos c3] at h
+      obtain ⟨p, t1, h1, h⟩ := bind_ok h
+      obtain ⟨rfl, rfl⟩ := loadU64_ok h1
+      obtain ⟨-, hf, rfl⟩ := openStep_ok _ _ _ _ h
+      exact ⟨rfl, fun _ => hf⟩
+    · rw [if_neg c3] at h
+      obtain ⟨-, rfl⟩ := pure_ok h
+      exact ⟨rfl, fun h3 => absurd ((i3 _).mpr h3) c3⟩
+  by_cases c2 : (s1.readU8 (ixPtr + ixPhases)).toUInt64 ≥ 2
+  · rw [if_pos c2] at h
+    obtain ⟨p, t1, h1, h⟩ := bind_ok h
+    obtain ⟨rfl, rfl⟩ := loadU64_ok h1
+    obtain ⟨_, t1, h1, h⟩ := bind_ok h
+    obtain ⟨-, hf, rfl⟩ := openStep_ok _ _ _ _ h1
+    obtain ⟨rfl, h3⟩ := third _ h
+    exact ⟨rfl, a1, a2, a3, a4, a5, fun _ => hf, h3⟩
+  · rw [if_neg c2] at h
+    obtain ⟨rfl, h3⟩ := third _ h
+    exact ⟨rfl, a1, a2, a3, a4, a5, fun h2' => absurd ((i2 _).mpr h2') c2, h3⟩
+
 /-- Everything an opening was checked for. (That the collection is Metaplex Core's, a collection,
 with the drop's authority as its update authority and, where no royalties were asked for, `Plain`, is
 not among these: the collection does not exist until the opening has had Core create it, and is looked
@@ -837,6 +894,14 @@ structure OpenChecked (s : SvmState) (a0 : AccountView) (progId ixPtr : Ptr) (ix
   those treasuries are the same address (`checkSplit`): the count at `ixTreasuries`, the shares at
   `ixShares`, the first treasury at `ixTreasury` and the other three from `ixTreasury2` -/
   split : SplitAt s (ixTreasuryKeys ixPtr) (ixPtr + ixShares) (ixPtr + ixTreasuries)
+  /-- and it sells in one to three phases (`checkPhases`): the first at its own start and price, and
+  the others at the starts and prices in its data at `ixPhase2` and `ixPhase3`, as many as the count at
+  `ixPhases` says; each starts after the one before, the stop, if there is one, after the last one's
+  start, and selling every NFT at any phase's price fits in 64 bits (`Math.PhasesValid`) -/
+  phases : Math.PhasesValid (s.readU8 (ixPtr + ixPhases)).toUInt64.toNat o.start.toNat
+    (s.readU64 (ixPtr + ixPhase2)).toNat (s.readU64 (ixPtr + ixPhase3)).toNat o.stop.toNat
+    o.cap.toNat o.price.toNat (s.readU64 (ixPtr + (ixPhase2 + 8))).toNat
+    (s.readU64 (ixPtr + (ixPhase3 + 8))).toNat
 
 theorem openChecks_ok (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (s s' : SvmState)
     (o : OpenArgs) (h : openChecks a0 progId ixPtr ixLen s = .ok o s') :
@@ -927,6 +992,9 @@ theorem openChecks_ok (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (
   obtain rfl := hst.symm
   obtain ⟨_, s1, h1, h⟩ := bind_ok h
   obtain ⟨rfl, hsplit⟩ := checkSplit_ok h1
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h
+  obtain ⟨hs1, p1, p2, p3, p4, p5, p6, p7⟩ := checkPhases_ok h1
+  subst s1
   obtain ⟨rfl, rfl⟩ := pure_ok' h
   simp only [Bool.and_eq_true, decide_eq_true_eq] at hfits hcfits
   have hn : ((s.readU8 (ixPtr + 2)).toUInt64).toNat ≤ 32 := UInt64.le_iff_toNat_le.mp hfits.1
@@ -941,7 +1009,8 @@ theorem openChecks_ok (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) (
     by simpa [Signed] using hsig, by simpa [Writable] using hw, hown ho, by simpa using hlen,
     by simpa using hm, by simpa [Signed] using hpsig, hsysk, hck hcb,
     rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, hn, hu, hcn, hcu, hcc, by simpa using hixlen,
-    hname, huri, hsome, hsale, hcapfits, hwindow, hsplit⟩⟩
+    hname, huri, hsome, hsale, hcapfits, hwindow, hsplit,
+    ⟨p1, p2, p3, p4, p5, hsale, p6, p7⟩⟩⟩
 
 /-! ## No two full entries hold one address
 

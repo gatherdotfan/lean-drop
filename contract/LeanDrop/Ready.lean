@@ -96,11 +96,13 @@ def claimChecks (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (ixLen : UI
   let d := AccountView.dataPtr c.drop
   let minted ← loadU64 d offMinted
   let cap ← loadU64 d offCap
-  let price ← loadU64 d offPrice
   let collected ← loadU64 d offCollected
+  let phases := (← loadU8 d offPhases).toUInt64
+  let (price, rootOff) ← if phases <= 1 then pure (← loadU64 d offPrice, offRoot) else phaseRule d phases
   let _ ← claimStep minted cap price collected
-  windowRule d
-  allowRule d (AccountView.keyPtr c.buyer) ixPtr ixLen
+  if phases <= 1 then
+    windowRule d
+  allowRule d (AccountView.keyPtr c.buyer) ixPtr ixLen rootOff
   let limit := (← loadU32 d offLimit).toUInt64
   let treasuries := (← loadU8 d offTreasuries).toUInt64
   let (_, _, last) ← walletRule c n progId limit (treasuries - 1)
@@ -147,9 +149,21 @@ one at each of those. -/
 def nfts (xs : List AccountView) : Nat :=
   xs.length + 1
 
-/-- The drop's price, in lamports. -/
+/-- The phase a claim at the time of `s` is in: 1 on a drop of one phase; on a drop of more, the last
+phase that has started by then (`phaseAt`), as `phaseRule` finds it. -/
+def phase (s : SvmState) (c : ClaimAccounts) : UInt64 :=
+  if (s.readU8 (AccountView.dataPtr c.drop + offPhases)).toUInt64 ≤ 1 then 1
+  else phaseAt (s.readU8 (AccountView.dataPtr c.drop + offPhases)).toUInt64
+    (s.readU64 (AccountView.dataPtr c.drop + offStart))
+    (s.readU64 (AccountView.dataPtr c.drop + offPhase2))
+    (s.readU64 (AccountView.dataPtr c.drop + offPhase3)) s.unixTimestamp
+
+/-- The price of each NFT, in lamports, for a claim at the time of `s`: its phase's. On a drop of one
+phase, the drop's price. -/
 def price (s : SvmState) (c : ClaimAccounts) : UInt64 :=
-  s.readU64 (AccountView.dataPtr c.drop + offPrice)
+  if phase s c = 3 then s.readU64 (AccountView.dataPtr c.drop + (offPhase3 + 8))
+  else if phase s c = 2 then s.readU64 (AccountView.dataPtr c.drop + (offPhase2 + 8))
+  else s.readU64 (AccountView.dataPtr c.drop + offPrice)
 
 /-- The share of the price, in whole percent, the drop records for its treasury `k`, counting from 0:
 the second, the third and the fourth are 1, 2 and 3. -/

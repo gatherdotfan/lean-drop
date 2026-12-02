@@ -630,7 +630,7 @@ sweep. The price is the one the drop records, and the shares and the lamports ar
 state the claim begins in. (`LeanDrop.VerifyFrame.payAndMint_unpaid_eq_mint`: such a claim's
 `payAndMint` is the minting alone.) -/
 def NoTransfer (s : SvmState) (c : ClaimAccounts) (sp : Splits) : Prop :=
-  paidAll s c sp (s.readU64 (AccountView.dataPtr c.drop + offPrice)) = 0 ∧
+  paidAll s c sp (VerifyWindow.priceNow s (AccountView.dataPtr c.drop)) = 0 ∧
     s.readU64 (c.asset + ABI.accLamportsOffset) = 0
 
 /-- **Each NFT a claim leaves, whatever Metaplex Core does.** On the machine a claim runs on
@@ -647,7 +647,7 @@ theorem claim_leaves_the_nfts (a0 : AccountView) (n : UInt64) (progId ixPtr : Pt
     (ixLen : UInt64) (s s' : SvmState) (h : claim a0 n progId ixPtr ixLen s = .ok () s') :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧ ∀ sp : Splits, SplitChecked s c sp →
       Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → ManySetting s c n →
-      (SystemModelled s ∨ (s.readU64 (AccountView.dataPtr c.drop + offPrice) = 0 ∧ NoSweep s c n)) →
+      (SystemModelled s ∨ (VerifyWindow.priceNow s (AccountView.dataPtr c.drop) = 0 ∧ NoSweep s c n)) →
       ∃ xs : List AccountView, xs.length = (n - fixedOf s c).toNat ∧ xs.length ≤ 4 ∧
         (xs ≠ [] → ExtrasChecked s c n xs) ∧
         ∀ (i : Nat) (hi : i < xs.length + 1),
@@ -674,7 +674,7 @@ theorem claim_leaves_the_nfts (a0 : AccountView) (n : UInt64) (progId ixPtr : Pt
   have hlt0 := c.auth.toNat_lt
   have hd := dataPtr_toNat (A := c.drop) (by omega)
   have hmt : (IsSystem t (AccountView.keyPtr c.sysProg) ∧ SystemModelled t) ∨
-      (s.readU64 (AccountView.dataPtr c.drop + offPrice) = 0 ∧
+      (VerifyWindow.priceNow s (AccountView.dataPtr c.drop) = 0 ∧
         t.readU64 (c.asset + ABI.accLamportsOffset) = 0) := by
     rcases hmod with hm | ⟨hp0, hz, -⟩
     · exact Or.inl ⟨isSystem_of_frame hc.system (by omega) fun y hy _ => hup y (by omega),
@@ -776,7 +776,7 @@ theorem claim_leaves_nfts_of_the_drop (a0 : AccountView) (n : UInt64) (progId ix
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧ c.buyer = a0 ∧ Signed s c.buyer ∧
       ∀ sp : Splits, SplitChecked s c sp →
       Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → ManySetting s c n →
-      (SystemModelled s ∨ (s.readU64 (AccountView.dataPtr c.drop + offPrice) = 0 ∧ NoSweep s c n)) →
+      (SystemModelled s ∨ (VerifyWindow.priceNow s (AccountView.dataPtr c.drop) = 0 ∧ NoSweep s c n)) →
       ∃ xs : List AccountView, xs.length = (n - fixedOf s c).toNat ∧ xs.length ≤ 4 ∧
         (xs ≠ [] → ExtrasChecked s c n xs) ∧
         ∀ (i : Nat) (hi : i < xs.length + 1),
@@ -824,7 +824,7 @@ theorem claim_leaves_the_nft (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧ ∀ sp : Splits, SplitChecked s c sp →
       (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) → ManySetting s c n →
         (SystemModelled s ∨ (n = fixedOf s c ∧ NoTransfer s c sp) ∨
-          (s.readU64 (AccountView.dataPtr c.drop + offPrice) = 0 ∧ NoSweep s c n)) →
+          (VerifyWindow.priceNow s (AccountView.dataPtr c.drop) = 0 ∧ NoSweep s c n)) →
         IsCore s' (AccountView.ownerPtr c.asset) ∧
         (s'.readU64 (c.asset + ABI.accDataLenOffset)).toNat
           = 75 + (nftName s (AccountView.dataPtr c.drop)).length
@@ -841,7 +841,7 @@ theorem claim_leaves_the_nft (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr
   refine ⟨c, hc, fun sp hsp hs hl hms hm3 => ?_⟩
   rcases (Classical.em (n = fixedOf s c)).symm with hone | hone
   · have hm' : SystemModelled s ∨
-        (s.readU64 (AccountView.dataPtr c.drop + offPrice) = 0 ∧ NoSweep s c n) := by
+        (VerifyWindow.priceNow s (AccountView.dataPtr c.drop) = 0 ∧ NoSweep s c n) := by
       rcases hm3 with hm | ⟨hn, -⟩ | hm
       · exact Or.inl hm
       · exact absurd hn hone
@@ -888,7 +888,7 @@ theorem claim_leaves_the_nft (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr
     · have hnone' : t.readU64 (c.asset + ABI.accLamportsOffset) = 0 := by
         rw [← hnone]
         exact lamports_congr (by omega) fun y hy _ => hup y (by omega)
-      have hfree' : paidAll t c sp (s.readU64 (AccountView.dataPtr c.drop + offPrice)) = 0 := by
+      have hfree' : paidAll t c sp (VerifyWindow.priceNow s (AccountView.dataPtr c.drop)) = 0 := by
         rw [(VerifyPayment.cuts_of_frame L hup _).2.2.2.2]; exact hfree
       rw [payAndMint_unpaid_eq_mint hfree' hnone'] at hpm
       exact ⟨t, hpm, Nat.le_refl _, by omega, fun x hx _ _ _ _ _ _ => hup x hx⟩
@@ -990,7 +990,7 @@ theorem claim_leaves_an_nft_of_the_drop (a0 : AccountView) (n : UInt64) (progId 
       ∀ sp : Splits, SplitChecked s c sp → (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) →
         ManySetting s c n →
         (SystemModelled s ∨ (n = fixedOf s c ∧ NoTransfer s c sp) ∨
-          (s.readU64 (AccountView.dataPtr c.drop + offPrice) = 0 ∧ NoSweep s c n)) →
+          (VerifyWindow.priceNow s (AccountView.dataPtr c.drop) = 0 ∧ NoSweep s c n)) →
         IsCore s' (AccountView.ownerPtr c.asset) ∧
         (s'.readU64 (c.asset + ABI.accDataLenOffset)).toNat
           = 75 + (nftName s (AccountView.dataPtr c.drop)).length

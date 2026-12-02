@@ -199,6 +199,7 @@ theorem openDrop_records_prefixes (a0 : AccountView) (progId ixPtr : Ptr) (ixLen
   -- the writes to the drop's account
   obtain ⟨_, c1, -, h⟩ := bind_ok h   -- the treasury's address
   obtain ⟨_, cs, -, h⟩ := bind_ok h   -- the other treasuries, their shares and how many
+  obtain ⟨_, cp, -, h⟩ := bind_ok h   -- the other phases and how many
   obtain ⟨_, c2, -, h⟩ := bind_ok h   -- the creator's
   obtain ⟨_, cr, -, h⟩ := bind_ok h   -- the root of the allowlist
   obtain ⟨_, c3, -, h⟩ := bind_ok h   -- the collection's
@@ -537,6 +538,7 @@ theorem openDrop_prefixes_are_text (a0 : AccountView) (progId ixPtr : Ptr) (ixLe
 
 /-! ## The split an opening records -/
 
+set_option maxHeartbeats 1000000 in
 /-- **An opening copies the treasuries and the split, and they stay copied.** An opening that goes
 through passed its checks, and in the state it ends in, the drop's account holds at `offTreasury` the
 32 bytes at `ixTreasury` of the instruction's data, and at `offTreasury2` (bytes 352 to 453 of its
@@ -555,7 +557,12 @@ theorem openDrop_records_treasuries (a0 : AccountView) (progId ixPtr : Ptr) (ixL
         s'.readBytes (AccountView.dataPtr o.drop + offTreasury) 32
           = s'.readBytes (ixPtr + ixTreasury) 32 ∧
         s'.readBytes (AccountView.dataPtr o.drop + offTreasury2) 101
-          = s'.readBytes (ixPtr + ixTreasury2) 101) := by
+          = s'.readBytes (ixPtr + ixTreasury2) 101 ∧
+        (ixPtr.toNat + 345 ≤ 2 ^ 64 →
+          (ixPtr.toNat + 345 ≤ (AccountView.dataPtr o.drop).toNat ∨
+            (AccountView.dataPtr o.drop).toNat + 560 ≤ ixPtr.toNat) →
+          s'.readBytes (AccountView.dataPtr o.drop + offPhase2) 97
+            = s'.readBytes (ixPtr + ixPhase2) 97)) := by
   unfold openDrop at h
   obtain ⟨o, s1, h1, h⟩ := bind_ok h
   obtain ⟨rfl, ho⟩ := openChecks_ok _ _ _ _ _ _ _ h1
@@ -595,6 +602,7 @@ theorem openDrop_records_treasuries (a0 : AccountView) (progId ixPtr : Ptr) (ixL
   -- the writes to the drop's account
   obtain ⟨_, c1, hc1, h⟩ := bind_ok h  -- the treasury's address
   obtain ⟨_, cs, hcs, h⟩ := bind_ok h  -- the other treasuries, their shares and how many
+  obtain ⟨_, cp, hcp, h⟩ := bind_ok h  -- the other phases and how many
   obtain ⟨_, c2, hc2, h⟩ := bind_ok h  -- the creator's
   obtain ⟨_, cr, hcr, h⟩ := bind_ok h  -- the root of the allowlist
   obtain ⟨_, c3, hc3, h⟩ := bind_ok h  -- the collection's
@@ -666,13 +674,22 @@ theorem openDrop_records_treasuries (a0 : AccountView) (progId ixPtr : Ptr) (ixL
       (by omega))).trans
     (storeU64_touch h (by show _ ≤ (d + 40).toNat; aw) (by show (d + 40).toNat + 8 ≤ _; aw)
       (by omega))
-  -- after the second copy: only bytes 0 to 48, 80 to 352 of the drop's data
-  have G : ∀ x : UInt64, (x.toNat < d.toNat ∨ (d.toNat + 48 ≤ x.toNat ∧ x.toNat < d.toNat + 80) ∨
-      d.toNat + 352 ≤ x.toNat) → s'.mem x = cs.mem x := fun x hx =>
+  have e456 : (d + offPhase2).toNat = d.toNat + 456 := by show (d + 456).toNat = _; aw
+  have e97 : (97 : UInt64).toNat = 97 := rfl
+  have MP := memcpy_touch hcp (by rw [e456, e97]; omega)
+  rw [e456, e97] at MP
+  -- after the third copy: only bytes 0 to 48, 80 to 352 of the drop's data
+  have G' : ∀ x : UInt64, (x.toNat < d.toNat ∨ (d.toNat + 48 ≤ x.toNat ∧ x.toNat < d.toNat + 80) ∨
+      d.toNat + 352 ≤ x.toNat) → s'.mem x = cp.mem x := fun x hx =>
     (L2.frame x (by omega)).trans <| (H2.frame x (by omega)).trans <| (L1.frame x (by omega)).trans <|
       (M2.frame x (by omega)).trans <| (M1.frame x (by omega)).trans <| (C3.frame x (by omega)).trans <|
       (CR.frame x (by omega)).trans (C2.frame x (by omega))
-  refine ⟨?_, ?_⟩
+  -- after the second: and bytes 456 to 553
+  have G : ∀ x : UInt64, (x.toNat < d.toNat ∨ (d.toNat + 48 ≤ x.toNat ∧ x.toNat < d.toNat + 80) ∨
+      (d.toNat + 352 ≤ x.toNat ∧ x.toNat < d.toNat + 456) ∨ d.toNat + 560 ≤ x.toNat) →
+      s'.mem x = cs.mem x := fun x hx =>
+    (G' x (by omega)).trans (MP.frame x (by omega))
+  refine ⟨?_, ?_, fun hix' hdis' => ?_⟩
   · calc s'.readBytes (d + offTreasury) 32
         = c1.readBytes (d + offTreasury) 32 :=
           readBytes_eq_of_mem_eq (by omega) fun x x1 x2 =>
@@ -688,6 +705,20 @@ theorem openDrop_records_treasuries (a0 : AccountView) (progId ixPtr : Ptr) (ixL
       _ = s'.readBytes (ixPtr + ixTreasury2) 101 :=
           (readBytes_eq_of_mem_eq (by omega) fun x x1 x2 =>
             (G x (by omega)).trans (wf x (by omega))).symm
+  · have i248 : (ixPtr + ixPhase2).toNat = ixPtr.toNat + 248 := by
+      show (ixPtr + 248).toNat = _; aw
+    have WP := VerifyNames.memcpy_ok hcp (by rw [e456, e97]; omega) (by rw [i248, e97]; omega)
+      (by rw [e456, i248, e97]; omega)
+    have wpb := WP.bytes
+    have wpf := WP.frame
+    rw [readBytes_length, e97] at wpb wpf
+    calc s'.readBytes (d + offPhase2) 97
+        = cp.readBytes (d + offPhase2) 97 :=
+          readBytes_eq_of_mem_eq (by omega) fun x x1 x2 => G' x (by omega)
+      _ = cs.readBytes (ixPtr + ixPhase2) 97 := wpb
+      _ = s'.readBytes (ixPtr + ixPhase2) 97 :=
+          (readBytes_eq_of_mem_eq (by omega) fun x x1 x2 =>
+            (G' x (by omega)).trans (wpf x (by omega))).symm
 
 /-- **The keys at two lists of addresses, read in two states, are the same lists**, and the second
 list has no two the same: then neither has the first. -/
@@ -735,7 +766,7 @@ theorem openDrop_records_a_split (a0 : AccountView) (progId ixPtr : Ptr) (ixLen 
   have b4 := follows_bounds ho.sysProg.1 ho.payer.2 (by omega)
   have b5 := follows_bounds ho.coreProg.1 ho.sysProg.2 (by omega)
   have hd := dataPtr_toNat (A := o.drop) (by omega)
-  obtain ⟨r1, r2⟩ := hrec (by omega) (by omega) (Or.inr (by omega))
+  obtain ⟨r1, r2, -⟩ := hrec (by omega) (by omega) (Or.inr (by omega))
   have i48 : (ixPtr + ixTreasury).toNat = ixPtr.toNat + 48 := by show (ixPtr + 48).toNat = _; aw
   have i144 : (ixPtr + ixTreasury2).toNat = ixPtr.toNat + 144 := by
     show (ixPtr + 144).toNat = _; aw
@@ -810,6 +841,93 @@ theorem openDrop_records_a_split (a0 : AccountView) (progId ixPtr : Ptr) (ixLen 
     exact hsp.split
   · rw [hc]
     exact apart_of_bytes _ hmap hsp.apart
+
+/-- **An opening leaves phases a drop can sell in.** On the machine an opening runs on (what
+`openDrop_keeps_its_data` assumes, and no more), an opening that goes through leaves the drop's
+account with phases as its checks require (`LeanDrop.VerifyHistory.PhasesValid`): one to three,
+each starting after the one before, the stop (if any) after the last one's start, and each one's
+price times the cap fitting in 64 bits.
+
+They are the phases the opening checked (`OpenChecked.phases`): it checked them in the instruction's
+data before its two calls, copied them from there after (`openDrop_records_treasuries`), and the
+instruction's data was the same then (`openDrop_keeps_its_data`); the first phase's start and price,
+the stop and the cap it wrote itself (`LeanDrop.VerifyWrites.openDrop_ok`). Over the drop's life
+they do not change (`LeanDrop.VerifyHistory.History.terms`). -/
+theorem openDrop_records_valid_phases (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64)
+    (s s' : SvmState) (h : openDrop a0 progId ixPtr ixLen s = .ok () s') :
+    ∃ o : OpenArgs, OpenChecked s a0 progId ixPtr ixLen o ∧
+      (OpenSetting s o ixPtr → OpenCallSetting s o ixPtr → SystemModelled s →
+        o.coreProg.toNat + 88 + lenOf s o.coreProg + 10240 ≤ ixPtr.toNat →
+        PhasesValid (s'.readBytes (AccountView.dataPtr o.drop) 560)) := by
+  obtain ⟨o, ho, hkeep⟩ := openDrop_keeps_its_data a0 progId ixPtr ixLen s s' h
+  obtain ⟨o1, ho1, hrec⟩ := openDrop_records_treasuries a0 progId ixPtr ixLen s s' h
+  obtain rfl := openChecked_unique ho ho1
+  obtain ⟨o2, ho2, hw⟩ := openDrop_ok a0 progId ixPtr ixLen s s' h
+  obtain rfl := openChecked_unique ho ho2
+  refine ⟨o, ho, fun hs hcs hsys hafter => ?_⟩
+  have hkeep := hkeep hs hcs hsys hafter
+  have z1 := hs.sizes o.collection (by simp)
+  have z0 : lenOf s o.drop = 560 := by rw [ho.size]; rfl
+  have hlow := hs.low
+  have hdl := hs.data_low
+  have b1 := follows_bounds ho.collection.1 ho.drop.2 (by omega)
+  have z2 := hs.sizes o.authority (by simp)
+  have z3 := hs.sizes o.payer (by simp)
+  have z4 := hcs.sys_size
+  have b2 := follows_bounds ho.authority.1 ho.collection.2 (by omega)
+  have b3 := follows_bounds ho.payer.1 ho.authority.2 (by omega)
+  have b4 := follows_bounds ho.sysProg.1 ho.payer.2 (by omega)
+  have b5 := follows_bounds ho.coreProg.1 ho.sysProg.2 (by omega)
+  have hd := dataPtr_toNat (A := o.drop) (by omega)
+  obtain ⟨-, -, r3⟩ := hrec (by omega) (by omega) (Or.inr (by omega))
+  have r3 := r3 (by omega) (Or.inr (by omega))
+  obtain ⟨-, hcap, hprice, -, -, -, hstart, hstop⟩ := hw (by omega)
+  have i248 : (ixPtr + ixPhase2).toNat = ixPtr.toNat + 248 := by show (ixPtr + 248).toNat = _; aw
+  -- in the end the instruction's data is as it began
+  have kx : s'.readBytes (ixPtr + ixPhase2) 97 = s.readBytes (ixPtr + ixPhase2) 97 :=
+    readBytes_eq_of_mem_eq (by omega) fun x x1 _ => hkeep x (by omega)
+  rw [kx] at r3
+  have hv := ho.phases
+  generalize AccountView.dataPtr o.drop = d at *
+  -- the 97 bytes, as words and a byte
+  have q : ∀ off : Nat, off + 8 ≤ 97 →
+      (s'.readU64 (d + offPhase2 + UInt64.ofNat off)).toNat
+        = (s.readU64 (ixPtr + ixPhase2 + UInt64.ofNat off)).toNat := by
+    intro off hoff
+    rw [← u64At_readBytes s' _ 97 off hoff, ← u64At_readBytes s _ 97 off hoff, r3]
+  have q96 : (s'.mem (d + offPhase2 + UInt64.ofNat 96)).toNat
+      = (s.mem (ixPtr + ixPhase2 + UInt64.ofNat 96)).toNat := by
+    rw [← byteAt_readBytes s' _ 97 96 (by omega), ← byteAt_readBytes s _ 97 96 (by omega), r3]
+  have a0' : ∀ x : UInt64, x + UInt64.ofNat 0 = x := fun x => UInt64.add_zero x
+  have q0 := q 0 (by omega)
+  have q8 := q 8 (by omega)
+  have q48 := q 48 (by omega)
+  have q56 := q 56 (by omega)
+  rw [a0', a0'] at q0
+  rw [UInt64.add_assoc, UInt64.add_assoc] at q8 q48 q56 q96
+  unfold PhasesValid phases start stop start2 start3 cap price price2 price3
+  rw [byteAt_readBytes s' d 560 552 (by omega), u64At_readBytes s' d 560 272 (by omega),
+    u64At_readBytes s' d 560 280 (by omega), u64At_readBytes s' d 560 456 (by omega),
+    u64At_readBytes s' d 560 504 (by omega), u64At_readBytes s' d 560 16 (by omega),
+    u64At_readBytes s' d 560 24 (by omega), u64At_readBytes s' d 560 464 (by omega),
+    u64At_readBytes s' d 560 512 (by omega)]
+  have e552 : d + UInt64.ofNat 552 = d + (offPhase2 + UInt64.ofNat 96) := rfl
+  have e456 : d + UInt64.ofNat 456 = d + offPhase2 := rfl
+  have e504 : d + UInt64.ofNat 504 = d + (offPhase2 + UInt64.ofNat 48) := rfl
+  have e464 : d + UInt64.ofNat 464 = d + (offPhase2 + UInt64.ofNat 8) := rfl
+  have e512 : d + UInt64.ofNat 512 = d + (offPhase2 + UInt64.ofNat 56) := rfl
+  have e272 : d + UInt64.ofNat 272 = d + offStart := rfl
+  have e280 : d + UInt64.ofNat 280 = d + offStop := rfl
+  have e16 : d + UInt64.ofNat 16 = d + offCap := rfl
+  have e24 : d + UInt64.ofNat 24 = d + offPrice := rfl
+  rw [e552, e456, e504, e464, e512, e272, e280, e16, e24, q96, q0, q48, q8, q56, hstart, hstop,
+    hcap, hprice]
+  have f96 : ixPtr + (ixPhase2 + UInt64.ofNat 96) = ixPtr + ixPhases := rfl
+  have f48 : ixPtr + (ixPhase2 + UInt64.ofNat 48) = ixPtr + ixPhase3 := rfl
+  have f8 : ixPtr + (ixPhase2 + UInt64.ofNat 8) = ixPtr + (ixPhase2 + 8) := rfl
+  have f56 : ixPtr + (ixPhase2 + UInt64.ofNat 56) = ixPtr + (ixPhase3 + 8) := rfl
+  rw [f96, f48, f8, f56]
+  exact hv
 
 /-! ## Over a drop's whole life -/
 

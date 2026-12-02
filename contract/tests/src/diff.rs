@@ -275,6 +275,13 @@ impl World {
             }
             // each has one of the wallets as its creator, but for one that has none
             d.creator = if i == 5 { Address::default() } else { wallets[i % 5] };
+            // three sell in phases: with a list in a later phase, a free one, a dearer one
+            d.phases = match i {
+                2 => vec![(NOON + 49, 2_000_000, vec![])],
+                9 => vec![(NOON + 10, 3, wallets[2..4].to_vec()), (NOON + 50, 9, vec![])],
+                12 => vec![(NOON, SOL / 1000, wallets[..2].to_vec())],
+                _ => vec![],
+            };
             // and three have a list: of some of the wallets, of one, and of many others besides
             d.list = match i {
                 3 => wallets[..3].to_vec(),
@@ -418,8 +425,28 @@ impl World {
                 _ => others[0].1 = 100,
             }
         }
+        // phases: most often one; a second, or a third, that start in order; and now and then ones that
+        // do not (at or before the one before, or at or past the stop), or a price that does not fit
+        let p = [0, 0, 0, 1, 2][rng.below(5) as usize];
+        let mut at = start;
+        let mut phases = vec![];
+        for _ in 0..p {
+            at = at.saturating_add([1, 10, 60][rng.below(3) as usize]);
+            let price = [0, 3, 1_000_000][rng.below(3) as usize];
+            let list = if rng.below(3) == 0 { self.wallets[..1 + rng.below(3) as usize].to_vec() } else { vec![] };
+            phases.push((at, price, list));
+        }
+        if p > 0 && odd(rng) {
+            match rng.below(4) {
+                0 => phases[0].0 = start,
+                1 => phases[p - 1].0 = if stop > 0 { stop } else { 0 },
+                2 => phases[0].1 = u64::MAX,
+                _ => phases[0].0 = start.wrapping_sub(1),
+            }
+        }
         let d = super::Drop {
             key: key.pubkey(),
+            phases,
             auth: if odd(rng) { self.pick(rng) } else { auth },
             bump: if odd(rng) { rng.below(256) as u8 } else { bump },
             treasury,

@@ -38,14 +38,17 @@ Drop account (560 bytes, owned by the program; created by whoever opens the drop
     [352..448] the second, third and fourth treasuries, if there are that many
     [448..452] each treasury's share of the price, in whole percent (they add up to 100)
     [452]      how many treasuries (1 to 4)
-    [453..560] not used yet (kept for phases)
+    [456..504] the second phase: when it starts (8), its price (8), its allowlist's root (32)
+    [504..552] the third phase, the same
+    [552]      how many phases (1 to 3); the first is the start, price and root above
 
     0 OpenDrop   [0, bump, nameLen u8, uriLen u8, cap u64, price u64, perWallet u32, start u64,
                   stop u64, collection bump u8, collection name length u8, collection URI length u8,
                   royalty creators u8, royalty u16 (hundredths of a percent), 2 unused,
                   treasury (32 bytes), creator (32 bytes), allowlist root (32 bytes),
                   the second to fourth treasuries (32 bytes each), the four shares (u8 each),
-                  how many treasuries (u8), 107 bytes not used yet,
+                  how many treasuries (u8), 3 unused, the second and third phases (start u64,
+                  price u64, root 32 bytes, each), how many phases (u8), 7 unused,
                   name…, uri…, collection name…, collection URI…, creators (address, percent u8)…]
                  drop (W,S), collection (W), authority, payer (W,S),
                  system program, Metaplex Core program
@@ -59,6 +62,11 @@ Drop account (560 bytes, owned by the program; created by whoever opens the drop
     2 HandBack   [2]
                  creator (W,S), drop (W), authority, collection (W),
                  system program, Metaplex Core program
+
+A drop sells in one to three phases. The first is the drop's start, price and allowlist; each other
+phase starts later, with a price and an allowlist of its own (zeros: anyone), and runs until the next
+starts; the drop's stop closes the last. A claim pays the price of the phase it is made in, and only
+that phase's allowlist is asked.
 
 A claim's price is split among the drop's treasuries by their shares: each but the first gets its share
 of the price, rounded down, and the first gets the rest, so that together they get exactly the price
@@ -179,6 +187,11 @@ abbrev offTreasury4  : UInt64 := 416
 abbrev offShares     : UInt64 := 448
 /-- How many treasuries the drop has, 1 to 4. -/
 abbrev offTreasuries : UInt64 := 452
+/-- The second and third phases: each its start (8 bytes), its price (8) and its allowlist's root (32). -/
+abbrev offPhase2     : UInt64 := 456
+abbrev offPhase3     : UInt64 := 504
+/-- How many phases the drop has, 1 to 3. -/
+abbrev offPhases     : UInt64 := 552
 abbrev dropSize      : UInt64 := 560
 /-- A receipt: how many NFTs of a drop a wallet has claimed. -/
 abbrev receiptSize   : UInt64 := 8
@@ -214,12 +227,19 @@ how many treasuries there are. These 101 bytes are copied as they are to the dro
 abbrev ixTreasury2   : UInt64 := 144
 abbrev ixShares      : UInt64 := 240
 abbrev ixTreasuries  : UInt64 := 244
-/-- The length of an opening's data before its strings. Bytes 245 to 352 are not used yet. -/
+/-- The second and third phases, 48 bytes each as in the drop, and how many phases there are. These 97
+bytes are copied as they are to the drop, at `offPhase2`. -/
+abbrev ixPhase2      : UInt64 := 248
+abbrev ixPhase3      : UInt64 := 296
+abbrev ixPhases      : UInt64 := 344
+/-- The length of an opening's data before its strings. -/
 abbrev ixHeader      : UInt64 := 352
 /-- The most treasuries a drop can split its price among. -/
 abbrev maxTreasuries : UInt64 := 4
 /-- The most NFTs one claim can mint. -/
 abbrev maxPerClaim : UInt64 := 5
+/-- The most phases a drop can sell in. -/
+abbrev maxPhases : UInt64 := 3
 
 /-- A claim on a drop that has minted its cap: custom error 6001, a number neither the system program
 nor Metaplex Core uses, whose own errors a failed claim can also end with. -/
@@ -420,6 +440,23 @@ def splitStep (count s1 s2 s3 s4 : UInt64) : SolanaM Unit := do
   SolanaM.require (s1 >= 1 && (s2 >= 1) == (count >= 2) && (s3 >= 1) == (count >= 3) && (s4 >= 1) == (count >= 4))
     Err.invalidArgument
   SolanaM.require (s1 + s2 + s3 + s4 == 100) Err.invalidArgument
+
+/-- The phases a drop may open with: one to three, each after the one before (the first's start may
+be 0, for at once), and all of them before the drop's stop if it has one, so that every phase has some
+time to be claimed in. Refused otherwise. -/
+def phaseStep (count start s2 s3 stop : UInt64) : SolanaM Unit := do
+  SolanaM.require (count >= 1 && count <= maxPhases) Err.invalidArgument
+  SolanaM.require (count < 2 || s2 > start) Err.invalidArgument
+  SolanaM.require (count < 3 || s3 > s2) Err.invalidArgument
+  let last := if count >= 3 then s3 else if count >= 2 then s2 else start
+  SolanaM.require (stop == 0 || stop > last) Err.invalidArgument
+
+/-- Which phase a claim at time `now` is in, on a drop of `count` phases starting at `start`, `s2` and
+`s3`: 1, 2 or 3, the last that has started. -/
+def phaseAt (count start s2 s3 now : UInt64) : UInt64 :=
+  if count >= 3 && now >= s3 then 3
+  else if count >= 2 && now >= s2 then 2
+  else 1
 
 /-- The times a drop may open with: if it stops at all, it starts before it stops, so that there is
 some time at which it can be claimed from. -/
@@ -716,6 +753,19 @@ are the same address, so that no wallet is given two shares. -/
   if count >= 4 then
     SolanaM.require (!(← pubkeyEq t1 t4) && !(← pubkeyEq t2 t4) && !(← pubkeyEq t3 t4)) Err.invalidArgument
 
+/-- That an opening's phases are in order and before its stop (`phaseStep`), and that selling every NFT
+at any phase's price fits in 64 bits, as for the first (`openStep`), so that what the drop counts as
+collected can never overflow, whatever phase each NFT is sold in. -/
+@[noinline] def checkPhases (ixPtr : Ptr) (cap start stop : UInt64) : SolanaM Unit := do
+  let count := (← loadU8 ixPtr ixPhases).toUInt64
+  let s2 ← loadU64 ixPtr ixPhase2
+  let s3 ← loadU64 ixPtr ixPhase3
+  phaseStep count start s2 s3 stop
+  if count >= 2 then
+    openStep cap (← loadU64 ixPtr (ixPhase2 + 8))
+  if count >= 3 then
+    openStep cap (← loadU64 ixPtr (ixPhase3 + 8))
+
 /-- What an opening was given, once checked. -/
 structure OpenArgs where
   drop : AccountView
@@ -775,6 +825,7 @@ structure OpenArgs where
   openStep cap price
   openWindow start stop
   checkSplit ixPtr
+  checkPhases ixPtr cap start stop
   return ⟨drop, collection, authority, payer, sysProg, coreProg,
     nameLen, uriLen, cap, price, limit, start, stop, collNameLen, collUriLen, creators⟩
 
@@ -825,6 +876,8 @@ structure OpenArgs where
   pubkeyCopy (d + offTreasury) (ixPtr + ixTreasury)
   -- the other treasuries, their shares and how many there are, as they were given
   memcpy (d + offTreasury2) (ixPtr + ixTreasury2) 101
+  -- and the other phases and how many there are
+  memcpy (d + offPhase2) (ixPtr + ixPhase2) 97
   pubkeyCopy (d + offCreator) (ixPtr + ixCreator)
   pubkeyCopy (d + offRoot) (ixPtr + ixRoot)
   pubkeyCopy (d + offCollection) (AccountView.keyPtr o.collection)
@@ -1139,6 +1192,26 @@ lamports there does not stop a claim; it gives them to the buyer. -/
     let now ← loadU64 clock 32
     windowStep start stop now
 
+/-- The phase a claim is made in, on a drop of more than one, by Solana's clock, and so its price and
+where its allowlist's root is in the drop. The clock is always read: before the first phase's start a
+claim is refused as not started, and at or after the stop as stopped (`windowStep`); otherwise it is in
+the last phase that has started (`phaseAt`). -/
+@[noinline] def phaseRule (d : Ptr) (count : UInt64) : SolanaM (UInt64 × UInt64) := do
+  let start ← loadU64 d offStart
+  let stop ← loadU64 d offStop
+  let clock ← stackAlloc 40
+  let rc ← getClock clock
+  SolanaM.require (rc == 0) Err.unsupportedSysvar
+  let now ← loadU64 clock 32
+  windowStep start stop now
+  let phase := phaseAt count start (← loadU64 d offPhase2) (← loadU64 d offPhase3) now
+  if phase == 3 then
+    return (← loadU64 d (offPhase3 + 8), offPhase3 + 16)
+  else if phase == 2 then
+    return (← loadU64 d (offPhase2 + 8), offPhase2 + 16)
+  else
+    return (← loadU64 d offPrice, offRoot)
+
 /-- Up a Merkle tree from the hash at `buf + 8`, by the `fuel` hashes at `sib`, 32 bytes each: at each
 level the hash becomes the SHA-256 of a one byte, itself and the next of those hashes, in the order the
 lowest bit of `path` says (0: itself first), and `path` moves on by a bit.
@@ -1178,11 +1251,11 @@ with the instruction data at `ixPtr`, `ixLen` bytes of it. A drop with no allowl
 asks nothing. On one with an allowlist the data is `[1, path u32, proof…]`, the proof being at most
 `maxProof` hashes of 32 bytes, and going up from the buyer's leaf by that proof must give the drop's
 root (`merkleUp`); a leaf is the SHA-256 of a zero byte and the wallet's address. -/
-@[noinline] def allowRule (d buyerKey ixPtr : Ptr) (ixLen : UInt64) : SolanaM Unit := do
-  let r0 ← loadU64 d offRoot
-  let r1 ← loadU64 d (offRoot + 8)
-  let r2 ← loadU64 d (offRoot + 16)
-  let r3 ← loadU64 d (offRoot + 24)
+@[noinline] def allowRule (d buyerKey ixPtr : Ptr) (ixLen rootOff : UInt64) : SolanaM Unit := do
+  let r0 ← loadU64 d rootOff
+  let r1 ← loadU64 d (rootOff + 8)
+  let r2 ← loadU64 d (rootOff + 16)
+  let r3 ← loadU64 d (rootOff + 24)
   if r0 != 0 || r1 != 0 || r2 != 0 || r3 != 0 then
     SolanaM.require (ixLen >= 5) Err.invalidInstructionData
     let k := (ixLen - 5) / 32
@@ -1202,7 +1275,7 @@ root (`merkleUp`); a leaf is the SHA-256 of a zero byte and the wallet's address
     storeU8 buf 0 1
     storeU64 slices 40 32
     merkleUp buf (ixPtr + 5) path k
-    SolanaM.require (← pubkeyEq (buf + 8) (d + offRoot)) errNotAllowed
+    SolanaM.require (← pubkeyEq (buf + 8) (d + rootOff)) errNotAllowed
 
 /-- The drop's rule on how many one wallet may claim, applied to a claim given `n` accounts: where to
 write the wallet's new count, and that count. On a drop with no such rule the claim has its eight
@@ -1281,14 +1354,17 @@ structure Extras where
   let d := AccountView.dataPtr c.drop
   let minted ← loadU64 d offMinted
   let cap ← loadU64 d offCap
-  let price ← loadU64 d offPrice
   let collected ← loadU64 d offCollected
+  -- the phase the claim is in, on a drop of more than one, and so its price and allowlist (phaseRule)
+  let phases := (← loadU8 d offPhases).toUInt64
+  let (price, rootOff) ← if phases <= 1 then pure (← loadU64 d offPrice, offRoot) else phaseRule d phases
   -- which NFT this is, and the counts after (claimStep)
   let (number, newCollected) ← claimStep minted cap price collected
-  -- the time, if the drop has a start or a stop (windowRule)
-  windowRule d
-  -- whether the buyer is on the drop's allowlist, if it has one (allowRule)
-  allowRule d (AccountView.keyPtr c.buyer) ixPtr ixLen
+  -- the time, if the drop has one phase and a start or a stop (windowRule)
+  if phases <= 1 then
+    windowRule d
+  -- whether the buyer is on the phase's allowlist, if it has one (allowRule)
+  allowRule d (AccountView.keyPtr c.buyer) ixPtr ixLen rootOff
   -- the wallet's own count, if the drop limits it (walletRule)
   let limit := (← loadU32 d offLimit).toUInt64
   let treasuries := (← loadU8 d offTreasuries).toUInt64

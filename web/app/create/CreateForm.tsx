@@ -12,7 +12,7 @@ import { explain, rentFor, requireBalance } from '@/lib/chain';
 import { PROGRAM } from '@/lib/config';
 import { lamportsFromSol, secondsFromLocal, sol, utf8Length } from '@/lib/format';
 import { type Picture, fitPicture } from '@/lib/image';
-import { DROP_SIZE, MAX_CAP, MAX_COLLECTION_NAME, MAX_NAME_PREFIX, MAX_TREASURIES, openDropInstructions, programError, shareOf } from '@/lib/lean-drop';
+import { DROP_SIZE, MAX_CAP, MAX_COLLECTION_NAME, MAX_NAME_PREFIX, MAX_PHASES, MAX_TREASURIES, openDropInstructions, programError, shareOf } from '@/lib/lean-drop';
 import { dropMetadata, makeUploader, uriPrefixFor } from '@/lib/storage';
 
 const STEPS = [
@@ -44,6 +44,8 @@ export function CreateForm() {
   const [limitsOpen, setLimitsOpen] = useState(false);
   const [split, setSplit] = useState<{ address: string; share: string }[]>([]);
   const [splitOpen, setSplitOpen] = useState(false);
+  const [phases, setPhases] = useState<{ start: string; price: string }[]>([]);
+  const [phasesOpen, setPhasesOpen] = useState(false);
   const [dragging, setDragging] = useState(false);
 
   const preview = useMemo(() => (picture ? URL.createObjectURL(picture.blob) : undefined), [picture]);
@@ -63,6 +65,7 @@ export function CreateForm() {
     dates: start && stop && secondsFromLocal(start) >= secondsFromLocal(stop) ? 'The drop has to start before it ends.' : '',
     picture: picture ? '' : 'Choose a picture.',
     split: splitProblem(),
+    phases: phasesProblem(),
   };
   const ready = Object.values(problems).every((p) => !p);
   const working = step >= 0;
@@ -84,6 +87,20 @@ export function CreateForm() {
       if (!/^\d+$/.test(row.share) || Number(row.share) < 1) return 'Each share is a whole percent, at least 1.';
     }
     if (split.reduce((n, r) => n + (Number(r.share) || 0), 0) > 99) return 'Leave yourself at least 1 percent.';
+    return '';
+  }
+
+  // the later phases: each with a start after the one before (and before the drop ends), and a price
+  function phasesProblem(): string {
+    let last = secondsFromLocal(start);
+    for (const phase of phases) {
+      if (!phase.start) return 'Each phase needs the time it starts.';
+      const at = secondsFromLocal(phase.start);
+      if (at <= last) return phases.length > 1 || start ? 'Each phase has to start after the one before.' : 'Each phase has to start after the drop does.';
+      if (lamportsFromSol(phase.price) === undefined) return 'Each phase’s price is an amount of SOL, such as 0.05, or 0.';
+      last = at;
+    }
+    if (phases.length > 0 && stop && secondsFromLocal(stop) <= last) return 'The drop has to end after its last phase starts.';
     return '';
   }
 
@@ -126,6 +143,7 @@ export function CreateForm() {
         perWallet: perWallet ? Number(perWallet) : 0,
         start: secondsFromLocal(start),
         stop: secondsFromLocal(stop),
+        phases: phases.map((phase) => ({ start: secondsFromLocal(phase.start), price: lamportsFromSol(phase.price)! })),
         namePrefix,
         uriPrefix: uriPrefixFor(metadata),
         collectionName: name.trim(),
@@ -304,6 +322,50 @@ export function CreateForm() {
 
         <details
           className="panel more"
+          open={phasesOpen || phases.length > 0 || !!problems.phases}
+          onToggle={(e) => setPhasesOpen((e.currentTarget as HTMLDetailsElement).open)}
+        >
+          <summary>
+            <span>
+              <h2>Sell in phases, if you want</h2>
+              <span className="hint">{phases.length ? `${phases.length + 1} phases` : 'Up to two later phases, each at its own price'}</span>
+            </span>
+            <Chevron />
+          </summary>
+          <div className="more-body stack" style={{ '--gap': '1.2rem' } as React.CSSProperties}>
+            <p className="muted" style={{ fontSize: '0.95rem' }}>
+              The first phase sells at the price above, from the drop’s start. Each later phase begins at its time, at
+              its own price, and lasts until the next begins or the drop ends. Phases cannot be changed after the drop is created.
+            </p>
+            {phases.map((phase, i) => (
+              <div className="pair" key={i}>
+                <label className="field">
+                  <span>Phase {i + 2} starts</span>
+                  <input type="datetime-local" value={phase.start} disabled={working}
+                    onChange={(e) => setPhases(phases.map((p, j) => (j === i ? { ...p, start: e.target.value } : p)))} />
+                </label>
+                <div className="field">
+                  <label>
+                    <span className="label">Its price of one</span>
+                    <span className="with-unit">
+                      <input type="text" inputMode="decimal" value={phase.price} disabled={working}
+                        onChange={(e) => setPhases(phases.map((p, j) => (j === i ? { ...p, price: e.target.value } : p)))} />
+                      <em>SOL</em>
+                    </span>
+                  </label>
+                  <small><button type="button" className="linkish" disabled={working} onClick={() => setPhases(phases.filter((_, j) => j !== i))}>Remove this phase</button></small>
+                </div>
+              </div>
+            ))}
+            {phases.length < MAX_PHASES - 1 && (
+              <p><button type="button" className="button small quiet" disabled={working} onClick={() => setPhases([...phases, { start: '', price: price }])}>Add a phase</button></p>
+            )}
+            {problems.phases && <p className="problem">{problems.phases}</p>}
+          </div>
+        </details>
+
+        <details
+          className="panel more"
           open={limitsOpen || !!problems.perWallet || !!problems.dates}
           onToggle={(e) => setLimitsOpen((e.currentTarget as HTMLDetailsElement).open)}
         >
@@ -340,7 +402,11 @@ export function CreateForm() {
       <div className="create-submit stack" style={{ '--gap': '1rem' } as React.CSSProperties}>
         {!problems.supply && lamports !== undefined && (
           <p className="summary">
-            {lamports === 0n ? (
+            {phases.length > 0 && !problems.phases ? (
+              <><b>{BigInt(supply).toLocaleString('en')}</b> NFTs in {phases.length + 1} phases: {[lamports, ...phases.map((p) => lamportsFromSol(p.price)!)].map((l, i) => (
+                <span key={i}>{i > 0 && (i === phases.length ? ', then ' : ', ')}<b>{l === 0n ? 'free' : `${sol(l)} SOL`}</b></span>
+              ))}{split.length > 0 && !problems.split ? `, split ${yourShare}% to you` : ''}.</>
+            ) : lamports === 0n ? (
               <><b>{BigInt(supply).toLocaleString('en')}</b> free NFTs, numbered from 1.</>
             ) : (
               split.length > 0 && !problems.split ? (
@@ -374,7 +440,7 @@ export function CreateForm() {
           <div className="stack" style={{ '--gap': '0.85rem' } as React.CSSProperties}>
             <button className="button big wide" type="submit" disabled={!connected || !ready}>Create the drop</button>
             {!connected && <p className="muted" style={{ fontSize: '0.95rem' }}>Connect a wallet to create a drop. It pays a small devnet fee and receives the price of every mint.</p>}
-            {connected && !ready && <p className="muted" style={{ fontSize: '0.95rem' }}>Still needed: {[problems.picture && 'a picture', problems.name && 'a name', (problems.supply || problems.price) && 'a valid number and price', problems.split && 'a valid split', (problems.perWallet || problems.dates) && 'valid limits'].filter(Boolean).join(', ')}.</p>}
+            {connected && !ready && <p className="muted" style={{ fontSize: '0.95rem' }}>Still needed: {[problems.picture && 'a picture', problems.name && 'a name', (problems.supply || problems.price) && 'a valid number and price', problems.split && 'a valid split', problems.phases && 'valid phases', (problems.perWallet || problems.dates) && 'valid limits'].filter(Boolean).join(', ')}.</p>}
             {failure && <p className="note bad" role="alert"><Alert /> <span>The drop was not created. {failure}</span></p>}
           </div>
         )}

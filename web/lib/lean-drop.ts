@@ -34,6 +34,8 @@ export const DROP_SIZE = 560n;
 export const MAX_TREASURIES = 4;
 /** The most NFTs one claim mints. */
 export const MAX_PER_CLAIM = 5;
+/** The most phases a drop sells in. */
+export const MAX_PHASES = 3;
 /** A wallet's receipt on a drop with a limit per wallet: 8 bytes, owned by the program. */
 export const RECEIPT_SIZE = 8n;
 /** The longest prefixes a drop takes, in bytes of UTF-8. */
@@ -114,8 +116,11 @@ export type OpenDropInput = {
   creator?: Address;
   /** How many NFTs the drop will ever mint: 1 to 4,294,967,295. */
   cap: bigint;
-  /** The price of one, in lamports. */
+  /** The price of one, in lamports: in the first phase, if the drop sells in phases. */
   price: bigint;
+  /** Up to two later phases, each from its start (after the one before) at its own price, until the
+   * next starts or the drop stops. Left out: one phase, at one price, from the start to the stop. */
+  phases?: { start: bigint; price: bigint }[];
   /** How many one wallet may claim; 0 or left out: as many as it likes. */
   perWallet?: number;
   /** When claims start and stop, in seconds since 1970; 0 or left out: at once, never. */
@@ -126,7 +131,7 @@ export type OpenDropInput = {
   uriPrefix: string;
   collectionName: string;
   collectionUri: string;
-  /** Lamports for the drop's account: the rent-exempt minimum for 352 bytes. */
+  /** Lamports for the drop's account: the rent-exempt minimum for 560 bytes. */
   dropRent: bigint;
 };
 
@@ -147,6 +152,15 @@ export async function openDropInstructions(input: OpenDropInput): Promise<Instru
   const start = input.start ?? 0n;
   const stop = input.stop ?? 0n;
   if (stop !== 0n && start >= stop) throw new Error('a drop that stops must start before it stops');
+  const phases = input.phases ?? [];
+  if (phases.length > MAX_PHASES - 1) throw new Error(`a drop sells in at most ${MAX_PHASES} phases`);
+  let last = start;
+  for (const phase of phases) {
+    if (phase.start <= last) throw new Error('each phase starts after the one before');
+    if (phase.price < 0n || (phase.price !== 0n && input.cap > (2n ** 64n - 1n) / phase.price)) throw new Error('a phase’s price times the supply must fit in 64 bits');
+    last = phase.start;
+  }
+  if (stop !== 0n && stop <= last) throw new Error('a drop stops after its last phase starts');
   const others = input.others ?? [];
   if (others.length > MAX_TREASURIES - 1) throw new Error(`a drop splits its price among at most ${MAX_TREASURIES} wallets`);
   const firstShare = 100 - others.reduce((n, o) => n + o.share, 0);
@@ -177,11 +191,17 @@ export async function openDropInstructions(input: OpenDropInput): Promise<Instru
   data.set(addressBytes(input.treasury), 48);
   data.set(input.creator ? addressBytes(input.creator) : ZERO_ADDRESS, 80);
   data.set(ZERO_ADDRESS, 112); // no allowlist
-  // the other treasuries, the four shares, how many treasuries; bytes 245 to 352 are not used yet
+  // the other treasuries, the four shares, how many treasuries
   others.forEach((o, i) => data.set(addressBytes(o.address), 144 + 32 * i));
   data[240] = firstShare;
   others.forEach((o, i) => (data[241 + i] = o.share));
   data[244] = 1 + others.length;
+  // the later phases (a start, a price, no allowlist), and how many phases
+  phases.forEach((phase, i) => {
+    view.setBigUint64(248 + 48 * i, phase.start, true);
+    view.setBigUint64(256 + 48 * i, phase.price, true);
+  });
+  data[344] = 1 + phases.length;
   let at = 352;
   for (const part of [name, uri, collName, collUri]) {
     data.set(part, at);
@@ -305,8 +325,11 @@ export type Drop = {
   cap: bigint;
   price: bigint;
   minted: bigint;
-  /** What the drop counts as collected: its price times its claims. */
+  /** What the drop counts as collected: what every NFT it minted was sold for. */
   collected: bigint;
+  /** The phases it sells in, the first from `start` at `price`: each until the next starts, the last
+   * until `stop`. */
+  phases: { start: bigint; price: bigint; hasAllowlist: boolean }[];
   /** How many one wallet may claim; 0: as many as it likes. */
   perWallet: number;
   /** Seconds since 1970; 0: at once, never. */
@@ -327,7 +350,7 @@ export type Drop = {
 
 const MAGIC = utf8('LEANDROP');
 
-/** A drop's account, read. Returns undefined for anything that is not an opened drop's 352 bytes.
+/** A drop's account, read. Returns undefined for anything that is not an opened drop's 560 bytes.
  * The account's owner is for the caller to check: it must be the program. */
 export function decodeDrop(data: ReadonlyUint8Array): Drop | undefined {
   if (data.length !== Number(DROP_SIZE)) return undefined;
@@ -343,19 +366,29 @@ export function decodeDrop(data: ReadonlyUint8Array): Drop | undefined {
   const count = bytes[452] ?? 0;
   if (count < 1 || count > MAX_TREASURIES) return undefined;
   const others = Array.from({ length: count - 1 }, (_, i) => ({ address: key(352 + 32 * i), share: bytes[449 + i] ?? 0 }));
+  const phaseCount = bytes[552] ?? 0;
+  if (phaseCount < 1 || phaseCount > MAX_PHASES) return undefined;
+  const later = Array.from({ length: phaseCount - 1 }, (_, i) => ({
+    start: view.getBigUint64(456 + 48 * i, true),
+    price: view.getBigUint64(464 + 48 * i, true),
+    hasAllowlist: bytes.subarray(472 + 48 * i, 504 + 48 * i).some((b) => b !== 0),
+  }));
+  const start = view.getBigUint64(272, true);
+  const price = view.getBigUint64(24, true);
   return {
+    phases: [{ start, price, hasAllowlist: root.some((b) => b !== 0) }, ...later],
     treasuryShare: bytes[448] ?? 0,
     others,
     perWallet: view.getUint32(12, true),
     cap: view.getBigUint64(16, true),
-    price: view.getBigUint64(24, true),
+    price,
     minted: view.getBigUint64(32, true),
     collected: view.getBigUint64(40, true),
     treasury: key(48),
     collection: key(80),
     namePrefix: text(bytes.subarray(112, 112 + nameLen)),
     uriPrefix: text(bytes.subarray(144, 144 + uriLen)),
-    start: view.getBigUint64(272, true),
+    start,
     stop: view.getBigUint64(280, true),
     creator: creator.some((b) => b !== 0) ? key(288) : undefined,
     hasAllowlist: root.some((b) => b !== 0),
@@ -367,11 +400,27 @@ export function shareOf(price: bigint, share: number): bigint {
   return (price / 100n) * BigInt(share) + ((price % 100n) * BigInt(share)) / 100n;
 }
 
-/** What each treasury of a drop gets from one claim: the others their shares, the first the rest. */
-export function splitOf(drop: Drop): { address: Address; amount: bigint }[] {
-  const others = drop.others.map((o) => ({ address: o.address, amount: shareOf(drop.price, o.share) }));
-  const first = drop.price - others.reduce((n, o) => n + o.amount, 0n);
+/** What each treasury of a drop gets from one NFT sold at `price` (by default the first phase's):
+ * the others their shares, the first the rest. */
+export function splitOf(drop: Drop, price: bigint = drop.price): { address: Address; amount: bigint }[] {
+  const others = drop.others.map((o) => ({ address: o.address, amount: shareOf(price, o.share) }));
+  const first = price - others.reduce((n, o) => n + o.amount, 0n);
   return [{ address: drop.treasury, amount: first }, ...others];
+}
+
+/** Which phase of a drop a claim at `now` is in, as the program works it out: the last that has
+ * started, or the first if none has. Counted from 0. */
+export function phaseAt(drop: Drop, now: bigint): number {
+  let at = 0;
+  drop.phases.forEach((phase, i) => {
+    if (i > 0 && now >= phase.start) at = i;
+  });
+  return at;
+}
+
+/** The price of one NFT claimed at `now`: the price of the phase the drop is in. */
+export function priceAt(drop: Drop, now: bigint): bigint {
+  return drop.phases[phaseAt(drop, now)]!.price;
 }
 
 /** Whether a claim of `count` NFTs can go through at `now` (seconds since 1970), by the drop's own

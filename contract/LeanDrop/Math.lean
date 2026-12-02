@@ -558,4 +558,267 @@ theorem numbers_within_cap_k (cap price : Nat) (ks : List Nat) (n : Nat)
   have := List.mem_range'_1.mp h
   omega
 
+/-! ## A drop that sells in phases
+
+A drop sells in one to three phases. The first is the drop's own start, price and allowlist; each other
+starts later, with a price of its own, and runs until the next starts; the drop's stop, if it has one,
+closes the last. A claim is made in the last phase that has started, and pays that phase's price for
+each NFT. So what a drop counts as collected is the sum of the prices it charged, NFT by NFT: the
+price times the count minted when it has one phase, and never more than the highest phase's price
+times the count minted. -/
+
+/-- The phase a claim at time `now` is in, of a drop of `count` phases that start at `start`, `s2` and
+`s3`: the last that has started, 1 if none of the others has (`LeanDrop.Program.phaseAt`). -/
+def phaseOf (count start s2 s3 now : Nat) : Nat :=
+  if 3 ≤ count ∧ s3 ≤ now then 3 else if 2 ≤ count ∧ s2 ≤ now then 2 else 1
+
+/-- The price of that phase: the drop's own `price` for the first, `p2` and `p3` for the others. -/
+def priceAt (count start s2 s3 price p2 p3 now : Nat) : Nat :=
+  if phaseOf count start s2 s3 now = 3 then p3 else if phaseOf count start s2 s3 now = 2 then p2
+  else price
+
+/-- When the last phase starts. -/
+def lastStart (count start s2 s3 : Nat) : Nat :=
+  if 3 ≤ count then s3 else if 2 ≤ count then s2 else start
+
+/-- The prices of a drop's phases: as many as it has. -/
+def phasePrices (count price p2 p3 : Nat) : List Nat :=
+  if 3 ≤ count then [price, p2, p3] else if 2 ≤ count then [price, p2] else [price]
+
+/-- **The phases a drop may open with** (`LeanDrop.Program.phaseStep`, `checkPhases`): one to three,
+each starting after the one before, the drop's stop, if it has one, after the last one's start, and
+selling all `cap` NFTs at any phase's price fitting in 64 bits. -/
+def PhasesValid (count start s2 s3 stop cap price p2 p3 : Nat) : Prop :=
+  1 ≤ count ∧ count ≤ 3 ∧ (2 ≤ count → start < s2) ∧ (3 ≤ count → s2 < s3) ∧
+    (stop = 0 ∨ lastStart count start s2 s3 < stop) ∧
+    price * cap < 2 ^ 64 ∧ (2 ≤ count → p2 * cap < 2 ^ 64) ∧ (3 ≤ count → p3 * cap < 2 ^ 64)
+
+/-- A claim is priced at one of its drop's phases' prices. -/
+theorem priceAt_mem (count start s2 s3 price p2 p3 now : Nat) :
+    priceAt count start s2 s3 price p2 p3 now ∈ phasePrices count price p2 p3 := by
+  unfold priceAt phaseOf phasePrices
+  by_cases h3 : 3 ≤ count <;> by_cases h2 : 2 ≤ count <;> by_cases a3 : s3 ≤ now <;>
+    by_cases a2 : s2 ≤ now <;> simp [h3, h2, a3, a2] <;> omega
+
+/-- On a drop of one phase a claim is priced at the drop's price. -/
+theorem priceAt_one {count start s2 s3 price p2 p3 now : Nat} (h : count ≤ 1) :
+    priceAt count start s2 s3 price p2 p3 now = price := by
+  unfold priceAt phaseOf
+  have h3 : ¬ (3 ≤ count ∧ s3 ≤ now) := fun h' => by omega
+  have h2 : ¬ (2 ≤ count ∧ s2 ≤ now) := fun h' => by omega
+  simp [h3, h2]
+
+/-- The phase is the last that has started: a phase is the claim's exactly when it has started and the
+next, if there is one, has not. -/
+theorem phaseOf_spec (count start s2 s3 now : Nat) (hc : count ≤ 3) :
+    (phaseOf count start s2 s3 now = 3 ↔ 3 ≤ count ∧ s3 ≤ now) ∧
+    (phaseOf count start s2 s3 now = 2 ↔ 2 ≤ count ∧ s2 ≤ now ∧ ¬ (3 ≤ count ∧ s3 ≤ now)) ∧
+    (phaseOf count start s2 s3 now = 1 ↔ ¬ (2 ≤ count ∧ s2 ≤ now) ∧ ¬ (3 ≤ count ∧ s3 ≤ now)) := by
+  unfold phaseOf
+  by_cases h3 : 3 ≤ count ∧ s3 ≤ now <;> by_cases h2 : 2 ≤ count ∧ s2 ≤ now <;> simp [h3, h2] <;>
+    omega
+
+/-- Every phase price of a drop is at most the highest. -/
+theorem le_maxPrice {count price p2 p3 p : Nat} (h : p ∈ phasePrices count price p2 p3) :
+    p ≤ max price (max p2 p3) := by
+  unfold phasePrices at h
+  split at h
+  · simp at h; omega
+  · split at h
+    · simp at h; omega
+    · simp at h; omega
+
+/-- **Selling every NFT at any phase's price fits in 64 bits**, of phases a drop may open with. -/
+theorem phasePrices_fit {count start s2 s3 stop cap price p2 p3 p : Nat}
+    (h : PhasesValid count start s2 s3 stop cap price p2 p3) (hp : p ∈ phasePrices count price p2 p3) :
+    p * cap < 2 ^ 64 := by
+  obtain ⟨-, -, -, -, -, h1, h2, h3⟩ := h
+  unfold phasePrices at hp
+  split at hp
+  · next hc => simp at hp; rcases hp with rfl | rfl | rfl
+               · exact h1
+               · exact h2 (by omega)
+               · exact h3 hc
+  · split at hp
+    · next hc' => simp at hp; rcases hp with rfl | rfl
+                  · exact h1
+                  · exact h2 hc'
+    · simp at hp; subst hp; exact h1
+
+/-- `k` prices of `p` add up to `k` times `p`. -/
+theorem sum_replicate (k p : Nat) : (List.replicate k p).sum = k * p := by
+  induction k with
+  | zero => simp
+  | succ k ih => rw [List.replicate_succ, List.sum_cons, ih, Nat.succ_mul]; omega
+
+/-- One claim of `k` NFTs at price `p`: `claimK` on the drop at that price, the drop after it keeping
+its own price. -/
+def claimAt (d : Drop) (k p : Nat) : Option (List Nat × Drop) :=
+  if k = 0 ∨ 5 < k ∨ d.cap < d.minted + k then
+    none
+  else
+    some (List.range' (d.minted + 1) k,
+      { d with minted := d.minted + k, collected := d.collected + k * p })
+
+/-- It is `claimK` at that price. -/
+theorem claimAt_eq (d : Drop) (k p : Nat) :
+    claimAt d k p = (claimK { d with price := p } k).map (fun r => (r.1, { r.2 with price := d.price })) := by
+  unfold claimAt claimK
+  split <;> rfl
+
+/-- Claims of the sizes and at the prices in `steps`, one after the other, each going through or
+refused: the numbers of the NFTs minted, in order, the drop after, and the price charged for each NFT
+minted, in order. -/
+def claimsAt (d : Drop) : List (Nat × Nat) → List Nat × Drop × List Nat
+  | [] => ([], d, [])
+  | (k, p) :: rest =>
+    match claimAt d k p with
+    | none => claimsAt d rest
+    | some (ns, d') =>
+      (ns ++ (claimsAt d' rest).1, (claimsAt d' rest).2.1, List.replicate k p ++ (claimsAt d' rest).2.2)
+
+/-- **What is collected is the sum of the prices charged.** Through any sequence of claims at any
+prices, from a drop whose collected count is the sum of a list of prices as long as its count minted:
+it never passes its cap, its cap and price stay, the numbers are the next ones in order, and what it
+counts as collected is the sum of the prices it charged, one for each NFT it has minted. -/
+theorem claimsAt_sound (steps : List (Nat × Nat)) : ∀ (d : Drop) (charged : List Nat),
+    d.minted ≤ d.cap → d.collected = charged.sum → charged.length = d.minted →
+    (claimsAt d steps).2.1.minted ≤ (claimsAt d steps).2.1.cap ∧
+      (claimsAt d steps).2.1.cap = d.cap ∧ (claimsAt d steps).2.1.price = d.price ∧
+      (claimsAt d steps).2.1.collected = (charged ++ (claimsAt d steps).2.2).sum ∧
+      (charged ++ (claimsAt d steps).2.2).length = (claimsAt d steps).2.1.minted ∧
+      (claimsAt d steps).1
+        = List.range' (d.minted + 1) ((claimsAt d steps).2.1.minted - d.minted) ∧
+      (∀ p ∈ (claimsAt d steps).2.2, ∃ k, (k, p) ∈ steps) := by
+  induction steps with
+  | nil =>
+    intro d charged h1 h2 h3
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> simp [claimsAt, h1, h2, h3]
+  | cons st rest ih =>
+    obtain ⟨k, p⟩ := st
+    intro d charged h1 h2 h3
+    unfold claimsAt
+    cases hc : claimAt d k p with
+    | none =>
+      simp only
+      obtain ⟨a1, a2, a3, a4, a5, a6, a7⟩ := ih d charged h1 h2 h3
+      exact ⟨a1, a2, a3, a4, a5, a6, fun q hq => by
+        obtain ⟨k', hk'⟩ := a7 q hq; exact ⟨k', List.mem_cons_of_mem _ hk'⟩⟩
+    | some r =>
+      obtain ⟨ns, d'⟩ := r
+      simp only
+      unfold claimAt at hc
+      split at hc
+      · cases hc
+      · next hk =>
+        simp only [Option.some.injEq, Prod.mk.injEq] at hc
+        obtain ⟨rfl, rfl⟩ := hc
+        obtain ⟨a1, a2, a3, a4, a5, a6, a7⟩ := ih ⟨d.cap, d.price, d.minted + k, d.collected + k * p⟩
+          (charged ++ List.replicate k p)
+          (by show d.minted + k ≤ d.cap; omega)
+          (by show d.collected + k * p = _; rw [List.sum_append, sum_replicate, h2])
+          (by simp only [List.length_append, List.length_replicate, h3])
+        refine ⟨by rw [a2]; rw [a2] at a1; exact a1, a2, a3, by rw [a4, List.append_assoc],
+          by rw [← a5, List.append_assoc], ?_, ?_⟩
+        · rw [a6]
+          have hle := a5
+          simp only [List.length_append, List.length_replicate] at hle
+          dsimp only at hle ⊢
+          generalize (claimsAt ⟨d.cap, d.price, d.minted + k, d.collected + k * p⟩ rest).2.1.minted = M
+            at hle ⊢
+          have e : M - d.minted = k + (M - (d.minted + k)) := by omega
+          rw [e, ← List.range'_append_1, Nat.add_right_comm]
+        · intro q hq
+          rcases List.mem_append.mp hq with hq | hq
+          · exact ⟨k, by rw [List.eq_of_mem_replicate hq]; exact List.mem_cons_self ..⟩
+          · obtain ⟨k', hk'⟩ := a7 q hq; exact ⟨k', List.mem_cons_of_mem _ hk'⟩
+
+/-- **From the moment a drop opens, what it counts as collected is the sum of the prices it charged**,
+one for each NFT minted, whatever phase each was claimed in; it never mints past its cap, and its NFTs
+are numbered 1, 2, 3, … -/
+theorem collected_is_sum_of_prices (cap price : Nat) (steps : List (Nat × Nat)) :
+    (claimsAt (opened cap price) steps).2.1.collected = (claimsAt (opened cap price) steps).2.2.sum ∧
+    (claimsAt (opened cap price) steps).2.2.length = (claimsAt (opened cap price) steps).2.1.minted ∧
+    (claimsAt (opened cap price) steps).2.1.minted ≤ cap ∧
+    (claimsAt (opened cap price) steps).1 = List.range' 1 (claimsAt (opened cap price) steps).2.1.minted ∧
+    (∀ p ∈ (claimsAt (opened cap price) steps).2.2, ∃ k, (k, p) ∈ steps) := by
+  obtain ⟨a1, a2, -, a4, a5, a6, a7⟩ := claimsAt_sound steps (opened cap price) []
+    (by simp [opened]) (by simp [opened]) (by simp [opened])
+  simp only [List.nil_append] at a4 a5
+  rw [a2] at a1
+  refine ⟨a4, a5, a1, ?_, a7⟩
+  rw [a6]
+  simp [opened]
+
+/-- So, of a drop of one phase, whose every claim is at its price, what it counts as collected is the
+price times what it has minted (as `collected_is_price_times_minted` says of claims at the drop's
+price). -/
+theorem collected_one_phase (cap price : Nat) (steps : List (Nat × Nat))
+    (h : ∀ st ∈ steps, st.2 = price) :
+    (claimsAt (opened cap price) steps).2.1.collected
+      = price * (claimsAt (opened cap price) steps).2.1.minted := by
+  obtain ⟨a1, a2, -, -, a5⟩ := collected_is_sum_of_prices cap price steps
+  rw [a1, ← a2]
+  have hall : ∀ p ∈ (claimsAt (opened cap price) steps).2.2, p = price := fun p hp => by
+    obtain ⟨k, hk⟩ := a5 p hp; exact h _ hk
+  rw [List.eq_replicate_iff.mpr ⟨rfl, hall⟩, sum_replicate, List.length_replicate, Nat.mul_comm]
+
+/-- **What is collected is at most the highest price charged, times what is minted.** -/
+theorem collected_le_max (charged : List Nat) (m : Nat) (h : ∀ p ∈ charged, p ≤ m) :
+    charged.sum ≤ m * charged.length := by
+  induction charged with
+  | nil => simp
+  | cons p ps ih =>
+    simp only [List.sum_cons, List.length_cons, Nat.mul_succ]
+    have := h p (List.mem_cons_self ..)
+    have := ih fun q hq => h q (List.mem_cons_of_mem _ hq)
+    omega
+
+/-- **And so what is collected never overflows**: when every price charged, times the cap, fits in 64
+bits, and no more NFTs than the cap are minted, the sum of the prices charged fits too. -/
+theorem collected_fits_phases (charged : List Nat) (cap m : Nat) (h : ∀ p ∈ charged, p ≤ m)
+    (hfit : m * cap < 2 ^ 64) (hlen : charged.length ≤ cap) : charged.sum < 2 ^ 64 := by
+  have := collected_le_max charged m h
+  have : m * charged.length ≤ m * cap := Nat.mul_le_mul_left _ hlen
+  omega
+
+/-- Claims at phase prices, one list of them after another. -/
+theorem claimsAt_append (xs ys : List (Nat × Nat)) : ∀ d : Drop,
+    claimsAt d (xs ++ ys) = ((claimsAt d xs).1 ++ (claimsAt (claimsAt d xs).2.1 ys).1,
+      (claimsAt (claimsAt d xs).2.1 ys).2.1, (claimsAt d xs).2.2 ++ (claimsAt (claimsAt d xs).2.1 ys).2.2) := by
+  induction xs with
+  | nil => intro d; simp [claimsAt]
+  | cons st rest ih =>
+    obtain ⟨k, p⟩ := st
+    intro d
+    simp only [List.cons_append, claimsAt]
+    cases claimAt d k p with
+    | none => exact ih d
+    | some r =>
+      obtain ⟨ns, d'⟩ := r
+      simp only [ih d', List.append_assoc]
+
+/-- One claim of `k` at `p` that goes through, as a list of claims. -/
+theorem claimsAt_single {d d' : Drop} {k p : Nat} {ns : List Nat} (h : claimAt d k p = some (ns, d')) :
+    claimsAt d [(k, p)] = (ns, d', List.replicate k p) := by
+  simp [claimsAt, h]
+
+/-- A list of prices each of which, times `cap`, fits in 64 bits has one bound that does. -/
+theorem exists_bound (cap : Nat) : ∀ ps : List Nat, (∀ p ∈ ps, p * cap < 2 ^ 64) →
+    ∃ m, (∀ p ∈ ps, p ≤ m) ∧ m * cap < 2 ^ 64 := by
+  intro ps
+  induction ps with
+  | nil => intro _; exact ⟨0, by simp, by simp⟩
+  | cons p ps ih =>
+    intro h
+    obtain ⟨m, hm, hfit⟩ := ih fun q hq => h q (List.mem_cons_of_mem _ hq)
+    have hp := h p (List.mem_cons_self ..)
+    refine ⟨max p m, fun q hq => ?_, ?_⟩
+    · rcases List.mem_cons.mp hq with rfl | hq
+      · exact Nat.le_max_left _ _
+      · exact Nat.le_trans (hm q hq) (Nat.le_max_right _ _)
+    · rcases Nat.le_total p m with hle | hle
+      · rw [Nat.max_eq_right hle]; exact hfit
+      · rw [Nat.max_eq_left hle]; exact hp
+
 end LeanDrop.Math

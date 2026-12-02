@@ -33,6 +33,8 @@ import {
   handBackInstruction,
   openDropInstructions,
   programError,
+  phaseAt,
+  priceAt,
   receiptAddress,
   splitOf,
 } from '../lib/lean-drop';
@@ -79,6 +81,10 @@ async function connect(): Promise<{ client: Client; program: Address }> {
   const here = (p: string) => new URL(p, import.meta.url).pathname;
   client.svm.addProgramFromFile(program, here('../../contract/build/lean_drop.so'));
   client.svm.addProgramFromFile(CORE, here('../../contract/tests/fixtures/mpl_core.so'));
+  // a clock that reads a time of today's, as devnet's does
+  const clock = client.svm.getClock();
+  clock.unixTimestamp = BigInt(Math.floor(Date.now() / 1000));
+  client.svm.setClock(clock);
   return { client: client as unknown as Client, program };
 }
 
@@ -341,6 +347,47 @@ async function main() {
   );
   check('and mints none of them', (await readDrop(many)).minted === 3n);
 
+  // ---- a drop of five in three phases: the second has begun, the third is years away; a claim of two
+  const now = BigInt(Math.floor(Date.now() / 1000));
+  const phasedKey = await generateKeyPairSigner();
+  await client.sendTransaction(
+    await openDropInstructions({
+      program,
+      drop: phasedKey,
+      payer,
+      treasury: treasury.address,
+      cap: 5n,
+      price: 1_000n,
+      phases: [
+        { start: now - 600n, price: 2_000n },
+        { start: now + 10n * 365n * 86_400n, price: 5_000n },
+      ],
+      namePrefix: 'Phase #',
+      uriPrefix: 'https://example.com/phase/',
+      collectionName: 'Phases',
+      collectionUri: 'https://example.com/phase/collection.json',
+      dropRent,
+    }),
+  );
+  const phased = phasedKey.address;
+  let phasedState = await readDrop(phased);
+  check(
+    'a drop opens in three phases, and reads back in the second, at its price',
+    phasedState.phases.length === 3 && phasedState.phases[2]?.price === 5_000n && phaseAt(phasedState, now) === 1 && priceAt(phasedState, now) === 2_000n,
+  );
+  const two = [await generateKeyPairSigner(), await generateKeyPairSigner()];
+  const phasedBefore = (await data(treasury.address))!.lamports;
+  await client.sendTransaction(
+    await claimInstructions({ program, drop: phased, state: phasedState, buyer, asset: two[0]!, moreAssets: two.slice(1) }),
+  );
+  phasedState = await readDrop(phased);
+  const phasedGot = (await data(treasury.address))!.lamports - phasedBefore;
+  check(
+    'a claim of two pays the second phase’s price for each, and the drop counts what they sold for',
+    phasedState.minted === 2n && phasedState.collected === 4_000n && phasedGot === 4_000n,
+    `${phasedGot} lamports`,
+  );
+
   console.log(`\n${passed} passed, ${failed} failed`);
   if (mode === 'devnet') {
     console.log(`\nthe drops: ${drop} and ${limited}\nthe NFTs: ${asset1.address}, ${asset2.address}, ${first.address}`);
@@ -348,7 +395,23 @@ async function main() {
   process.exit(failed === 0 ? 0 : 1);
 }
 
+/** Every list of program logs anywhere in an error's causes and contexts. */
+function logsOf(e: unknown, seen = new Set<unknown>()): string[] {
+  if (!e || typeof e !== 'object' || seen.has(e)) return [];
+  seen.add(e);
+  const out: string[] = [];
+  for (const [k, v] of Object.entries(e)) {
+    if (k === 'logs' && Array.isArray(v)) out.push(...v.map(String));
+    else out.push(...logsOf(v, seen));
+  }
+  const cause = (e as { cause?: unknown }).cause;
+  if (cause) out.push(...logsOf(cause, seen));
+  return out;
+}
+
 main().catch((e) => {
   console.error(e);
+  const logs = logsOf(e);
+  if (logs.length > 0) console.error(`\nthe program's logs:\n${logs.join('\n')}`);
   process.exit(1);
 });
