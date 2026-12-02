@@ -29,6 +29,7 @@ import LeanDrop.VerifyReady
 import LeanDrop.VerifyMany
 import LeanDrop.VerifyRandom
 import LeanDrop.VerifyPictureMint
+import LeanDrop.VerifyPacks
 -- What each theorem rests on: Lean's own axioms at most, and no `sorryAx` anywhere.
 -- The model (LeanDrop.Math): any sequence of claims on a drop
 #print axioms LeanDrop.Math.claim_sound
@@ -980,3 +981,35 @@ import LeanDrop.VerifyPictureMint
 #print axioms LeanDrop.VerifyPictureMint.mint_keeps_pics
 #print axioms LeanDrop.VerifyPictureMint.mint_run_pics
 #print axioms LeanDrop.VerifyPictureMint.payAndMint_call_pics
+#print axioms LeanDrop.VerifyNames.packData_run
+#print axioms LeanDrop.VerifyNames.packData_ok
+#print axioms LeanDrop.VerifyPictures.packRule_run
+#print axioms LeanDrop.VerifyPictures.packRule_frame
+#print axioms LeanDrop.VerifyPictures.claimPictures_run
+#print axioms LeanDrop.VerifyPictures.claimPictures_frame
+#print axioms LeanDrop.VerifyPictures.claimPictures_none
+#print axioms LeanDrop.VerifyPictures.claimPictures_count
+#print axioms LeanDrop.VerifyWrites.openDrop_records_cards
+#print axioms LeanDrop.VerifyWrites.cardsStore_frame
+#print axioms LeanDrop.VerifyFrame.mintData_run
+#print axioms LeanDrop.VerifyFrame.mintUri_congr
+#print axioms LeanDrop.VerifyFrame.PicturesFound.cards
+#print axioms LeanDrop.VerifyNft.mintUri_of_number
+#print axioms LeanDrop.VerifyText.text_packJson
+#print axioms LeanDrop.VerifyReady.ready_cards
+#print axioms LeanDrop.VerifyReady.mintUri_length
+#print axioms LeanDrop.VerifyLife.cards_readBytes
+#print axioms LeanDrop.VerifyPacks.drawCard_ok
+#print axioms LeanDrop.VerifyPacks.drawCard_one_fewer
+#print axioms LeanDrop.VerifyPacks.drawCard_lt
+#print axioms LeanDrop.VerifyPacks.findCards_ok
+#print axioms LeanDrop.VerifyPacks.packAccounts_ok
+#print axioms LeanDrop.VerifyPacks.checkPack_ok
+#print axioms LeanDrop.VerifyPacks.openPack_run
+#print axioms LeanDrop.VerifyPacks.openPack_checks_keep
+#print axioms LeanDrop.VerifyPacks.openPack_counts_one_more
+#print axioms LeanDrop.VerifyPacks.openPack_was_given
+#print axioms LeanDrop.VerifyPacks.openCard_draws
+#print axioms LeanDrop.VerifyPacks.cardLoop_cards
+#print axioms LeanDrop.VerifyPacks.openDrop_records_a_pack
+#print axioms LeanDrop.VerifyPacks.handBack_needs_the_creator

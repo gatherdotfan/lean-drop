@@ -126,14 +126,20 @@ export function PictureFan({ seed, shown, title, subtitle, number, of, stamp, wa
 
 /** Every picture of the drop: what each has left and its chance of being the next NFT; a sold-out one
  * stamped so. */
-export function PictureGrid({ seed, shown, loading }: { seed: string; shown: ShownPicture[]; loading: boolean }) {
+export function PictureGrid({ seed, shown, loading, packs = false }: { seed: string; shown: ShownPicture[]; loading: boolean; packs?: boolean }) {
   const left = shown.reduce((n, p) => n + Math.max(0, p.supply - p.minted), 0);
   return (
     <section className="pictures" aria-labelledby="pictures-title">
       <div className="pictures-head">
-        <h2 id="pictures-title">The pictures</h2>
+        <h2 id="pictures-title">{packs ? 'The designs' : 'The pictures'}</h2>
         <p className="muted">
-          {loading
+          {packs
+            ? loading
+              ? 'Each card will be drawn at random, when its pack is opened, among the designs with any left.'
+              : left > 0
+                ? `Each card is drawn at random when its pack is opened, among the designs with any left: the more one has left, the likelier it is. ${left.toLocaleString('en')} ${left === 1 ? 'card is' : 'cards are'} still to be drawn, in packs sold and not.`
+                : 'Every pack has been opened, and every card drawn.'
+            : loading
             ? 'Each NFT will be drawn at random among the pictures with any left.'
             : left > 0
               ? 'Each NFT is drawn at random among the pictures with any left: the more one has left, the likelier it is.'
@@ -147,7 +153,7 @@ export function PictureGrid({ seed, shown, loading }: { seed: string; shown: Sho
           return (
             <li key={i} className={gone ? 'gone' : ''}>
               <figure className="print">
-                {gone && <span className="stamp">Sold out</span>}
+                {gone && <span className="stamp">{packs ? 'All drawn' : 'Sold out'}</span>}
                 <div className="print-picture">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   {p.image ? <img src={p.image} alt="" /> : <WaitingArt seed={`${seed}:${i}`} />}
@@ -158,11 +164,11 @@ export function PictureGrid({ seed, shown, loading }: { seed: string; shown: Sho
                     <span className="muted">{loading ? 'Not loaded yet' : ''}{p.supply ? ` · ${p.supply.toLocaleString('en')} of it` : ''}</span>
                   ) : (
                     <>
-                      <span className="picture-left">{gone ? `All ${p.supply.toLocaleString('en')} minted` : `${has.toLocaleString('en')} of ${p.supply.toLocaleString('en')} left`}</span>
+                      <span className="picture-left">{gone ? `All ${p.supply.toLocaleString('en')} ${packs ? 'drawn' : 'minted'}` : `${has.toLocaleString('en')} of ${p.supply.toLocaleString('en')} left`}</span>
                       {!gone && !loading && (
                         <span className="picture-odds">
                           <span className="odds-bar" aria-hidden="true"><span style={{ width: `${Math.max(2, (has / left) * 100)}%` }} /></span>
-                          <b>{oddsText(has, left)}</b><span className="visually-hidden"> chance to be the next one</span>
+                          <b>{oddsText(has, left)}</b><span className="visually-hidden"> chance to be the next {packs ? 'card drawn' : 'one'}</span>
                         </span>
                       )}
                     </>

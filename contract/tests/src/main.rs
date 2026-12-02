@@ -272,6 +272,8 @@ struct Drop {
     list: Vec<Address>,
     /// its pictures, each a name and a supply (none: a drop of numbered NFTs, as every drop was)
     pictures: Vec<(String, u32)>,
+    /// cards per pack (0: a drop claimed directly; 1 to 5: a drop of packs, its pictures the designs)
+    cards: u8,
     /// the collection the opening makes: the program's address for the seeds "coll" and the drop
     collection: Address,
     coll_bump: u8,
@@ -340,6 +342,8 @@ fn open_data(d: &Drop) -> Vec<u8> {
     data.push(1 + d.phases.len() as u8);
     // how many pictures (0: none)
     data.push(d.pictures.len() as u8);
+    // cards per pack (0: none)
+    data.push(d.cards);
     data.resize(OPEN_HEADER, 0);
     data.extend_from_slice(d.name.as_bytes());
     data.extend_from_slice(d.uri.as_bytes());
@@ -476,6 +480,7 @@ fn prepare(c: &mut Chain, cap: u64, price: u64, name: &str, uri: &str) -> (Drop,
         creator: c.payer.pubkey(),
         list: vec![],
         pictures: vec![],
+        cards: 0,
         collection,
         coll_bump,
         coll_name: "Lean Apes".into(),
@@ -583,8 +588,11 @@ fn phase_list(d: &Drop, now: u64) -> &[Address] {
 
 fn claim_ix_for(c: &Chain, d: &Drop, buyer: &Address, asset: &Address) -> Instruction {
     let mut ix = claim_ix(c, d, buyer, asset);
-    // on a drop of pictures, its pictures account and the two sysvars
-    if !d.pictures.is_empty() {
+    // on a drop of pictures, its pictures account and the two sysvars; on a drop of packs, its
+    // pictures account alone, which the claim only reads
+    if d.cards > 0 {
+        ix.accounts.push(AccountMeta::new_readonly(pictures_address(c, d), false));
+    } else if !d.pictures.is_empty() {
         ix.accounts.push(AccountMeta::new(pictures_address(c, d), false));
         ix.accounts.push(AccountMeta::new_readonly(SLOT_HASHES, false));
         ix.accounts.push(AccountMeta::new_readonly(INSTRUCTIONS, false));
@@ -706,6 +714,8 @@ struct Pics {
     sum: u64,
     count: u8,
     loaded: u8,
+    /// on a drop of packs, how many packs have been opened
+    opened: u64,
     pics: Vec<(String, u32, u32)>,
 }
 
@@ -724,6 +734,7 @@ fn pictures_state(c: &Chain, d: &Drop) -> Pics {
         sum: data.get(40..48).map(|s| u64::from_le_bytes(s.try_into().unwrap())).unwrap_or(0),
         count,
         loaded: data.get(49).copied().unwrap_or(0),
+        opened: data.get(56..64).map(|s| u64::from_le_bytes(s.try_into().unwrap())).unwrap_or(0),
         pics,
     }
 }
@@ -1257,7 +1268,7 @@ fn refusals(r: &mut Report, drop_so: &[u8], core_so: &[u8]) {
     r.refused_with("a claim with the drop not writable", res, "InvalidAccountData");
     let res = attempt(&mut c, &|ix, _| ix.accounts.pop().map(|_| ()).unwrap());
     r.refused_with("a claim with an account missing", res, "NotEnoughAccountKeys");
-    let res = attempt(&mut c, &|ix, _| ix.data = vec![4]);
+    let res = attempt(&mut c, &|ix, _| ix.data = vec![5]);
     r.refused_with("an instruction the program does not have", res, "InvalidInstructionData");
     let res = attempt(&mut c, &|ix, _| ix.data = vec![2]);
     r.refused_with("a claim's accounts sent as a handing back", res, "NotEnoughAccountKeys");
@@ -2936,6 +2947,550 @@ fn random_pictures(r: &mut Report, drop_so: &[u8], core_so: &[u8], relay_so: &[u
     r.check("the same claims on the same drop with no pictures", five.is_ok() && one.is_ok(), format!("{five:?} CU for five, {one:?} for one"));
 }
 
+// ---------------------------------------------------------------- pack drops
+
+/// OpenPack: the holder opens the pack at `pack`, its cards made at the new assets `cards`.
+fn open_pack_ix(c: &Chain, d: &Drop, holder: &Address, pack: &Address, cards: &[Address]) -> Instruction {
+    let mut accounts = vec![
+        AccountMeta::new(*holder, true),
+        AccountMeta::new_readonly(d.key, false),
+        AccountMeta::new_readonly(d.auth, false),
+        AccountMeta::new(d.collection, false),
+        AccountMeta::new(*pack, false),
+        AccountMeta::new_readonly(SYSTEM, false),
+        AccountMeta::new_readonly(CORE, false),
+        AccountMeta::new(pictures_address(c, d), false),
+        AccountMeta::new_readonly(SLOT_HASHES, false),
+        AccountMeta::new_readonly(INSTRUCTIONS, false),
+    ];
+    for a in cards {
+        accounts.push(AccountMeta::new(*a, true));
+    }
+    Instruction { program_id: c.program, accounts, data: vec![4] }
+}
+
+/// Opens a pack as its holder would: as many new keypairs as the drop's packs have cards. The cards'
+/// addresses and the compute units.
+fn open_pack(c: &mut Chain, d: &Drop, holder: &Keypair, pack: &Address) -> Result<(Vec<Address>, u64), String> {
+    let cards: Vec<Keypair> = (0..d.cards).map(|_| Keypair::new()).collect();
+    let keys: Vec<Address> = cards.iter().map(|k| k.pubkey()).collect();
+    let ix = open_pack_ix(c, d, &holder.pubkey(), pack, &keys);
+    let mut signers: Vec<&Keypair> = vec![holder];
+    signers.extend(cards.iter());
+    c.send(&[ix], &signers).map(|cu| (keys, cu))
+}
+
+/// The designs the next pack opened should draw, worked out here as the program is meant to: for each
+/// card, the SHA-256 of the most recent slot hash, the drop's address and the count of cards minted
+/// before it (the packs opened times the cards per pack, and those of this pack before it), modulo the
+/// cards left, and the design that falls in, by what each has left.
+fn expected_cards(c: &Chain, d: &Drop) -> Vec<usize> {
+    let hash = slot_hash(c);
+    let st = pictures_state(c, d);
+    let mut count = st.opened * d.cards as u64;
+    let mut left: Vec<u64> = st.pics.iter().map(|(_, s, m)| (*s - *m) as u64).collect();
+    let mut out = vec![];
+    for _ in 0..d.cards {
+        let h = solana_sha256_hasher::hashv(&[&hash, d.key.as_ref(), &count.to_le_bytes()]).to_bytes();
+        let mut x = u64::from_le_bytes(h[..8].try_into().unwrap()) % (st.sum - count);
+        let mut i = 0;
+        while x >= left[i] {
+            x -= left[i];
+            i += 1;
+        }
+        left[i] -= 1;
+        count += 1;
+        out.push(i);
+    }
+    out
+}
+
+/// A drop of packs, opened and with all its designs added.
+fn opened_packs(c: &mut Chain, packs: u64, cards: u8, price: u64, name: &str, uri: &str, designs: Vec<(String, u32)>) -> Drop {
+    let (mut d, key) = prepare(c, packs, price, name, uri);
+    d.pictures = designs;
+    d.cards = cards;
+    d.creator = Address::default();
+    open(c, &d, &key).expect("the drop of packs does not open");
+    load_pictures(c, &d).expect("the designs are not added");
+    d
+}
+
+/// Core's TransferV1 of an asset in a collection, by its owner.
+fn core_transfer_ix(asset: &Address, collection: &Address, owner: &Address, to: &Address) -> Instruction {
+    Instruction {
+        program_id: CORE,
+        accounts: vec![
+            AccountMeta::new(*asset, false),
+            AccountMeta::new_readonly(*collection, false),
+            AccountMeta::new(*owner, true),
+            AccountMeta::new_readonly(CORE, false),
+            AccountMeta::new_readonly(*to, false),
+            AccountMeta::new_readonly(SYSTEM, false),
+            AccountMeta::new_readonly(CORE, false),
+        ],
+        data: vec![14, 0],
+    }
+}
+
+/// Core's BurnV1 of an asset in a collection, by its owner, sent directly.
+fn core_burn_ix(asset: &Address, collection: &Address, owner: &Address) -> Instruction {
+    Instruction {
+        program_id: CORE,
+        accounts: vec![
+            AccountMeta::new(*asset, false),
+            AccountMeta::new(*collection, false),
+            AccountMeta::new(*owner, true),
+            AccountMeta::new_readonly(CORE, false),
+            AccountMeta::new_readonly(SYSTEM, false),
+            AccountMeta::new_readonly(CORE, false),
+        ],
+        data: vec![12, 0],
+    }
+}
+
+/// Drops of packs: their openings, their designs, their claims, opening packs, and handing back.
+fn pack_drops(r: &mut Report, drop_so: &[u8], core_so: &[u8], relay_so: &[u8]) {
+    println!("--- pack drops: openings");
+    let mut c = Chain::new(drop_so, core_so);
+    set_slot_hash(&mut c, 11, [5; 32]);
+    let buyer = c.funded(100 * SOL);
+    let designs = || vec![("Ace".to_string(), 5), ("King".to_string(), 4), ("Queen".to_string(), 3)];
+    let (mut d, key) = prepare(&mut c, 4, SOL / 100, "Pack #", "ar://packs/");
+    d.pictures = designs();
+    d.cards = 3;
+    d.creator = Address::default();
+    let res = open(&mut c, &d, &key);
+    let st = pictures_state(&c, &d);
+    r.check(
+        "a drop of 4 packs of 3 cards opens: it records 3 cards a pack and 3 designs, none added, none opened",
+        res.is_ok() && c.data(&d.key)[554] == 3 && c.data(&d.key)[553] == 3 && st.count == 3 && st.loaded == 0 && st.opened == 0,
+        res.map(|cu| format!("{cu} CU")).unwrap_or_else(|e| e),
+    );
+    let refuse = |c: &mut Chain, r: &mut Report, what: &str, cap: u64, cards: u8, n: usize| {
+        let (mut e, ekey) = prepare(c, cap, 0, "P #", "p/");
+        e.pictures = (0..n).map(|i| (format!("D{i}"), 1)).collect();
+        e.cards = cards;
+        e.creator = Address::default();
+        r.refused_with(what, open(c, &e, &ekey), "InvalidArgument");
+    };
+    refuse(&mut c, r, "an opening of packs of 6 cards", 4, 6, 3);
+    refuse(&mut c, r, "an opening of packs of 255 cards", 4, 255, 3);
+    refuse(&mut c, r, "an opening of packs with no designs", 4, 2, 0);
+    refuse(&mut c, r, "an opening of packs of 2 cards, 1 pack, with 3 designs: more designs than cards", 1, 2, 3);
+    let most = u32::MAX as u64 / 6;
+    refuse(&mut c, r, "an opening of packs of 5 whose packs and cards Core could not count in 32 bits", most + 1, 5, 1);
+    let (mut e, ekey) = prepare(&mut c, most, 0, "P #", "p/");
+    e.pictures = vec![("D".into(), 1)];
+    e.cards = 5;
+    e.creator = Address::default();
+    let res = open(&mut c, &e, &ekey);
+    r.check("and one of as many as Core can count opens", res.is_ok(), res.err().unwrap_or_default());
+    let (mut e, ekey) = prepare(&mut c, 1, 0, "P #", "p/");
+    e.pictures = (0..5).map(|i| (format!("D{i}"), 1)).collect();
+    e.cards = 5;
+    e.creator = Address::default();
+    let res = open(&mut c, &e, &ekey);
+    r.check("an opening of one pack of 5 cards with 5 designs, more designs than packs, opens", res.is_ok(), res.err().unwrap_or_default());
+    let (mut e, ekey) = prepare(&mut c, 4, 0, "P #", "p/");
+    e.pictures = designs();
+    e.cards = 3;
+    e.creator = c.payer.pubkey();
+    r.refused_with("an opening of packs that names a creator: a drop of packs never hands its collection back", open(&mut c, &e, &ekey), "InvalidArgument");
+    e.cards = 0;
+    e.pictures = vec![("Ace".into(), 4)];
+    let res = open(&mut c, &e, &ekey);
+    r.check("and the same opening with no packs, the same creator, opens", res.is_ok(), res.err().unwrap_or_default());
+    r.check("the drop of packs records no creator: 32 zeros", c.data(&d.key)[288..320] == [0u8; 32], String::new());
+
+    println!("--- pack drops: the designs");
+    let res = claim(&mut c, &d, &buyer);
+    r.refused_with("a claim of a pack before any design is added", res, "Custom(6009)");
+    let payer = c.payer.pubkey();
+    let pic = |n: &str, s: u32| (n.as_bytes().to_vec(), s);
+    let attempt = |c: &mut Chain, r: &mut Report, what: &str, data: Vec<u8>| {
+        let mut ix = add_pictures_ix(c, &d, &payer, 0, &[]);
+        ix.data = data;
+        r.refused_with(what, c.send(&[ix], &[]), "InvalidArgument");
+    };
+    attempt(&mut c, r, "a last batch whose supplies come to the cap, 4, and not the cap times the cards, 12", add_pictures_data(0, &[pic("Ace", 2), pic("King", 1), pic("Queen", 1)]));
+    attempt(&mut c, r, "a last batch whose supplies come to 11", add_pictures_data(0, &[pic("Ace", 5), pic("King", 4), pic("Queen", 2)]));
+    attempt(&mut c, r, "a batch whose supplies come to 13", add_pictures_data(0, &[pic("Ace", 13)]));
+    let res = c.send(&[add_pictures_ix(&c, &d, &payer, 0, &d.pictures[..1])], &[]);
+    r.check("a first batch of one design, of 5", res.is_ok(), res.err().unwrap_or_default());
+    let res = claim(&mut c, &d, &buyer);
+    r.refused_with("a claim of a pack with one of the three designs added", res, "Custom(6009)");
+    let res = c.send(&[add_pictures_ix(&c, &d, &payer, 1, &d.pictures[1..])], &[]);
+    let st = pictures_state(&c, &d);
+    r.check("the last batch brings the supplies to 12, the cap times the cards per pack", res.is_ok() && st.loaded == 3 && st.sum == 12, res.err().unwrap_or_default());
+
+    println!("--- pack drops: claiming packs");
+    let t0 = c.balance(&d.treasury);
+    let res = claim(&mut c, &d, &buyer);
+    let pack1 = res.as_ref().map(|(a, _)| *a).unwrap_or_default();
+    r.check(
+        "a claim of one pack: \"Pack #1\", at the URI prefix and pack.json, the buyer's, in the drop's collection",
+        read_asset(&c, &pack1) == Some(Asset { owner: buyer.pubkey(), collection: d.collection, name: "Pack #1".into(), uri: "ar://packs/pack.json".into() }),
+        res.map(|(_, cu)| format!("{cu} CU")).unwrap_or_else(|e| e),
+    );
+    r.check(
+        "the drop counts one pack minted and its price, the treasury has it, the collection counts one, and no card is drawn",
+        counts(&c, &d) == (1, SOL / 100) && c.balance(&d.treasury) - t0 == SOL / 100 && collection_counts(&c, &d.collection) == (1, 1) && pictures_state(&c, &d).pics.iter().all(|p| p.2 == 0),
+        String::new(),
+    );
+    let attempt = |c: &mut Chain, r: &mut Report, what: &str, error: &str, change: &dyn Fn(&mut Vec<Instruction>)| {
+        let asset = Keypair::new();
+        let mut ixs = vec![claim_ix_for(c, &d, &buyer.pubkey(), &asset.pubkey())];
+        change(&mut ixs);
+        r.refused_with(what, c.send(&ixs, &[&buyer, &asset]), error);
+    };
+    attempt(&mut c, r, "a claim of a pack without the pictures account", "NotEnoughAccountKeys", &|ixs| ixs[0].accounts.truncate(8));
+    let other = opened_packs(&mut c, 4, 3, 0, "Pack #", "ar://packs/", designs());
+    let theirs = pictures_address(&c, &other);
+    attempt(&mut c, r, "a claim of a pack with another drop's pictures account", "InvalidSeeds", &|ixs| ixs[0].accounts[8] = AccountMeta::new_readonly(theirs, false));
+    // what a claim of packs may share its transaction with: anything, since it draws nothing
+    let asset = Keypair::new();
+    let ixs = vec![claim_ix_for(&c, &d, &buyer.pubkey(), &asset.pubkey()), Instruction { program_id: MEMO, accounts: vec![], data: b"hi".to_vec() }];
+    let res = c.send(&ixs, &[&buyer, &asset]);
+    let pack2 = asset.pubkey();
+    r.check("a claim of a pack with another program's instruction in its transaction goes through: nothing is drawn", res.is_ok() && counts(&c, &d).0 == 2, res.err().unwrap_or_default());
+    let res = claim_k(&mut c, &d, &buyer, 2);
+    let more = res.as_ref().map(|(a, _)| a.clone()).unwrap_or_default();
+    let names: Vec<String> = more.iter().filter_map(|a| read_asset(&c, a)).map(|a| a.name).collect();
+    r.check("a claim of two packs: \"Pack #3\" and \"Pack #4\", and the drop is sold out", names == vec!["Pack #3", "Pack #4"] && counts(&c, &d).0 == 4, names.join(", "));
+    r.refused_with("a fifth pack", claim(&mut c, &d, &buyer), "Custom(6001)");
+
+    println!("--- pack drops: opening a pack");
+    let want = expected_cards(&c, &d);
+    let before = c.balance(&buyer.pubkey());
+    let pack_lamports = c.balance(&pack1);
+    let pack_len = c.data(&pack1).len();
+    let res = open_pack(&mut c, &d, &buyer, &pack1);
+    let cards = res.as_ref().map(|(a, _)| a.clone()).unwrap_or_default();
+    let got: Vec<Option<Asset>> = cards.iter().map(|a| read_asset(&c, a)).collect();
+    let expect: Vec<Option<Asset>> = want
+        .iter()
+        .enumerate()
+        .map(|(j, i)| Some(Asset { owner: buyer.pubkey(), collection: d.collection, name: format!("{} #{}", d.pictures[*i].0, j + 1), uri: format!("ar://packs/{i}.json") }))
+        .collect();
+    r.check(
+        "a pack opened: its three cards are the designs the draw says, named after them and numbered 1 to 3 in the drop, at the design's URI, the holder's",
+        res.is_ok() && got == expect,
+        format!("{}; {:?}", res.as_ref().map(|(_, cu)| format!("{cu} CU")).unwrap_or_else(|e| e.clone()), got.iter().map(|a| a.as_ref().map(|a| a.name.clone()).unwrap_or_default()).collect::<Vec<_>>()),
+    );
+    let rent1 = c.svm.minimum_balance_for_rent_exemption(1);
+    let back = c.svm.minimum_balance_for_rent_exemption(pack_len) - rent1;
+    r.check(
+        "the pack is burned: Core's account of one byte, a 0, holding the rent of a byte and Core's fee",
+        c.owner(&pack1) == CORE && c.data(&pack1) == vec![0] && c.balance(&pack1) == pack_lamports - back && read_asset(&c, &pack1).is_none(),
+        format!("{} lamports, {:?}", c.balance(&pack1), c.data(&pack1)),
+    );
+    let card_cost: u64 = cards.iter().map(|a| c.balance(a)).sum();
+    r.check(
+        "the holder paid the cards' rent and Core's fees, and was sent back the rent of the pack's bytes but one",
+        before + back - card_cost == c.balance(&buyer.pubkey()),
+        format!("{back} lamports back, {card_cost} paid"),
+    );
+    let st = pictures_state(&c, &d);
+    let mut by_design = vec![0u32; 3];
+    for i in &want {
+        by_design[*i] += 1;
+    }
+    r.check(
+        "the collection has minted 4 packs and 3 cards and holds 6; the pictures account counts one pack opened and each card's design",
+        collection_counts(&c, &d.collection) == (7, 6) && st.opened == 1 && st.pics.iter().map(|p| p.2).collect::<Vec<_>>() == by_design,
+        format!("{:?}, {:?}", collection_counts(&c, &d.collection), st.pics),
+    );
+    r.check("the drop's own account is not changed by an opening: 4 packs minted", counts(&c, &d) == (4, 4 * SOL / 100), String::new());
+
+    println!("--- pack drops: what an opening of a pack refuses");
+    let stranger = c.funded(10 * SOL);
+    let relay = Address::new_unique();
+    c.svm.add_program(relay, relay_so).expect("the relay does not load");
+    let attempt = |c: &mut Chain, r: &mut Report, what: &str, error: &str, holder: &Keypair, d: &Drop, pack: &Address, change: &dyn Fn(&mut Vec<Instruction>, &mut Vec<Keypair>)| {
+        let mut cards: Vec<Keypair> = (0..d.cards).map(|_| Keypair::new()).collect();
+        let keys: Vec<Address> = cards.iter().map(|k| k.pubkey()).collect();
+        let mut ixs = vec![open_pack_ix(c, d, &holder.pubkey(), pack, &keys)];
+        change(&mut ixs, &mut cards);
+        let mut signers: Vec<&Keypair> = vec![holder];
+        signers.extend(cards.iter());
+        // only the keys the transaction asks a signature of
+        signers.retain(|k| ixs.iter().any(|ix| ix.accounts.iter().any(|m| m.pubkey == k.pubkey() && m.is_signer)));
+        r.refused_with(what, c.send(&ixs, &signers), error);
+    };
+    let none = |_: &mut Vec<Instruction>, _: &mut Vec<Keypair>| ();
+    attempt(&mut c, r, "an opening by someone who does not hold the pack", "IllegalOwner", &stranger, &d, &pack2, &none);
+    attempt(&mut c, r, "an opening of a card of the drop given as the pack", "Custom(6011)", &buyer, &d, &cards[0], &none);
+    let theirs = claim(&mut c, &other, &buyer).expect("a pack of the other drop").0;
+    attempt(&mut c, r, "an opening of another drop's pack, of the same name and URI, as this drop's", "Custom(6011)", &buyer, &d, &theirs, &none);
+    attempt(&mut c, r, "an opening of the pack already opened, which is burned", "Custom(6011)", &buyer, &d, &pack1, &none);
+    attempt(&mut c, r, "an opening with a wallet in the pack's place", "Custom(6011)", &buyer, &d, &stranger.pubkey(), &none);
+    attempt(&mut c, r, "an opening with one card fewer than a pack has", "NotEnoughAccountKeys", &buyer, &d, &pack2, &|ixs, cards| {
+        ixs[0].accounts.pop();
+        cards.pop();
+    });
+    attempt(&mut c, r, "an opening with one card more", "NotEnoughAccountKeys", &buyer, &d, &pack2, &|ixs, cards| {
+        let k = Keypair::new();
+        ixs[0].accounts.push(AccountMeta::new(k.pubkey(), true));
+        cards.push(k);
+    });
+    attempt(&mut c, r, "an opening with a card that did not sign", "MissingRequiredSignature", &buyer, &d, &pack2, &|ixs, cards| {
+        ixs[0].accounts[11].is_signer = false;
+        cards.remove(1);
+    });
+    attempt(&mut c, r, "an opening with the same card twice", "InvalidAccountData", &buyer, &d, &pack2, &|ixs, cards| {
+        ixs[0].accounts[12] = ixs[0].accounts[11].clone();
+        cards.remove(2);
+    });
+    attempt(&mut c, r, "an opening with another program's instruction after it", "InstructionError(0, Custom(6010))", &buyer, &d, &pack2, &|ixs, _| {
+        ixs.push(Instruction { program_id: MEMO, accounts: vec![], data: b"hi".to_vec() })
+    });
+    attempt(&mut c, r, "an opening called by another program", "Custom(6010)", &buyer, &d, &pack2, &|ixs, _| {
+        let mut call = ixs[0].clone();
+        call.program_id = relay;
+        call.accounts.insert(0, AccountMeta::new_readonly(ixs[0].program_id, false));
+        ixs[0] = call;
+    });
+    attempt(&mut c, r, "an opening with the Clock sysvar in SlotHashes' place", "InvalidArgument", &buyer, &d, &pack2, &|ixs, _| {
+        ixs[0].accounts[8] = AccountMeta::new_readonly(address!("SysvarC1ock11111111111111111111111111111111"), false)
+    });
+    let theirs_pics = pictures_address(&c, &other);
+    attempt(&mut c, r, "an opening with another drop's pictures account", "InvalidSeeds", &buyer, &d, &pack2, &|ixs, _| ixs[0].accounts[7] = AccountMeta::new(theirs_pics, false));
+    attempt(&mut c, r, "an opening with the pictures account not writable", "InvalidAccountData", &buyer, &d, &pack2, &|ixs, _| ixs[0].accounts[7].is_writable = false);
+    let coll = other.collection;
+    attempt(&mut c, r, "an opening with another drop's collection", "InvalidAccountData", &buyer, &d, &pack2, &|ixs, _| ixs[0].accounts[3] = AccountMeta::new(coll, false));
+    attempt(&mut c, r, "an opening without the holder's signature", "MissingRequiredSignature", &buyer, &d, &pack2, &|ixs, _| ixs[0].accounts[0].is_signer = false);
+    let plain = opened(&mut c, 3, 0, "Plain #", "ar://packs/");
+    let (nft, _) = claim(&mut c, &plain, &buyer).expect("an NFT of a drop claimed directly");
+    let mut as_pack = plain.clone();
+    as_pack.cards = 3;
+    attempt(&mut c, r, "an opening on a drop claimed directly, of one of its NFTs", "Custom(6011)", &buyer, &as_pack, &nft, &none);
+    let (mut unloaded, ukey) = prepare(&mut c, 2, 0, "Pack #", "ar://packs/");
+    unloaded.pictures = designs();
+    unloaded.cards = 3;
+    unloaded.creator = Address::default();
+    open(&mut c, &unloaded, &ukey).expect("a drop of packs");
+    attempt(&mut c, r, "an opening on a drop of packs whose designs are not all added", "Custom(6009)", &buyer, &unloaded, &pack2, &none);
+    r.check("none of those opened a pack or drew a card", pictures_state(&c, &d).opened == 1 && collection_counts(&c, &d.collection) == (7, 6) && read_asset(&c, &pack2).is_some(), String::new());
+
+    println!("--- pack drops: a pack changes hands");
+    let friend = c.funded(SOL);
+    let res = c.send(&[core_transfer_ix(&pack2, &d.collection, &buyer.pubkey(), &friend.pubkey())], &[&buyer]);
+    r.check("the buyer sends a pack to another wallet through Core", res.is_ok() && read_asset(&c, &pack2).map(|a| a.owner) == Some(friend.pubkey()), res.err().unwrap_or_default());
+    let res = open_pack(&mut c, &d, &buyer, &pack2);
+    r.refused_with("the buyer can no longer open it", res, "IllegalOwner");
+    let want = expected_cards(&c, &d);
+    let res = open_pack(&mut c, &d, &friend, &pack2);
+    let got: Vec<Option<Asset>> = res.as_ref().map(|(a, _)| a.iter().map(|x| read_asset(&c, x)).collect()).unwrap_or_default();
+    let ok = got.iter().zip(&want).enumerate().all(|(j, (a, i))| a.as_ref().map(|a| a.owner == friend.pubkey() && a.name == format!("{} #{}", d.pictures[*i].0, 4 + j)) == Some(true));
+    r.check("the new holder opens it: cards 4 to 6 of the drop, theirs", res.is_ok() && ok && got.len() == 3, res.err().unwrap_or_default());
+
+    println!("--- pack drops: never handed back");
+    for p in &more {
+        open_pack(&mut c, &d, &buyer, p).expect("the last packs open");
+    }
+    let st = pictures_state(&c, &d);
+    r.check(
+        "every pack opened: each design has minted exactly its supply, 5, 4 and 3, and the collection has minted 16 and holds 12",
+        st.opened == 4 && st.pics.iter().map(|p| p.2).collect::<Vec<_>>() == vec![5, 4, 3] && collection_counts(&c, &d.collection) == (16, 12),
+        format!("{:?}", st.pics),
+    );
+    let res = c.send(&[hand_back_ix(&c, &d, &payer)], &[]);
+    r.refused_with("sold out and every pack opened, the wallet that opened the drop asks for its collection: refused, it names no creator", res, "InvalidAccountData");
+    let res = c.send(&[hand_back_ix(&c, &d, &buyer.pubkey())], &[&buyer]);
+    r.refused_with("and so is anyone else", res, "InvalidAccountData");
+    r.check("the collection is still the drop's authority's", c.data(&d.collection)[1..33] == d.auth.as_ref()[..], String::new());
+
+    println!("--- pack drops: opening after the drop is sold out and after its stop");
+    let mut c = Chain::new(drop_so, core_so);
+    let t = 1_800_000_000;
+    c.set_time(t);
+    set_slot_hash(&mut c, 3, [1; 32]);
+    let ann = c.funded(10 * SOL);
+    let (mut s, key) = prepare(&mut c, 3, 0, "Stop #", "s/");
+    s.pictures = vec![("One".into(), 3), ("Two".into(), 3)];
+    s.cards = 2;
+    s.creator = Address::default();
+    s.stop = t + 100;
+    open(&mut c, &s, &key).expect("the drop opens");
+    load_pictures(&mut c, &s).expect("the designs");
+    let (packs, _) = claim_k(&mut c, &s, &ann, 2).expect("two packs");
+    c.set_time(t + 100);
+    r.refused_with("at the stop, a claim of a pack is refused", claim(&mut c, &s, &ann), "Custom(6004)");
+    let res = open_pack(&mut c, &s, &ann, &packs[0]);
+    r.check("and a pack is still opened, after the stop", res.is_ok(), res.err().unwrap_or_default());
+    let payer = c.payer.pubkey();
+    r.refused_with("past the stop, the collection is not handed back", c.send(&[hand_back_ix(&c, &s, &payer)], &[]), "InvalidAccountData");
+    c.set_time(t + 100 * 365 * 86400);
+    let res = open_pack(&mut c, &s, &ann, &packs[1]);
+    r.check("and the other a hundred years on", res.is_ok() && pictures_state(&c, &s).opened == 2, res.err().unwrap_or_default());
+    let (mut q, key) = prepare(&mut c, 2, 0, "Out #", "o/");
+    q.pictures = vec![("X".into(), 4)];
+    q.cards = 2;
+    q.creator = Address::default();
+    open(&mut c, &q, &key).expect("the drop opens");
+    load_pictures(&mut c, &q).expect("the designs");
+    let (packs, _) = claim_k(&mut c, &q, &ann, 2).expect("sold out");
+    open_pack(&mut c, &q, &ann, &packs[0]).expect("one opened");
+    let res = open_pack(&mut c, &q, &ann, &packs[1]);
+    r.check("on a sold out drop, the last pack opens, its cards the last of the supply", res.is_ok() && pictures_state(&c, &q).pics[0].2 == 4, res.err().unwrap_or_default());
+
+    println!("--- pack drops: a pack burned through Core itself");
+    let (mut b, key) = prepare(&mut c, 2, 0, "Burn #", "b/");
+    b.pictures = vec![("X".into(), 2)];
+    b.cards = 1;
+    b.creator = Address::default();
+    open(&mut c, &b, &key).expect("the drop opens");
+    load_pictures(&mut c, &b).expect("the designs");
+    let (packs, _) = claim_k(&mut c, &b, &ann, 2).expect("its two packs");
+    let res = c.send(&[core_burn_ix(&packs[0], &b.collection, &ann.pubkey())], &[&ann]);
+    r.check("its holder can burn a pack through Core, without opening it", res.is_ok(), res.err().unwrap_or_default());
+    r.refused_with("it can then never be opened", open_pack(&mut c, &b, &ann, &packs[0]), "Custom(6011)");
+    let res = open_pack(&mut c, &b, &ann, &packs[1]);
+    r.check("the other pack opens", res.is_ok(), res.err().unwrap_or_default());
+    r.refused_with("the drop is sold out", claim(&mut c, &b, &ann), "Custom(6001)");
+    let st = pictures_state(&c, &b);
+    r.check(
+        "and the burned pack's card stays in the pool for good, never minted: one of the design's two",
+        st.opened == 1 && st.pics[0].1 == 2 && st.pics[0].2 == 1,
+        format!("{:?}", st.pics),
+    );
+    r.refused_with("nothing is left sealed, so no opening goes through again", open_pack(&mut c, &b, &ann, &packs[1]), "Custom(6011)");
+
+    println!("--- pack drops: with a split, phases and a limit, which counts packs");
+    let mut c = Chain::new(drop_so, core_so);
+    let t = 1_900_000_000;
+    c.set_time(t);
+    set_slot_hash(&mut c, 9, [3; 32]);
+    let ann = c.funded(10 * SOL);
+    let bob = c.funded(10 * SOL);
+    let partners: Vec<Keypair> = (0..2).map(|_| c.funded(SOL)).collect();
+    let (mut d, key) = prepare(&mut c, 6, SOL / 100, "Split #", "ar://split/");
+    d.pictures = vec![("Sun".into(), 10), ("Moon".into(), 10), ("Star".into(), 10)];
+    d.cards = 5;
+    d.creator = Address::default();
+    d.others = vec![(partners[0].pubkey(), 30), (partners[1].pubkey(), 20)];
+    d.phases = vec![(t + 100, 2 * SOL / 100, vec![])];
+    d.limit = 3;
+    d.list = vec![ann.pubkey()];
+    open(&mut c, &d, &key).expect("the drop does not open");
+    load_pictures(&mut c, &d).expect("the designs");
+    let bal = |c: &Chain| [c.balance(&d.treasury), c.balance(&partners[0].pubkey()), c.balance(&partners[1].pubkey())];
+    let b0 = bal(&c);
+    r.refused_with("in the first phase, a wallet not on its list", claim_k(&mut c, &d, &bob, 1), "Custom(6006)");
+    let res = claim_k(&mut c, &d, &ann, 2);
+    let b1 = bal(&c);
+    let packs_ann = res.as_ref().map(|(a, _)| a.clone()).unwrap_or_default();
+    r.check(
+        "the listed wallet claims two packs in the first phase: its receipt counts two, each price split 50, 30 and 20",
+        res.is_ok() && receipt_count(&c, &d, &ann.pubkey()) == 2 && b1[0] - b0[0] == 2 * SOL / 200 && b1[1] - b0[1] == 2 * 3 * SOL / 1000 && b1[2] - b0[2] == 2 * 2 * SOL / 1000,
+        res.as_ref().map(|(_, cu)| format!("{cu} CU")).unwrap_or_else(|e| e.clone()),
+    );
+    open_pack(&mut c, &d, &ann, &packs_ann[0]).expect("a pack of five opens");
+    c.set_time(t + 100);
+    r.refused_with("in the second phase, two more packs is over its limit of three, opening one notwithstanding", claim_k(&mut c, &d, &ann, 2), "Custom(6002)");
+    let res = claim_k(&mut c, &d, &ann, 1);
+    let b2 = bal(&c);
+    r.check("one more pack goes through, at the second phase's price", res.is_ok() && receipt_count(&c, &d, &ann.pubkey()) == 3 && b2[0] - b1[0] == SOL / 100, res.err().unwrap_or_default());
+    let res = claim_k(&mut c, &d, &bob, 3);
+    r.check("another wallet claims the last three packs: sold out", res.is_ok() && counts(&c, &d) == (6, 2 * SOL / 100 + 4 * 2 * SOL / 100), res.err().unwrap_or_default());
+
+    println!("--- pack drops: drawn within each design's supply, sold out and every pack opened");
+    let mut c = Chain::new(drop_so, core_so);
+    let buyers: Vec<Keypair> = (0..3).map(|_| c.funded(100 * SOL)).collect();
+    // 11 packs of 5: 55 cards, designs of 1 to 10
+    let d = opened_packs(&mut c, 11, 5, 0, "Box #", "https://cards.example/", (1..=10).map(|i| (format!("Card {i}"), i)).collect());
+    let mut rng = Rng(0xB0C5_5EED);
+    let mut held: Vec<(usize, Address)> = vec![];
+    while counts(&c, &d).0 < 11 {
+        let left = 11 - counts(&c, &d).0 as usize;
+        let k = (1 + rng.below(5) as usize).min(left);
+        let who = rng.below(3) as usize;
+        let (packs, _) = claim_k(&mut c, &d, &buyers[who], k).expect("packs");
+        held.extend(packs.into_iter().map(|p| (who, p)));
+    }
+    let (mut within, mut as_drawn, mut numbered) = (true, true, true);
+    let mut cu5 = vec![];
+    let mut seen = std::collections::HashSet::new();
+    for (n, (who, pack)) in held.iter().enumerate() {
+        let mut h = [0u8; 32];
+        for b in h.iter_mut() {
+            *b = rng.below(256) as u8;
+        }
+        set_slot_hash(&mut c, 100 + n as u64, h);
+        let want = expected_cards(&c, &d);
+        let first = pictures_state(&c, &d).opened * 5 + 1;
+        match open_pack(&mut c, &d, &buyers[*who], pack) {
+            Ok((cards, cu)) => {
+                cu5.push(cu);
+                for (j, a) in cards.iter().enumerate() {
+                    let i = want[j];
+                    let asset = read_asset(&c, a);
+                    as_drawn &= asset.as_ref().map(|a| a.name.starts_with(&format!("Card {} #", i + 1)) && a.uri == format!("https://cards.example/{i}.json") && a.owner == buyers[*who].pubkey()) == Some(true);
+                    let number = first + j as u64;
+                    numbered &= asset.map(|a| a.name.ends_with(&format!(" #{number}"))) == Some(true) && seen.insert(number);
+                }
+            }
+            Err(_) => as_drawn = false,
+        }
+        within &= pictures_state(&c, &d).pics.iter().all(|p| p.2 <= p.1);
+    }
+    let st = pictures_state(&c, &d);
+    r.check("after every opening, no design has minted more than its supply", within, format!("{} packs opened", held.len()));
+    r.check("every card is the design the draw says, the holder's", as_drawn, String::new());
+    r.check("the cards are numbered 1 to 55 across the drop, each once", numbered && seen.len() == 55, String::new());
+    r.check("every pack opened, each design has minted exactly its supply, 1 to 10", st.opened == 11 && st.pics.iter().all(|p| p.2 == p.1), format!("{:?}", st.pics.iter().map(|p| p.2).collect::<Vec<_>>()));
+    r.check("and the collection has minted 11 packs and 55 cards, and holds the 55 cards", collection_counts(&c, &d.collection) == (66, 55), format!("{:?}", collection_counts(&c, &d.collection)));
+    let avg = |v: &[u64]| if v.is_empty() { 0 } else { v.iter().sum::<u64>() / v.len() as u64 };
+    println!("      compute units of an opening of a pack of five on a drop of ten designs: {} on average, {} at most", avg(&cu5), cu5.iter().max().unwrap_or(&0));
+
+    println!("--- pack drops: the largest opening and the largest claim");
+    let mut c = Chain::new(drop_so, core_so);
+    set_slot_hash(&mut c, 77, [9; 32]);
+    let buyer = c.funded(10 * SOL);
+    let others: Vec<Keypair> = (0..3).map(|_| c.funded(SOL)).collect();
+    // 100 designs of 32-byte names, the longest URI prefix, packs of five
+    let name32 = |i: usize| format!("{i:0>32}");
+    let (mut d, key) = prepare(&mut c, 20, SOL / 100, &"N".repeat(31), &"u".repeat(128));
+    d.pictures = (0..100).map(|i| (name32(i), 1)).collect();
+    d.cards = 5;
+    d.creator = Address::default();
+    d.others = others.iter().map(|o| (o.pubkey(), 10)).collect();
+    d.limit = 10;
+    open(&mut c, &d, &key).expect("the drop does not open");
+    load_pictures(&mut c, &d).expect("the designs");
+    c.send(&[create_receipt_ix(&c, &d, &buyer.pubkey(), 8)], &[&buyer]).expect("the receipt");
+    let assets: Vec<Address> = (0..5).map(|_| Keypair::new().pubkey()).collect();
+    let mut ix = claim_ix_for(&c, &d, &buyer.pubkey(), &assets[0]);
+    for a in &assets[1..] {
+        ix.accounts.push(AccountMeta::new(*a, true));
+    }
+    let size = tx_size(&[ix.clone()], &buyer.pubkey());
+    let res = claim_k(&mut c, &d, &buyer, 5);
+    let packs = res.as_ref().map(|(a, _)| a.clone()).unwrap_or_default();
+    r.check(
+        "a claim of five packs with four treasuries and a limit, paid for by its buyer, fits in a transaction and goes through",
+        size <= 1232 && res.is_ok(),
+        format!("{} accounts, {size} bytes of 1232, {}", ix.accounts.len(), res.as_ref().map(|(_, cu)| format!("{cu} CU")).unwrap_or_else(|e| e.clone())),
+    );
+    let keys: Vec<Address> = (0..5).map(|_| Keypair::new().pubkey()).collect();
+    let size = tx_size(&[open_pack_ix(&c, &d, &buyer.pubkey(), &packs[0], &keys)], &buyer.pubkey());
+    let budget = Instruction { program_id: COMPUTE_BUDGET, accounts: vec![], data: [vec![2], 1_400_000u32.to_le_bytes().to_vec()].concat() };
+    let with_budget = tx_size(&[budget, open_pack_ix(&c, &d, &buyer.pubkey(), &packs[0], &keys)], &buyer.pubkey());
+    let mut cus = vec![];
+    for (n, p) in packs.iter().enumerate() {
+        set_slot_hash(&mut c, 200 + n as u64, [n as u8 * 40 + 1; 32]);
+        if let Ok((_, cu)) = open_pack(&mut c, &d, &buyer, p) {
+            cus.push(cu);
+        }
+    }
+    r.check(
+        "an opening of a pack of five, paid for by its holder, fits in a transaction, and each of five goes through well within 1,400,000 compute units",
+        size <= 1232 && cus.len() == 5 && cus.iter().all(|cu| *cu < 1_400_000),
+        format!("16 accounts and 6 signatures, {size} bytes of 1232 ({with_budget} with a Compute Budget instruction); {cus:?} CU, with names of 32 bytes, a URI prefix of 128 and 100 designs"),
+    );
+}
+
 struct Rng(u64);
 impl Rng {
     fn next(&mut self) -> u64 {
@@ -3068,6 +3623,7 @@ fn main() {
     core_counts_in_32_bits(&mut r, &drop_so, &core_so);
     refusals(&mut r, &drop_so, &core_so);
     random_pictures(&mut r, &drop_so, &core_so, &relay_so);
+    pack_drops(&mut r, &drop_so, &core_so, &relay_so);
     random_run(&mut r, &drop_so, &core_so, 1500);
     println!("\n{} passed, {} failed", r.passed, r.failed);
     std::process::exit(if r.failed == 0 { 0 } else { 1 });

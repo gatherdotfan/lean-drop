@@ -1081,6 +1081,24 @@ theorem checkMinted_goes {asset buyer collection : AccountView} {data dataLen : 
 
 /-! ## Minting -/
 
+/-- How long the URI of what a claim mints is: the URI prefix, the number and ".json", or on a drop of
+packs the URI prefix and "pack.json". -/
+theorem mintUri_length (s : SvmState) (d number : UInt64) :
+    (VerifyFrame.mintUri s d number).length =
+      if (s.readU8 (d + offCards)).toUInt64 = 0 then
+        (s.readU8 (d + offUriLen)).toNat + (decimal number.toNat).length + 5
+      else (s.readU8 (d + offUriLen)).toNat + 9 := by
+  unfold VerifyFrame.mintUri
+  split <;> simp only [List.length_append, VerifyNames.readBytes_length] <;> rfl
+
+/-- No longer than the URI prefix and 25 bytes. -/
+theorem mintUri_length_le (s : SvmState) (d number : UInt64) :
+    (VerifyFrame.mintUri s d number).length ≤ (s.readU8 (d + offUriLen)).toNat + 25 := by
+  have hdec := VerifyNames.decimal_length number.toNat_lt
+  rw [mintUri_length]
+  split <;> omega
+
+
 /-- `mint`, up to its call to Metaplex Core: it always gets there, in a state `u` of which what
 `LeanDrop.VerifyFrame.mint_run` says of that state holds, and if the call and the check after it then
 go through, `mint` does. -/
@@ -1099,9 +1117,7 @@ theorem mint_at {c : ClaimAccounts} {pp : Pictures} {number : UInt64} {t : SvmSt
       u.readBytes data dataLen.toNat = createV1
         (t.readBytes (AccountView.dataPtr c.drop + offName)
           (t.readU8 (AccountView.dataPtr c.drop + offNameLen)).toNat ++ decimal number.toNat)
-        (t.readBytes (AccountView.dataPtr c.drop + offUri)
-          (t.readU8 (AccountView.dataPtr c.drop + offUriLen)).toNat ++ decimal number.toNat
-          ++ dotJson) →
+        (VerifyFrame.mintUri t (AccountView.dataPtr c.drop) number) →
       u.cpiHandler = t.cpiHandler → accs.toNat + 72 = data.toNat → dataLen.toNat ≤ 216 →
       ∃ s', (coreCreateSigned accs data dataLen (AccountView.keyPtr c.drop)
           (t.readU8 (AccountView.dataPtr c.drop + offBump)) >>= fun _ =>
@@ -1117,14 +1133,16 @@ theorem mint_at {c : ClaimAccounts} {pp : Pictures} {number : UInt64} {t : SvmSt
   step data t1 ha
   obtain ⟨hdata, hsp1, hmem1, hh1⟩ := stackAlloc_ok (k := 224) ha (by decide) rfl (by omega)
   clear ha
+  step kb t1' hk
+  obtain ⟨rfl, rfl⟩ := loadU8_ok hk
+  clear hk
   dsimp only
   rw [if_pos (by simp [hpp])]
-  refine runs_step (VerifyNames.createData_ok _ _ _ _) (fun dataLen t2 hcd => ?_)
-  obtain ⟨hbytes, -, hlen, hsp2, hmem2⟩ := VerifyNames.createData_run data (AccountView.dataPtr c.drop)
-    number dataLen t1 t2 (hl.of_frame (by rw [hmem1]) (by rw [hmem1]))
+  refine runs_step (VerifyFrame.mintData_ok _ _ _ _) (fun dataLen t2 hcd => ?_)
+  obtain ⟨hbytes, hlen, hsp2, hmem2, hh2⟩ := VerifyFrame.mintData_run
+    (hl.of_frame (by rw [hmem1]) (by rw [hmem1]))
     (by omega) (by omega) (by rw [hsp1]; omega) (by omega) (by rw [hsp1]; omega) (by rw [hsp1]; omega)
     hcd
-  have hh2 := createData_handler hcd
   clear hcd
   rw [hsp1] at hsp2 hmem2
   have hsp2' : t2.stackSp.toNat + 24 = data.toNat := by
@@ -1174,14 +1192,13 @@ theorem mint_at {c : ClaimAccounts} {pp : Pictures} {number : UInt64} {t : SvmSt
   have hbytes' : u6.readBytes data dataLen.toNat = createV1
       (t.readBytes (AccountView.dataPtr c.drop + offName)
         (t.readU8 (AccountView.dataPtr c.drop + offNameLen)).toNat ++ decimal number.toNat)
-      (t.readBytes (AccountView.dataPtr c.drop + offUri)
-        (t.readU8 (AccountView.dataPtr c.drop + offUriLen)).toNat ++ decimal number.toNat
-        ++ dotJson) := by
+      (VerifyFrame.mintUri t (AccountView.dataPtr c.drop) number) := by
     have e1 : ∀ (a : UInt64) (k : Nat), t1.readBytes a k = t.readBytes a k :=
       fun a k => VerifyNames.readBytes_congr fun i _ => by rw [hmem1]
     have e2 : ∀ a : UInt64, t1.readU8 a = t.readU8 a :=
       fun a => by show t1.mem a = t.mem a; rw [hmem1]
-    rw [e1, e1, e2, e2] at hbytes
+    simp only [VerifyFrame.mintUri, e1, e2] at hbytes
+    unfold VerifyFrame.mintUri
     rw [← hbytes]
     exact VerifyNames.readBytes_eq_of_mem_eq (by omega) fun x h1 h2 =>
       (T0.frame x (by omega)).trans (by rw [hmem3])
@@ -1234,8 +1251,8 @@ theorem mint_goes {c : ClaimAccounts} {number r : UInt64} {b t : SvmState}
     (W : Good b c) (hz : t.readU64 (c.asset + ABI.accLamportsOffset) = 0)
     (hpaid : (CoreModel.rent r (75
         + ((t.readU8 (AccountView.dataPtr c.drop + offNameLen)).toNat + (decimal number.toNat).length)
-        + ((t.readU8 (AccountView.dataPtr c.drop + offUriLen)).toNat + (decimal number.toNat).length
-          + 5)).toUInt64 + CoreModel.assetFee).toNat
+        + (VerifyFrame.mintUri t (AccountView.dataPtr c.drop) number).length).toUInt64
+          + CoreModel.assetFee).toNat
       ≤ (t.readU64 (c.buyer + ABI.accLamportsOffset)).toNat) :
     ∃ s', mint c pp number t = .ok () s' := by
   have l1 := L.drop
@@ -1255,18 +1272,13 @@ theorem mint_goes {c : ClaimAccounts} {number r : UInt64} {b t : SvmState}
     fun u accs data dataLen hspu haccs hup r0 r1 r2 r3 r4 r5 hbytes hh hdat hdl => ?_
   obtain ⟨name, hname⟩ : ∃ name, name = t.readBytes (AccountView.dataPtr c.drop + offName)
       (t.readU8 (AccountView.dataPtr c.drop + offNameLen)).toNat ++ decimal number.toNat := ⟨_, rfl⟩
-  obtain ⟨uri, huri⟩ : ∃ uri, uri = t.readBytes (AccountView.dataPtr c.drop + offUri)
-      (t.readU8 (AccountView.dataPtr c.drop + offUriLen)).toNat ++ decimal number.toNat
-      ++ dotJson := ⟨_, rfl⟩
+  obtain ⟨uri, huri⟩ : ∃ uri, uri = VerifyFrame.mintUri t (AccountView.dataPtr c.drop) number :=
+    ⟨_, rfl⟩
   rw [← hname, ← huri] at hbytes
   have hnl : name.length = (t.readU8 (AccountView.dataPtr c.drop + offNameLen)).toNat
       + (decimal number.toNat).length := by
     rw [hname, List.length_append, VerifyNames.readBytes_length]
-  have hul : uri.length = (t.readU8 (AccountView.dataPtr c.drop + offUriLen)).toNat
-      + (decimal number.toNat).length + 5 := by
-    rw [huri, List.length_append, List.length_append, VerifyNames.readBytes_length]
-    rfl
-  rw [← hnl, ← hul] at hpaid
+  rw [← hnl, ← huri] at hpaid
   -- the state the call begins in, against the state the claim began in
   have hbu : ∀ x : UInt64, c.buyer.toNat ≤ x.toNat →
       (x.toNat < c.buyer.toNat + 72 ∨ c.buyer.toNat + 80 ≤ x.toNat) →
@@ -1734,8 +1746,8 @@ theorem payAndMint_goes {c : ClaimAccounts} {sp : Splits} {pp : Pictures} {numbe
     (hcost : paidAll b c sp price + ((128 + (75
           + ((b.readU8 (AccountView.dataPtr c.drop + offNameLen)).toNat
             + (decimal number.toNat).length)
-          + ((b.readU8 (AccountView.dataPtr c.drop + offUriLen)).toNat
-            + (decimal number.toNat).length + 5))) * r.toNat + CoreModel.assetFee.toNat)
+          + (VerifyFrame.mintUri b (AccountView.dataPtr c.drop) number).length)) * r.toNat
+          + CoreModel.assetFee.toNat)
       ≤ (b.readU64 (c.buyer + ABI.accLamportsOffset)).toNat
         + (b.readU64 (c.asset + ABI.accLamportsOffset)).toNat) :
     ∃ s', payAndMint c sp pp number price t = .ok () s' := by
@@ -1914,9 +1926,14 @@ theorem payAndMint_goes {c : ClaimAccounts} {sp : Splits} {pp : Pictures} {numbe
     (by omega) (by omega) L qfr W qz ?_
   have e9 : s5.readU8 (AccountView.dataPtr c.drop + offNameLen)
       = b.readU8 (AccountView.dataPtr c.drop + offNameLen) := n9
-  have e10 : s5.readU8 (AccountView.dataPtr c.drop + offUriLen)
-      = b.readU8 (AccountView.dataPtr c.drop + offUriLen) := n10
-  rw [e9, e10, qb]
+  have emu : VerifyFrame.mintUri s5 (AccountView.dataPtr c.drop) number
+      = VerifyFrame.mintUri b (AccountView.dataPtr c.drop) number :=
+    VerifyFrame.mintUri_congr (by omega) fun x h1 h2 =>
+      qfr _ (by omega) (by omega)
+        (by rcases L.treasury with h | ⟨h, -⟩ <;> omega)
+        (by rcases L.t2 with h | ⟨h, -⟩ <;> omega) (by rcases L.t3 with h | ⟨h, -⟩ <;> omega)
+        (by rcases L.t4 with h | ⟨h, -⟩ <;> omega) (by omega)
+  rw [e9, emu, qb]
   exact Nat.le_trans (cost_le r _) (by omega)
 
 /-! ## A good claim -/
@@ -2327,12 +2344,12 @@ theorem splitFrom_of_frame {s t : SvmState} {c : ClaimAccounts} {last : AccountV
   exact ⟨walk_of_frame hfr hd _ last hoff hsz' hb hb' hfull h.walk, h.t2, h.t3, h.t4⟩
 
 /-- The claim's checks from the allowlist on, as `Ready.claimChecks` runs them. -/
-def checksRest (c : ClaimAccounts) (pp : Pictures) (n : UInt64) (progId ixPtr : Ptr)
+def checksRest (c : ClaimAccounts) (pp : Pictures) (cards n : UInt64) (progId ixPtr : Ptr)
     (ixLen rootOff : UInt64) :
     SolanaM (ClaimAccounts × Splits × AccountView × List AccountView × Pictures) := do
   let d := AccountView.dataPtr c.drop
-  let prev := if pp.count == 0 then c.coreProg else pp.ixs
-  let extra : UInt64 := if pp.count == 0 then 0 else 3
+  let prev := if cards != 0 then pp.pics else if pp.count == 0 then c.coreProg else pp.ixs
+  let extra : UInt64 := if cards != 0 then 1 else if pp.count == 0 then 0 else 3
   allowRule d (AccountView.keyPtr c.buyer) ixPtr ixLen rootOff
   let limit := (← loadU32 d offLimit).toUInt64
   let treasuries := (← loadU8 d offTreasuries).toUInt64
@@ -2352,7 +2369,7 @@ theorem checks_front {a0 : AccountView} {n : UInt64} {progId ixPtr : Ptr} {ixLen
     (h : Ready.claimChecks a0 n progId ixPtr ixLen s = .ok r s') :
     ∃ (c : ClaimAccounts) (s0 : SvmState), claimAccounts a0 progId s = .ok c s0 ∧
       ∃ (pp : Pictures) (s1 : SvmState),
-        pictureRule c n (s0.readU8 (AccountView.dataPtr c.drop + offPictures)).toUInt64 progId s0
+        claimPictures c n (s0.readU8 (AccountView.dataPtr c.drop + offCards)).toUInt64 progId s0
           = .ok pp s1 ∧
       ∃ (price rootOff : UInt64) (sF : SvmState) (number newCollected : UInt64) (sT : SvmState),
         priceRule (AccountView.dataPtr c.drop) (phasesOf s1 (AccountView.dataPtr c.drop)) s1
@@ -2361,7 +2378,7 @@ theorem checks_front {a0 : AccountView} {n : UInt64} {progId ixPtr : Ptr} {ixLen
           (s1.readU64 (AccountView.dataPtr c.drop + offCap)) price
           (s1.readU64 (AccountView.dataPtr c.drop + offCollected)) sF = .ok (number, newCollected) sF ∧
         timeRule (AccountView.dataPtr c.drop) (phasesOf s1 (AccountView.dataPtr c.drop)) sF = .ok () sT ∧
-        checksRest c pp n progId ixPtr ixLen rootOff sT = .ok r s' := by
+        checksRest c pp (s0.readU8 (AccountView.dataPtr c.drop + offCards)).toUInt64 n progId ixPtr ixLen rootOff sT = .ok r s' := by
   unfold Ready.claimChecks at h
   obtain ⟨c, s0, h0, h⟩ := bind_ok h
   obtain ⟨pc, sx, hx, h⟩ := bind_ok h
@@ -2369,6 +2386,7 @@ theorem checks_front {a0 : AccountView} {n : UInt64} {progId ixPtr : Ptr} {ixLen
   obtain ⟨pp, s0', hpr, h⟩ := bind_ok h
   refine ⟨c, s0, h0, pp, s0', hpr, ?_⟩
   clear hpr h0
+  generalize (s0.readU8 (AccountView.dataPtr c.drop + offCards)).toUInt64 = K at h ⊢
   generalize s0' = s0 at h ⊢
   obtain ⟨minted, s1, h1, h⟩ := bind_ok h
   obtain ⟨cap, s2, h2, h⟩ := bind_ok h
@@ -2384,8 +2402,8 @@ theorem checks_front {a0 : AccountView} {n : UInt64} {progId ixPtr : Ptr} {ixLen
       (claimStep (s0.readU64 (c.drop.dataPtr + offMinted)) (s0.readU64 (c.drop.dataPtr + offCap)) pr.1
           (s0.readU64 (c.drop.dataPtr + offCollected)) >>= fun _ =>
         (if ph.toUInt64 ≤ 1 then (windowRule c.drop.dataPtr >>= fun _ =>
-          checksRest c pp n progId ixPtr ixLen pr.2)
-          else checksRest c pp n progId ixPtr ixLen pr.2)) sF = .ok r s' := by
+          checksRest c pp K n progId ixPtr ixLen pr.2)
+          else checksRest c pp K n progId ixPtr ixLen pr.2)) sF = .ok r s' := by
     unfold priceRule
     by_cases hp : ph.toUInt64 ≤ 1
     · rw [if_pos hp] at h ⊢
@@ -2420,12 +2438,13 @@ theorem claim_finds_its_split (a0 : AccountView) (n : UInt64) (progId ixPtr : Pt
   obtain ⟨rfl, hc⟩ := claimAccounts_ok _ _ _ _ _ h0
   refine (Classical.em (NoPictures s c)).elim (fun hnp => ?_)
     (fun hnp => ⟨c, ⟨c.coreProg, c.coreProg, c.coreProg⟩, hc, fun _ h' => absurd h' hnp⟩)
-  refine (VerifyPictures.pictureRule_run hpr).elim (fun hpp0 => ?_) (fun hpc => absurd hnp hpc.some)
-  obtain ⟨-, rfl, hs1⟩ := hpp0
+  obtain ⟨hk0, hs1, rfl⟩ := VerifyPictures.claimPictures_none hpr hnp
   subst s1
   replace h := hR
+  rw [hk0] at h
   unfold claimRest at h
-  simp only [beq_self_eq_true, ite_true, UInt64.zero_add] at h
+  simp only [bne_self_eq_false, Bool.false_eq_true, ite_false, beq_self_eq_true, ite_true,
+    UInt64.zero_add] at h
   obtain ⟨_, sa, hallow, h⟩ := bind_ok h
   obtain ⟨limit, s1, h2, h⟩ := bind_ok h
   obtain ⟨rfl, rfl⟩ := loadU32_ok h2
@@ -2502,6 +2521,21 @@ theorem claim_finds_its_split (a0 : AccountView) (n : UInt64) (progId ixPtr : Pt
     ⟨hs.sizes sp'.t2 (by simp), hs.sizes sp'.t3 (by simp), hs.sizes sp'.t4 (by simp)⟩
     hb.2.2.1 hb.2.2.2 (fun _ => hb.2.1)
 
+/-- On a drop with no pictures that a claim is ready on, the drop is not of packs: the claim's
+checks, which `Ready.claimReady` runs, include the rule on packs, which needs pictures. -/
+theorem ready_cards {r : UInt64} {s : SvmState} {a0 : AccountView} {n : UInt64}
+    {progId ixPtr : Ptr} {ixLen : UInt64}
+    (hready : Ready.claimReady r s a0 n progId ixPtr ixLen = true)
+    (hnp : ∀ c : ClaimAccounts, ClaimChecked s a0 progId c → NoPictures s c) :
+    ∀ c : ClaimAccounts, ClaimChecked s a0 progId c →
+      (s.readU8 (AccountView.dataPtr c.drop + offCards)).toUInt64 = 0 := by
+  intro c hc
+  obtain ⟨c0, sp, last0, xs0, pp0, t, hk, -⟩ := ready_checked hready
+  obtain ⟨c', s0, h1, pp, s1, hpr, -⟩ := checks_front hk
+  obtain ⟨rfl, hc'⟩ := claimAccounts_ok _ _ _ _ _ h1
+  obtain rfl := VerifyPayment.claimChecked_unique hc hc'
+  exact (VerifyPictures.claimPictures_none hpr (hnp _ hc')).1
+
 /-- **What `Ready.claimReady` says, taken apart.** (a) Each of the claim's own checks went through,
 in the order `LeanDrop.claim` runs them and each from the state the one before left: the accounts
 (`ClaimChecked`), the drop's numbers, the time, the allowlist, the limit per wallet, the drop's
@@ -2564,15 +2598,15 @@ theorem ready_parts {r : UInt64} {s : SvmState} {a0 : AccountView} {n : UInt64}
     checks_front hk
   obtain ⟨rfl, hc⟩ := claimAccounts_ok _ _ _ _ _ h1
   have hnp' := hnp c' hc
-  refine (VerifyPictures.pictureRule_run hpr).elim (fun hpp0 => ?_)
-    (fun hpc => absurd hnp' hpc.some)
-  obtain ⟨-, rfl, hs1⟩ := hpp0
+  obtain ⟨hk0, hs1, rfl⟩ := VerifyPictures.claimPictures_none hpr hnp'
   subst s1
   have h := hR
   clear hR hpr
+  rw [hk0] at h
   replace hstep := claimStep_at s hstep
   unfold checksRest at h
-  simp only [beq_self_eq_true, ite_true, UInt64.zero_add, UInt64.add_zero] at h
+  simp only [bne_self_eq_false, Bool.false_eq_true, ite_false, beq_self_eq_true, ite_true,
+    UInt64.zero_add, UInt64.add_zero] at h
   obtain ⟨_, sa, hallow, h⟩ := bind_ok h
   obtain ⟨limit, s1, h2, h⟩ := bind_ok h
   obtain ⟨rfl, rfl⟩ := loadU32_ok h2
@@ -2884,8 +2918,7 @@ theorem payAndMint_made_of {c : ClaimAccounts} {sp : Splits} {pp : Pictures} {nu
         + (CoreModel.rent r (75
             + ((t.readU8 (AccountView.dataPtr c.drop + offNameLen)).toNat
               + (decimal number.toNat).length)
-            + ((t.readU8 (AccountView.dataPtr c.drop + offUriLen)).toNat
-              + (decimal number.toNat).length + 5)).toUInt64 + CoreModel.assetFee).toNat
+            + (VerifyFrame.mintUri t (AccountView.dataPtr c.drop) number).length).toUInt64 + CoreModel.assetFee).toNat
         = (t.readU64 (c.buyer + ABI.accLamportsOffset)).toNat
           + (t.readU64 (c.asset + ABI.accLamportsOffset)).toNat ∧
       (c.treasury ≠ c.buyer → (t'.readU64 (c.treasury + ABI.accLamportsOffset)).toNat
@@ -2908,8 +2941,7 @@ theorem payAndMint_made_of {c : ClaimAccounts} {sp : Splits} {pp : Pictures} {nu
         = CoreModel.rent r (75
             + ((t.readU8 (AccountView.dataPtr c.drop + offNameLen)).toNat
               + (decimal number.toNat).length)
-            + ((t.readU8 (AccountView.dataPtr c.drop + offUriLen)).toNat
-              + (decimal number.toNat).length + 5)).toUInt64 + CoreModel.assetFee ∧
+            + (VerifyFrame.mintUri t (AccountView.dataPtr c.drop) number).length).toUInt64 + CoreModel.assetFee ∧
       (t.readU64 (c.asset + ABI.accDataLenOffset) = 0 ∧ IsSystem t (AccountView.ownerPtr c.asset)) ∧
       (IsCore t (AccountView.ownerPtr c.collection) ∧ t.mem (AccountView.dataPtr c.collection) = 5) ∧
       SameKey t (AccountView.keyPtr c.auth) (AccountView.dataPtr c.collection + 1) ∧
@@ -2917,8 +2949,7 @@ theorem payAndMint_made_of {c : ClaimAccounts} {sp : Splits} {pp : Pictures} {nu
         (x.toNat < c.asset.toNat + 40 ∨ c.asset.toNat + 88 + (75
             + ((t.readU8 (AccountView.dataPtr c.drop + offNameLen)).toNat
               + (decimal number.toNat).length)
-            + ((t.readU8 (AccountView.dataPtr c.drop + offUriLen)).toNat
-              + (decimal number.toNat).length + 5)) ≤ x.toNat) →
+            + (VerifyFrame.mintUri t (AccountView.dataPtr c.drop) number).length) ≤ x.toNat) →
         (x.toNat < (collCounts t (AccountView.dataPtr c.collection)).toNat ∨
           (collCounts t (AccountView.dataPtr c.collection)).toNat + 8 ≤ x.toNat) →
         t'.mem x = t.mem x) := by
@@ -2957,27 +2988,24 @@ theorem payAndMint_made_of {c : ClaimAccounts} {sp : Splits} {pp : Pictures} {nu
     hhu, hdatapos, hdl⟩ := mint_run hmint hpp (hl.of_frame r9 r10) (by omega) (by omega)
   obtain ⟨hspv, hhv⟩ := coreCreateSigned_took hcall (by omega)
   obtain ⟨hsps, hhs, hfrs⟩ := VerifyMinted.checkMinted_frame hchk (by omega)
-  rw [r9, r10,
+  rw [r9,
     VerifyNames.readBytes_eq_of_mem_eq (s := t0) (t := t)
       (a := AccountView.dataPtr c.drop + offName) (by omega)
       fun x h1 h2 => hdrop x (by omega) (by omega),
-    VerifyNames.readBytes_eq_of_mem_eq (s := t0) (t := t)
-      (a := AccountView.dataPtr c.drop + offUri) (by omega)
+    VerifyFrame.mintUri_congr (s := t0) (t := t) (by omega)
       fun x h1 h2 => hdrop x (by omega) (by omega)] at hbytes
   obtain ⟨name, hname⟩ : ∃ name, name = t.readBytes (AccountView.dataPtr c.drop + offName)
       (t.readU8 (AccountView.dataPtr c.drop + offNameLen)).toNat ++ decimal number.toNat := ⟨_, rfl⟩
-  obtain ⟨uri, huri⟩ : ∃ uri, uri = t.readBytes (AccountView.dataPtr c.drop + offUri)
-      (t.readU8 (AccountView.dataPtr c.drop + offUriLen)).toNat ++ decimal number.toNat
-      ++ dotJson := ⟨_, rfl⟩
+  obtain ⟨uri, huri⟩ : ∃ uri, uri = VerifyFrame.mintUri t (AccountView.dataPtr c.drop) number :=
+    ⟨_, rfl⟩
   rw [← hname, ← huri] at hbytes
   have hnl : name.length = (t.readU8 (AccountView.dataPtr c.drop + offNameLen)).toNat
       + (decimal number.toNat).length := by
     rw [hname, List.length_append, VerifyNames.readBytes_length]
-  have hul : uri.length = (t.readU8 (AccountView.dataPtr c.drop + offUriLen)).toNat
-      + (decimal number.toNat).length + 5 := by
-    rw [huri, List.length_append, List.length_append, VerifyNames.readBytes_length]
-    rfl
+  have hul : uri.length = (VerifyFrame.mintUri t (AccountView.dataPtr c.drop) number).length := by
+    rw [huri]
   have hdec := VerifyNames.decimal_length number.toNat_lt
+  have hul' := mintUri_length_le t (AccountView.dataPtr c.drop) number
   -- the state the call begins in, against `t`
   have hpu : ∀ x : UInt64, Off6 c sp x → u.mem x = t.mem x := fun x o =>
     (hupu x (by have := o.1; omega)).trans (hfr6 x o)
@@ -3123,8 +3151,7 @@ theorem payAndMint_made {c : ClaimAccounts} {sp : Splits} {pp : Pictures} {numbe
         + (CoreModel.rent r (75
             + ((t.readU8 (AccountView.dataPtr c.drop + offNameLen)).toNat
               + (decimal number.toNat).length)
-            + ((t.readU8 (AccountView.dataPtr c.drop + offUriLen)).toNat
-              + (decimal number.toNat).length + 5)).toUInt64 + CoreModel.assetFee).toNat
+            + (VerifyFrame.mintUri t (AccountView.dataPtr c.drop) number).length).toUInt64 + CoreModel.assetFee).toNat
         = (t.readU64 (c.buyer + ABI.accLamportsOffset)).toNat
           + (t.readU64 (c.asset + ABI.accLamportsOffset)).toNat ∧
       (c.treasury ≠ c.buyer → (t'.readU64 (c.treasury + ABI.accLamportsOffset)).toNat
@@ -3437,6 +3464,8 @@ theorem along_good {s u t : SvmState} {c : ClaimAccounts} {sp : Splits} {price :
         = s.readU8 (AccountView.dataPtr c.drop + offNameLen) ∧
       t.readU8 (AccountView.dataPtr c.drop + offUriLen)
         = s.readU8 (AccountView.dataPtr c.drop + offUriLen) ∧
+      t.readU8 (AccountView.dataPtr c.drop + offCards)
+        = s.readU8 (AccountView.dataPtr c.drop + offCards) ∧
       collCounts t (AccountView.dataPtr c.collection) = collCounts s (AccountView.dataPtr c.collection) ∧
       (t.readU32 (collCounts s (AccountView.dataPtr c.collection))).toNat
         = (s.readU32 (collCounts s (AccountView.dataPtr c.collection))).toNat + j ∧
@@ -3591,12 +3620,16 @@ theorem along_good {s u t : SvmState} {c : ClaimAccounts} {sp : Splits} {price :
       = s.readU8 (AccountView.dataPtr c.drop + offNameLen) := td _ (by omega) (by omega) (by omega)
   have r10 : t.readU8 (AccountView.dataPtr c.drop + offUriLen)
       = s.readU8 (AccountView.dataPtr c.drop + offUriLen) := td _ (by omega) (by omega) (by omega)
+  have e554 : (AccountView.dataPtr c.drop + offCards).toNat = c.drop.toNat + 642 := by
+    show (c.drop + 88 + 554).toNat = _; aw
+  have r554 : t.readU8 (AccountView.dataPtr c.drop + offCards)
+      = s.readU8 (AccountView.dataPtr c.drop + offCards) := td _ (by omega) (by omega) (by omega)
   have sub : ∀ T ∈ [c.treasury, sp.t2, sp.t3, sp.t4],
       T ∈ [c.buyer, c.auth, c.treasury, c.collection, c.sysProg, c.coreProg, sp.t2, sp.t3, sp.t4] := by
     intro T hT
     simp only [List.mem_cons, List.mem_nil_iff, or_false] at hT ⊢
     rcases hT with h | h | h | h <;> simp [h]
-  refine ⟨Lt, W', hl.of_frame r9 r10, ?_, ?_, ?_, ?_, r9, r10, hccT, cm, ch⟩
+  refine ⟨Lt, W', hl.of_frame r9 r10, ?_, ?_, ?_, ?_, r9, r10, r554, hccT, cm, ch⟩
   · rw [← hA.buyer]
     have hbB := bF c.buyer (by simp)
     exact congrArg UInt64.toNat (lamports_congr (by omega) fun x h1 h2 =>
@@ -3675,11 +3708,10 @@ theorem along_after {r : UInt64} {s u t u1 u' : SvmState} {c : ClaimAccounts} {s
         + (CoreModel.rent r (75
             + ((s.readU8 (AccountView.dataPtr c.drop + offNameLen)).toNat
               + (decimal number.toNat).length)
-            + ((s.readU8 (AccountView.dataPtr c.drop + offUriLen)).toNat
-              + (decimal number.toNat).length + 5)).toUInt64 + CoreModel.assetFee).toNat
+            + (VerifyFrame.mintUri s (AccountView.dataPtr c.drop) number).length).toUInt64 + CoreModel.assetFee).toNat
         = bal + (s.readU64 (a + ABI.accLamportsOffset)).toNat) :
     Along s u' c sp price rest (j + 1) bal' ∧ (limit ≠ 0 → u1.readU64 rd = t.readU64 rd) := by
-  obtain ⟨Lt, Wt, hlt, hbt, hat, hTt, hsh, hnl, hul, hcc, cm, ch⟩ := along_good G W hl hA ht hcnt
+  obtain ⟨Lt, Wt, hlt, hbt, hat, hTt, hsh, hnl, hul, hcd, hcc, cm, ch⟩ := along_good G W hl hA ht hcnt
   have hroom := hA.room
   simp only [List.length_cons] at hroom
   have hroomT : 1880 ≤ t.stackSp.toNat := by rw [htsp]; omega
@@ -3694,7 +3726,7 @@ theorem along_after {r : UInt64} {s u t u1 u' : SvmState} {c : ClaimAccounts} {s
   have epa : paidAll t { c with asset := a } sp price = paidAll s c sp price := by
     show paidAll t c sp price = _
     unfold paidAll; rw [er, e1, e2, e3]
-  rw [epa, hnl, hul, hbt, hat] at mb
+  rw [epa, hnl, mintUri_length, hul, hcd, ← mintUri_length, hbt, hat] at mb
   rw [er] at m1
   rw [e1] at m2
   rw [e2] at m3
@@ -3800,11 +3832,15 @@ theorem mintCost_eq {pp : Pictures} {ds : List UInt64} (hpp : pp.count = 0) (r :
     (hn : number.toNat = (s.readU64 (AccountView.dataPtr c.drop + offMinted)).toNat + 1 + j) :
     Ready.mintCost r s c pp ds j = (128 + (75
         + ((s.readU8 (AccountView.dataPtr c.drop + offNameLen)).toNat + (decimal number.toNat).length)
-        + ((s.readU8 (AccountView.dataPtr c.drop + offUriLen)).toNat + (decimal number.toNat).length
-          + 5))) * r.toNat + CoreModel.assetFee.toNat := by
+        + (VerifyFrame.mintUri s (AccountView.dataPtr c.drop) number).length)) * r.toNat
+        + CoreModel.assetFee.toNat := by
   have hnum : Ready.numberOf s c j = number.toNat := by unfold Ready.numberOf; omega
-  unfold Ready.mintCost Ready.assetSize
-  rw [if_pos (by simp [hpp]), hnum, digitsUpTo_eq 19 _ (Nat.lt_trans number.toNat_lt (by decide))]
+  unfold Ready.mintCost Ready.assetSize Ready.cardsOf
+  rw [if_pos (by simp [hpp]), hnum, digitsUpTo_eq 19 _ (Nat.lt_trans number.toNat_lt (by decide)),
+    mintUri_length]
+  by_cases hc : (s.readU8 (AccountView.dataPtr c.drop + offCards)).toUInt64 = 0
+  · rw [if_pos (by simp [hc]), if_pos hc]
+  · rw [if_neg (by simp [hc]), if_neg hc]
 
 set_option maxHeartbeats 4000000 in
 /-- **One more NFT goes through**, with both models, from a state `u` where `Along` holds with the new
@@ -3874,7 +3910,7 @@ theorem mintOneMore_goes {r : UInt64} {s u s0 : SvmState} {c : ClaimAccounts} {s
     rw [htdef]; split <;> rfl
   have htsp : t.stackSp = u.stackSp := by
     rw [htdef]; split <;> rfl
-  obtain ⟨Lt, Wt, hlt, hbt, hat, hTt, hsh, hnl, hul, -, -, -⟩ := along_good G W hl hA ht hcnt
+  obtain ⟨Lt, Wt, hlt, hbt, hat, hTt, hsh, hnl, hul, hcd, -, -, -⟩ := along_good G W hl hA ht hcnt
   have hroom := hA.room
   simp only [List.length_cons] at hroom
   obtain ⟨er, e1, e2, e3⟩ := amounts_of_shares (s := s) (t := t) (d := AccountView.dataPtr c.drop)
@@ -3927,7 +3963,7 @@ theorem mintOneMore_goes {r : UInt64} {s u s0 : SvmState} {c : ClaimAccounts} {s
       by rw [e3]; exact ov sp.t4 (by simp) _ hA.t4 o4 h2⟩)
     (by rw [epa, hbt]; exact hp)
     (by rw [epa, hbt, hat]; exact hf)
-    (by dsimp only; rw [epa, hbt, hat, hnl, hul, ← hmc]; exact hr)
+    (by dsimp only; rw [epa, hbt, hat, hnl, mintUri_length, hul, hcd, ← mintUri_length, ← hmc]; exact hr)
   -- and the drop's two counts
   obtain ⟨u', hu'def⟩ : ∃ u' : SvmState, u' = (u1.writeU64 (AccountView.dataPtr c.drop + offMinted)
       m').writeU64 (AccountView.dataPtr c.drop + offCollected) col' := ⟨_, rfl⟩
@@ -3961,12 +3997,12 @@ theorem mintOneMore_goes {r : UInt64} {s u s0 : SvmState} {c : ClaimAccounts} {s
   have hmc64 : (CoreModel.rent r (75
         + ((s.readU8 (AccountView.dataPtr c.drop + offNameLen)).toNat
           + (decimal m'.toNat).length)
-        + ((s.readU8 (AccountView.dataPtr c.drop + offUriLen)).toNat
-          + (decimal m'.toNat).length + 5)).toUInt64 + CoreModel.assetFee).toNat
+        + (VerifyFrame.mintUri s (AccountView.dataPtr c.drop) m').length).toUInt64 + CoreModel.assetFee).toNat
       = Ready.mintCost r s c pp ds j := by
     have hn := hl.name
     have hu := hl.uri
     have hdec := VerifyNames.decimal_length m'.toNat_lt
+    have hul' := mintUri_length_le s (AccountView.dataPtr c.drop) m'
     rw [hmc]
     exact cost_eq r _ (by omega) (by rw [← hmc]; omega)
   obtain ⟨hA', hrd'⟩ := along_after (hpp := hpp) (r := r) G W hl hsm hcm hA ht hth htsp hcnt hpm
@@ -4398,6 +4434,7 @@ theorem claim_goes_through (r : UInt64) (s : SvmState) (a0 : AccountView) (n : U
         + (s.readU64 (c.asset + ABI.accLamportsOffset)).toNat
         - paidAll s c sp (VerifyWindow.priceNow s (AccountView.dataPtr c.drop)) - Ready.mintCost r s c (noPics c) [] 0)
       (by
+        have hul' := mintUri_length_le s (AccountView.dataPtr c.drop) number
         rw [cost_eq r _ (by omega) (by rw [← hmc0]; omega), ← hmc0]
         omega)
     -- and the NFTs after it
@@ -4445,14 +4482,20 @@ theorem claim_goes_through (r : UInt64) (s : SvmState) (a0 : AccountView) (n : U
   rw [hxs] at hm
   -- so the claim: its checks, then the first NFT, what it writes, and the others
   refine ⟨s', ?_⟩
-  have hP : pictureRule c n (s.readU8 (AccountView.dataPtr c.drop + offPictures)).toUInt64 progId s
+  have hk0 := ready_cards hready hnp c hc
+  have hP : claimPictures c n (s.readU8 (AccountView.dataPtr c.drop + offCards)).toUInt64 progId s
       = .ok (noPics c) s := by
+    rw [hk0]
+    unfold claimPictures
+    refine ok_bind (a := s.readU8 (AccountView.dataPtr c.drop + offPictures)) (s1 := s) rfl ?_
     unfold pictureRule
-    rw [if_pos (by unfold NoPictures at hnpc; simp [hnpc])]
+    rw [if_pos (by simp), if_pos (by unfold NoPictures at hnpc; simp [hnpc])]
     rfl
   refine claim_of_parts h1 hP hF (claimStep_any sF hstep) hwin ?_
+  rw [hk0]
   unfold claimRest
-  simp only [noPics, beq_self_eq_true, ↓reduceIte, UInt64.zero_add, UInt64.add_zero]
+  simp only [noPics, bne_self_eq_false, Bool.false_eq_true, beq_self_eq_true, ↓reduceIte,
+    UInt64.zero_add, UInt64.add_zero]
   refine ok_bind hallow ?_
   refine ok_bind (a := sa.readU32 (AccountView.dataPtr c.drop + offLimit)) (s1 := sa) rfl ?_
   refine ok_bind (a := sa.readU8 (AccountView.dataPtr c.drop + offTreasuries)) (s1 := sa) rfl ?_
@@ -4739,7 +4782,8 @@ theorem ready_distinct_every {r : UInt64} {s : SvmState} {a0 : AccountView} {n :
         (Ready.entries c sp last xs (noPics c)) := by
       rw [hL, hfil]
       unfold Ready.entries
-      simp only [noPics, beq_self_eq_true, ↓reduceIte, List.append_nil]
+      simp only [noPics, beq_self_eq_true, bne_self_eq_false, Bool.and_false, Bool.false_eq_true,
+        ↓reduceIte, List.append_nil]
       exact List.Sublist.append (List.Sublist.append (List.Sublist.refl _) (hsub3.filter _)) hys
     have hpw := List.pairwise_filter.mp (hK.sublist hsub)
     exact hpw.imp fun h hp hq => h (beq_iff_eq.mpr hp) (beq_iff_eq.mpr hq)

@@ -63,7 +63,7 @@ impl Model {
     /// Runs the program as Lean on `input` at time `now`, on a cluster asking `rent` lamports for a byte
     /// of an account: its return code, and of the account at each offset its owner, lamports, length
     /// and data (up to a cap), in that order.
-    fn run(&mut self, input: &[u8], now: u64, rent: u64, regions: &[(usize, usize)]) -> (u64, bool, Vec<Vec<u8>>) {
+    fn run(&mut self, input: &[u8], now: u64, rent: u64, regions: &[(usize, usize)]) -> (u64, bool, bool, Vec<Vec<u8>>) {
         let mut line = hex(input);
         line.push_str(&format!(" {now} {rent}"));
         for (o, l) in regions {
@@ -77,6 +77,7 @@ impl Model {
         let mut it = out.split_whitespace();
         let rc: u64 = it.next().expect("the Lean side answered nothing").parse().unwrap();
         let ready = it.next() == Some("1");
+        let called = it.next() == Some("1");
         let all = unhex(it.next().unwrap_or(""));
         // of each account: owner, lamports, length, and min(length, cap) bytes of data
         let mut parts = vec![];
@@ -90,7 +91,7 @@ impl Model {
             parts.push(all[at + 48..at + 48 + n].to_vec());
             at += 48 + n;
         }
-        (rc, ready, parts)
+        (rc, ready, called, parts)
     }
 }
 
@@ -258,6 +259,12 @@ struct World {
     pic_drops: Vec<super::Drop>,
     /// drops of pictures whose pictures are being added
     loading: Vec<super::Drop>,
+    /// drops of packs, every design added
+    pack_drops: Vec<super::Drop>,
+    /// packs minted and not known to be opened: the drop, the holder and the pack
+    sealed: Vec<(super::Drop, Address, Address)>,
+    /// cards made by openings, to give where a pack belongs
+    cards: Vec<Address>,
     wallets: Vec<Address>,
     /// accounts to put where they do not belong
     pool: Vec<Address>,
@@ -366,6 +373,43 @@ impl World {
             keys.insert(d.key, key);
             drops.push(d);
         }
+        // drops of packs: 6 packs of 3 cards whose treasury is one of the wallets; 40 of 5, with a limit
+        // and a split; 30 of 2, with phases and a list; and one whose designs are never all added. Each
+        // starts with two packs of the first wallet's.
+        let mut pack_drops = vec![];
+        let mut sealed = vec![];
+        let shapes: [(u64, u8, Vec<u32>, u64, u32, bool); 4] =
+            [(6, 3, vec![5, 5, 8], SOL / 100, 0, true), (40, 5, vec![10; 20], 1_000, 3, true), (30, 2, vec![20, 40], 0, 0, true), (2, 1, vec![1, 1], 5, 0, false)];
+        for (i, (cap, cards, supplies, price, limit, all)) in shapes.into_iter().enumerate() {
+            let (mut d, key) = prepare(&mut c, cap, price, "Pack #", "ar://packs/");
+            d.pictures = supplies.iter().enumerate().map(|(k, s)| (format!("Card {k}"), *s)).collect();
+            d.cards = cards;
+            d.limit = limit;
+            // a drop of packs names no creator
+            d.creator = Address::default();
+            match i {
+                0 => d.treasury = wallets[1],
+                1 => d.others = vec![(wallets[2], 30), (wallets[3], 20)],
+                2 => {
+                    d.phases = vec![(NOON + 10, 9, vec![])];
+                    d.list = wallets[..3].to_vec();
+                }
+                _ => (),
+            }
+            open(&mut c, &d, &key).expect("a drop of packs does not open");
+            if all {
+                super::load_pictures(&mut c, &d).expect("the designs are not added");
+                let holder = keys[&wallets[0]].insecure_clone();
+                let (packs, _) = super::claim_k(&mut c, &d, &holder, 2).expect("two packs");
+                sealed.extend(packs.into_iter().map(|p| (d.clone(), wallets[0], p)));
+                pack_drops.push(d.clone());
+            } else {
+                let ix = super::add_pictures_ix(&c, &d, &d.payer, 0, &d.pictures[..1]);
+                c.send(&[ix], &[]).expect("a design is not added");
+            }
+            keys.insert(d.key, key);
+            drops.push(d);
+        }
         // accounts of the program that are not drops, and one of another program
         let rent = c.svm.minimum_balance_for_rent_exemption(DROP_SIZE);
         let mut odd = vec![];
@@ -384,7 +428,23 @@ impl World {
         pool.extend(drops.iter().map(|d| d.auth));
         pool.extend(drops.iter().map(|d| d.treasury));
         pool.extend(drops.iter().filter(|d| !d.pictures.is_empty()).map(|d| super::pictures_address(&c, d)));
-        World { c, keys, drops, pic_drops, loading: vec![], wallets, pool }
+        pool.extend(sealed.iter().map(|(_, _, p)| *p));
+        World { c, keys, drops, pic_drops, loading: vec![], pack_drops, sealed, cards: vec![], wallets, pool }
+    }
+
+    /// One of the first three wallets that is a wallet still: an instruction that went through may have
+    /// made one of them an NFT, its keypair signing as the new asset's. If none is, a new one.
+    fn wallet(&mut self, rng: &mut Rng) -> Address {
+        let c = &self.c;
+        let still: Vec<Address> = self.wallets[..3].iter().copied().filter(|w| c.owner(w) == SYSTEM && c.data(w).is_empty() && c.balance(w) > SOL).collect();
+        if still.is_empty() {
+            let k = self.c.funded(1000 * SOL);
+            let a = k.pubkey();
+            self.keys.insert(a, k);
+            a
+        } else {
+            still[rng.below(still.len() as u64) as usize]
+        }
     }
 
     fn pick(&self, rng: &mut Rng) -> Address {
@@ -393,10 +453,13 @@ impl World {
 
     /// A claim that would go through if nothing else is done to it (and the drop is not sold out, and
     /// the buyer can pay).
-    fn claim(&mut self, rng: &mut Rng) -> (Instruction, bool) {
-        // two in five on a drop of pictures
-        let d = if rng.below(5) < 2 {
+    fn claim(&mut self, rng: &mut Rng) -> (Instruction, u8) {
+        // two in five on a drop of pictures, one in five on a drop of packs
+        let pick = rng.below(5);
+        let d = if pick < 2 {
             self.pic_drops[rng.below(self.pic_drops.len() as u64) as usize].clone()
+        } else if pick == 2 {
+            self.pack_drops[rng.below(self.pack_drops.len() as u64) as usize].clone()
         } else {
             self.drops[rng.below(self.drops.len() as u64) as usize].clone()
         };
@@ -438,7 +501,67 @@ impl World {
                 self.keys.insert(extra.pubkey(), extra);
             }
         }
-        (ix, !d.pictures.is_empty())
+        (ix, if d.cards > 0 { 2 } else if !d.pictures.is_empty() { 1 } else { 0 })
+    }
+
+    /// An opening of a pack: most often of a sealed pack by its holder, now and then of something that
+    /// is not one (a card, an NFT of a drop claimed directly, any account), or by someone else, or on
+    /// another drop of packs.
+    fn open_pack(&mut self, rng: &mut Rng) -> Instruction {
+        if rng.below(3) == 0 {
+            let mut h = [0u8; 32];
+            for b in h.iter_mut() {
+                *b = rng.below(256) as u8;
+            }
+            super::set_slot_hash(&mut self.c, rng.below(1 << 40), h);
+        }
+        let (mut d, mut holder, mut pack) = if self.sealed.is_empty() || rng.below(10) == 0 {
+            let d = self.pack_drops[rng.below(self.pack_drops.len() as u64) as usize].clone();
+            (d, self.wallets[0], self.pick(rng))
+        } else {
+            self.sealed[rng.below(self.sealed.len() as u64) as usize].clone()
+        };
+        match rng.below(20) {
+            0 => holder = self.wallets[rng.below(self.wallets.len() as u64) as usize],
+            1 if !self.cards.is_empty() => pack = self.cards[rng.below(self.cards.len() as u64) as usize],
+            2 => d = self.pack_drops[rng.below(self.pack_drops.len() as u64) as usize].clone(),
+            3 => d = self.drops[rng.below(self.drops.len() as u64) as usize].clone(),
+            _ => (),
+        }
+        let k = d.cards.max(1) as usize;
+        let mut keys = vec![];
+        for _ in 0..k {
+            let card = Keypair::new();
+            // sometimes someone has sent lamports to a card's address
+            if rng.below(10) == 0 {
+                self.c.svm.set_account(card.pubkey(), Account { lamports: 1 + rng.below(SOL), ..Default::default() }).unwrap();
+            }
+            keys.push(card.pubkey());
+            self.pool.push(card.pubkey());
+            self.keys.insert(card.pubkey(), card);
+        }
+        super::open_pack_ix(&self.c, &d, &holder, &pack, &keys)
+    }
+
+    /// After an instruction that went through: the packs it minted, and the packs it opened and the
+    /// cards it made.
+    fn after(&mut self, ix: &Instruction) {
+        for m in &ix.accounts {
+            if let Some(a) = super::read_asset(&self.c, &m.pubkey) {
+                if let Some(d) = self.pack_drops.iter().find(|d| d.collection == a.collection) {
+                    if a.uri == format!("{}pack.json", d.uri) {
+                        if !self.sealed.iter().any(|(_, _, p)| *p == m.pubkey) {
+                            self.sealed.push((d.clone(), a.owner, m.pubkey));
+                            self.pool.push(m.pubkey);
+                        }
+                    } else if !self.cards.contains(&m.pubkey) {
+                        self.cards.push(m.pubkey);
+                    }
+                }
+            }
+        }
+        let c = &self.c;
+        self.sealed.retain(|(_, _, p)| c.data(p).len() > 1);
     }
 
     /// A drop of pictures's next batch of pictures, as it should be but now and then with one thing
@@ -447,8 +570,17 @@ impl World {
         if self.loading.is_empty() || rng.below(4) == 0 {
             let n = [1usize, 2, 5, 30, 100][rng.below(5) as usize];
             let supplies: Vec<u32> = (0..n).map(|_| 1 + rng.below(4) as u32).collect();
-            let cap = supplies.iter().map(|s| *s as u64).sum();
-            let (mut d, key) = prepare(&mut self.c, cap, [0, 1_000][rng.below(2) as usize], "", "ar://loaded/");
+            let sum: u64 = supplies.iter().map(|s| *s as u64).sum();
+            // one in three a drop of packs, of as many cards as divides the supplies' sum
+            let cards = if rng.below(3) == 0 {
+                let ks: Vec<u64> = (1..=5).filter(|k| sum % k == 0).collect();
+                ks[rng.below(ks.len() as u64) as usize]
+            } else {
+                0
+            };
+            let cap = if cards > 0 { sum / cards } else { sum };
+            let (mut d, key) = prepare(&mut self.c, cap, [0, 1_000][rng.below(2) as usize], "Pack #", "ar://loaded/");
+            d.cards = cards as u8;
             d.pictures = supplies
                 .iter()
                 .map(|s| {
@@ -457,9 +589,10 @@ impl World {
                     (String::from_utf8(name).unwrap_or_else(|_| "x".into()), *s)
                 })
                 .collect();
-            let loader = self.wallets[rng.below(3) as usize];
+            let loader = self.wallet(rng);
             d.payer = loader;
-            d.creator = loader;
+            // a drop of packs names no creator
+            d.creator = if cards > 0 { Address::default() } else { loader };
             let rent = self.c.svm.minimum_balance_for_rent_exemption(DROP_SIZE);
             let ixs = [
                 super::create_account_ix(&self.c.payer.pubkey(), &d.key, rent, DROP_SIZE as u64, &self.c.program),
@@ -481,7 +614,11 @@ impl World {
             // all are in: it can be claimed from now, and one more batch is refused
             self.loading.remove(k);
             self.drops.push(d.clone());
-            self.pic_drops.push(d.clone());
+            if d.cards > 0 {
+                self.pack_drops.push(d.clone());
+            } else {
+                self.pic_drops.push(d.clone());
+            }
             vec![(b"More".to_vec(), 1)]
         } else {
             let m = 1 + rng.below((n - loaded).min(25) as u64) as usize;
@@ -509,9 +646,34 @@ impl World {
     /// The handing back of a drop's collection: most often to its creator, and of a drop that may or
     /// may not be over. One in three is of a drop opened here for it, whose stop is already past, so
     /// that enough go through: each of the others' collections can be handed back once.
-    fn hand_back(&mut self, rng: &mut Rng) -> Instruction {
+    fn hand_back(&mut self, rng: &mut Rng) -> (Instruction, bool) {
         let wallet = self.wallets[rng.below(self.wallets.len() as u64) as usize];
-        let d = if rng.below(3) == 0 {
+        let d = if rng.below(4) == 0 {
+            // a drop of packs opened here for it, with no creator: sold out or past its stop, and its
+            // packs all opened or some still sealed. None is ever handed back.
+            let (cap, cards) = (1 + rng.below(2), 1 + rng.below(2) as u8);
+            let (mut d, key) = prepare(&mut self.c, cap, 0, "Box #", "x/");
+            d.pictures = vec![("X".into(), (cap * cards as u64) as u32)];
+            d.cards = cards;
+            d.creator = Address::default();
+            d.stop = [NOON - 200, 0][rng.below(2) as usize];
+            open(&mut self.c, &d, &key).expect("a drop of packs does not open");
+            super::load_pictures(&mut self.c, &d).expect("the designs");
+            self.keys.insert(d.key, key);
+            let holder = self.c.funded(10 * SOL);
+            if d.stop == 0 {
+                let minted = if rng.below(4) == 0 { cap - 1 } else { cap };
+                if minted > 0 {
+                    let (packs, _) = super::claim_k(&mut self.c, &d, &holder, minted as usize).expect("packs");
+                    for p in packs {
+                        if rng.below(3) != 0 {
+                            super::open_pack(&mut self.c, &d, &holder, &p).expect("a pack opens");
+                        }
+                    }
+                }
+            }
+            d
+        } else if rng.below(3) == 0 {
             let now = self.c.now();
             let (mut d, key) = prepare(&mut self.c, 1 + rng.below(3), 0, "Past #", "p/");
             d.creator = wallet;
@@ -522,8 +684,9 @@ impl World {
         } else {
             self.drops[rng.below(self.drops.len() as u64) as usize].clone()
         };
-        let creator = if rng.below(5) == 0 { wallet } else { d.creator };
-        hand_back_ix(&self.c, &d, &creator)
+        // on a drop with no creator (every drop of packs), a wallet asks
+        let creator = if rng.below(5) == 0 || d.creator == Address::default() { wallet } else { d.creator };
+        (hand_back_ix(&self.c, &d, &creator), d.cards > 0)
     }
 
     /// An opening, of a new account of the program's, with what is asked for chosen among the valid
@@ -606,6 +769,7 @@ impl World {
             creator: if odd(rng) { Address::default() } else { self.wallets[rng.below(self.wallets.len() as u64) as usize] },
             list: if rng.below(3) == 0 { self.wallets[..1 + rng.below(4) as usize].to_vec() } else { vec![] },
             pictures: vec![],
+            cards: 0,
             collection: if odd(rng) { self.pick(rng) } else { collection },
             coll_bump: if odd(rng) { rng.below(256) as u8 } else { coll_bump },
             coll_name: text(rng, coll_name_len),
@@ -625,10 +789,26 @@ impl World {
         if odd(rng) {
             self.c.svm.set_account(collection, Account { lamports: 1 + rng.below(SOL), ..Default::default() }).unwrap();
         }
-        // one in three is a drop of pictures, whose pictures account is made as the drop's keypair would,
-        // but now and then of the wrong size or not the program's
+        // one in two is a drop of pictures, whose pictures account is made as the drop's keypair would,
+        // but now and then of the wrong size or not the program's; and of those, one in two a drop of
+        // packs, of 1 to 5 cards, and now and then of more
         let mut d = d;
-        if rng.below(3) == 0 {
+        if odd(rng) && rng.below(2) == 0 {
+            // cards per pack with no pictures, which is refused
+            d.cards = 1 + rng.below(5) as u8;
+        }
+        if rng.below(2) == 0 {
+            if rng.below(2) == 0 {
+                d.cards = if odd(rng) { [0, 6, 255][rng.below(3) as usize] } else { 1 + rng.below(5) as u8 };
+                // a drop of packs names no creator, but now and then one, which is refused
+                if !odd(rng) {
+                    d.creator = Address::default();
+                }
+                // packs and cards Core can count, but now and then more
+                if d.cap > u32::MAX as u64 / 6 && !odd(rng) {
+                    d.cap = 1000;
+                }
+            }
             let n = if odd(rng) { 101 } else { [1usize, 3, 100][rng.below(3) as usize] };
             d.pictures = (0..n).map(|i| (format!("P{i}"), 1)).collect();
             // as many NFTs as pictures at the least, but now and then fewer
@@ -730,7 +910,7 @@ struct Tally {
 /// Tries the instruction `at` of `ixs`, the program's, on both sides and compares them. The others are
 /// another program's or Compute Budget's, with no accounts, which the program's own instruction is
 /// tried beside.
-fn compare(w: &mut World, model: &mut Model, ixs: Vec<Instruction>, at: usize, what: &str, t: &mut Tally) {
+fn compare(w: &mut World, model: &mut Model, ixs: Vec<Instruction>, at: usize, what: &str, t: &mut Tally) -> bool {
     let mut ixs = ixs;
     // only keys there is a keypair for can sign, and the chain's payer is no instruction's account
     let payer = w.c.payer.pubkey();
@@ -753,7 +933,7 @@ fn compare(w: &mut World, model: &mut Model, ixs: Vec<Instruction>, at: usize, w
         }
     }
     let rent = w.c.svm.minimum_balance_for_rent_exemption(0) / 128;
-    let (rc, ready, parts) = model.run(&input, w.c.now(), rent, &regions);
+    let (rc, ready, called_lean, parts) = model.run(&input, w.c.now(), rent, &regions);
     if ready {
         t.ready += 1;
     }
@@ -801,7 +981,7 @@ fn compare(w: &mut World, model: &mut Model, ixs: Vec<Instruction>, at: usize, w
     if ready {
         if let Err((err, _)) = &real {
             t.ready_refused += 1;
-            differ(t, format!("claimReady said this claim goes through, but the real chain refused it: {err}"));
+            differ(t, format!("claimReady or openReady said this goes through, but the real chain refused it: {err}"));
         }
     }
     match real {
@@ -818,8 +998,11 @@ fn compare(w: &mut World, model: &mut Model, ixs: Vec<Instruction>, at: usize, w
                 // it failed inside or at a call: the Lean side must have reached the call, where it
                 // either went on, or its model of the system program refused too (which it does with
                 // 1, the system program's own code for a transfer that cannot be paid, and its only
-                // way to say that an account it must write to is not writable)
-                if rc == 0 || rc == 1 || Some(rc) == code(&err, at) {
+                // way to say that an account it must write to is not writable). Having gone on, it
+                // may also have been refused later by the program itself, as a claim of several or an
+                // opening of a pack can be after its first call: then a call of the Lean side's must
+                // have gone through.
+                if rc == 0 || rc == 1 || Some(rc) == code(&err, at) || (called_lean && (6000..7000).contains(&rc)) {
                     t.at_call += 1;
                 } else {
                     differ(t, format!("failed at a call with {err}, but as Lean returned {rc}"));
@@ -839,7 +1022,7 @@ fn compare(w: &mut World, model: &mut Model, ixs: Vec<Instruction>, at: usize, w
         Ok(_) => {
             if rc != 0 {
                 differ(t, format!("went through, but as Lean returned {rc}"));
-                return;
+                return true;
             }
             let mut part = 0;
             for e in entries.iter() {
@@ -856,23 +1039,25 @@ fn compare(w: &mut World, model: &mut Model, ixs: Vec<Instruction>, at: usize, w
                 let a = account_for(&w.c, &e.key, &sysvar);
                 if a.owner.as_ref() != &owner[..] {
                     differ(t, format!("{} is {}'s, but as Lean another program's", e.key, a.owner));
-                    return;
+                    return true;
                 }
                 if a.lamports != lamports {
                     differ(t, format!("{} has {} lamports, but as Lean {}", e.key, a.lamports, lamports));
-                    return;
+                    return true;
                 }
                 if a.data.len() != len || a.data[..len.min(data.len())] != data[..len.min(data.len())] {
                     differ(t, format!("{} has {} bytes of data {:02x?}, but as Lean {} bytes {:02x?}", e.key, a.data.len(), &a.data[..a.data.len().min(DATA)], len, &data[..len.min(data.len())]));
-                    return;
+                    return true;
                 }
             }
             t.went += 1;
             if entries.iter().any(|e| e.at.is_none()) {
                 t.twice += 1;
             }
+            return true;
         }
     }
+    false
 }
 
 pub fn run(r: &mut Report, drop_so: &[u8], core_so: &[u8], model_path: &Path, cases: u32) {
@@ -886,24 +1071,36 @@ pub fn run(r: &mut Report, drop_so: &[u8], core_so: &[u8], model_path: &Path, ca
     let mut pic_opens = Tally::default();
     let mut backs = Tally::default();
     let mut adds = Tally::default();
+    let mut pack_opens = Tally::default();
+    let mut pack_claims = Tally::default();
+    let mut openings = Tally::default();
+    let mut pack_backs = Tally::default();
     for _ in 0..cases {
         // the time: before, in and after the drops' starts and stops
         let t = [NOON - 100, NOON - 10, NOON, NOON + 9, NOON + 10, NOON + 49, NOON + 50, NOON + 99, NOON + 100, NOON + 1000][rng.below(10) as usize];
         w.c.set_time(t);
-        let kind = [0, 0, 1, 1, 1, 1, 2, 2, 3][rng.below(9) as usize];
-        let (mut ix, pictures) = match kind {
+        let kind = [0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 4, 4][rng.below(12) as usize];
+        // what kind of drop: 0 claimed directly, 1 of pictures, 2 of packs
+        let (mut ix, class) = match kind {
             0 => {
                 let ix = w.open(&mut rng);
-                let pictures = ix.data.get(345).is_some_and(|n| *n != 0);
-                (ix, pictures)
+                let class = if ix.data.get(346).is_some_and(|n| *n != 0) { 2 } else if ix.data.get(345).is_some_and(|n| *n != 0) { 1 } else { 0 };
+                (ix, class)
             }
             1 => w.claim(&mut rng),
-            2 => (w.hand_back(&mut rng), false),
-            _ => (w.add_pictures(&mut rng), false),
+            2 => {
+                let (ix, packs) = w.hand_back(&mut rng);
+                (ix, if packs { 2 } else { 0 })
+            }
+            3 => (w.add_pictures(&mut rng), 0),
+            _ => (w.open_pack(&mut rng), 2),
         };
-        let mut what = String::from(["an opening", "a claim", "a handing back", "pictures added"][kind]);
-        if pictures {
+        let pictures = class == 1 || kind == 4;
+        let mut what = String::from(["an opening", "a claim", "a handing back", "pictures added", "a pack opened"][kind]);
+        if class == 1 {
             what.push_str(" on a drop of pictures");
+        } else if class == 2 && kind != 4 {
+            what.push_str(if kind == 2 { " of a drop of packs" } else { " on a drop of packs" });
         }
         // a third as written, a third with one thing done to them, a third with two
         for _ in 0..rng.below(3) {
@@ -915,7 +1112,7 @@ pub fn run(r: &mut Report, drop_so: &[u8], core_so: &[u8], model_path: &Path, ca
         // which it may not
         let budget = Instruction { program_id: COMPUTE_BUDGET, accounts: vec![], data: [vec![2], 400_000u32.to_le_bytes().to_vec()].concat() };
         let memo = Instruction { program_id: MEMO, accounts: vec![], data: b"hello".to_vec() };
-        let (ixs, at) = if pictures && kind == 1 && rng.below(5) == 0 {
+        let (ixs, at) = if (pictures || class == 2) && (kind == 1 || kind == 4) && rng.below(5) == 0 {
             let other = if rng.below(2) == 0 { budget } else { memo };
             what.push_str(&format!(", {} {}", if other.program_id == MEMO { "a memo" } else { "Compute Budget" }, if rng.below(2) == 0 { "before" } else { "after" }));
             if what.ends_with("before") { (vec![other, ix], 1) } else { (vec![ix, other], 0) }
@@ -923,21 +1120,39 @@ pub fn run(r: &mut Report, drop_so: &[u8], core_so: &[u8], model_path: &Path, ca
             (vec![ix], 0)
         };
         let t = match kind {
-            0 if pictures => &mut pic_opens,
+            0 if class == 2 => &mut pack_opens,
+            0 if class == 1 => &mut pic_opens,
             0 => &mut opens,
-            1 if pictures => &mut pic_claims,
+            1 if class == 2 => &mut pack_claims,
+            1 if class == 1 => &mut pic_claims,
             1 => &mut claims,
+            2 if class == 2 => &mut pack_backs,
             2 => &mut backs,
-            _ => &mut adds,
+            3 => &mut adds,
+            _ => &mut openings,
         };
-        compare(&mut w, &mut model, ixs, at, &what, t);
+        let mine = ixs[at].clone();
+        if compare(&mut w, &mut model, ixs, at, &what, t) {
+            w.after(&mine);
+        }
     }
-    for (name, t) in [("openings", &opens), ("openings of drops of pictures", &pic_opens), ("claims", &claims), ("claims on drops of pictures", &pic_claims), ("handings back", &backs), ("pictures added", &adds)] {
+    for (name, t) in [
+        ("openings", &opens),
+        ("openings of drops of pictures", &pic_opens),
+        ("openings of drops of packs", &pack_opens),
+        ("claims", &claims),
+        ("claims on drops of pictures", &pic_claims),
+        ("claims on drops of packs", &pack_claims),
+        ("openings of packs", &openings),
+        ("handings back", &backs),
+        ("handings back of drops of packs", &pack_backs),
+        ("pictures added", &adds),
+    ] {
         r.check(
             &format!("{name}: the compiled program and the Lean definition agree on every one"),
             t.differ == 0,
             if t.differ == 0 {
-                format!("{} went through with the same result, {} of them with an account named twice, {} refused with the same error, {} failed at or inside a call, which the Lean side had reached, {} not accepted as transactions{}", t.went, t.twice, t.refused, t.at_call, t.skipped, if t.ready > 0 { format!("; {} were called ready by claimReady, and the real chain refused {} of those", t.ready, t.ready_refused) } else { String::new() })
+                format!("{} went through with the same result, {} of them with an account named twice, {} refused with the same error, {} failed at or inside a call, which the Lean side had reached, {} not accepted as transactions{}", t.went, t.twice, t.refused, t.at_call, t.skipped, if t.ready > 0 { format!("; {} were called ready by {}, and the real chain refused {} of those", t.ready, if name == "openings of packs" { "openReady" } else { "claimReady" }, t.ready_refused) } else { String::new() })
             } else {
                 format!("{} differ; the first: {}", t.differ, t.first)
             },
@@ -947,16 +1162,23 @@ pub fn run(r: &mut Report, drop_so: &[u8], core_so: &[u8], model_path: &Path, ca
         // a claim by its drop's own treasury is the one instruction that goes through naming an account twice
         let twice = match name {
             "claims" => t.twice >= 2,
-            "claims on drops of pictures" => true,
-            // fewer are tried: one opening in three
-            "openings of drops of pictures" => t.twice == 0 && t.went >= 5,
+            "claims on drops of pictures" | "claims on drops of packs" => true,
+            // fewer are tried: one opening in three, and of those one in two
+            "openings of drops of pictures" | "openings of drops of packs" => t.twice == 0 && t.went >= 5,
             _ => t.twice == 0,
         };
-        let enough = if name == "openings of drops of pictures" { twice && t.refused >= 50 } else { t.went >= 20 && t.refused >= 50 && twice };
+        let enough = if name.starts_with("openings of drops") {
+            twice && t.refused >= 30
+        } else if name == "handings back of drops of packs" {
+            // none goes through: a drop of packs names no creator
+            twice && t.went == 0 && t.refused >= 30
+        } else {
+            t.went >= 20 && t.refused >= 50 && twice
+        };
         r.check(&format!("{name}: enough of each kind were tried to mean something"), enough, String::new());
-        if name.starts_with("claims") {
+        if name.starts_with("claims") || name == "openings of packs" {
             // and enough claims the proof is about, for the test of it to mean something
-            r.check(&format!("{name}: claimReady called enough of them ready"), t.ready >= 20, format!("{} ready", t.ready));
+            r.check(&format!("{name}: {} called enough of them ready", if name == "openings of packs" { "openReady" } else { "claimReady" }), t.ready >= 20, format!("{} ready", t.ready));
         }
     }
 }

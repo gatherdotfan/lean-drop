@@ -1152,7 +1152,10 @@ theorem openDrop_to_its_call (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr
   obtain ⟨_, d2, hA, h⟩ := bind_ok h
   obtain ⟨_, d3, hB, h⟩ := bind_ok h
   obtain ⟨_, sp8, hP8, h⟩ := bind_ok h
-  obtain ⟨sb, hpics, h⟩ := VerifyWrites.when5_ok h
+  obtain ⟨sbx, hpics, h⟩ := VerifyWrites.when6_ok h
+  obtain ⟨kb, sk, hk1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU8_ok hk1
+  obtain ⟨_, sb, hk2, h⟩ := bind_ok h
   obtain ⟨_, d4, h3, h⟩ := bind_ok h
   obtain ⟨_, d5, h4, h⟩ := bind_ok h
   obtain ⟨_, d6, h5, h⟩ := bind_ok h
@@ -1229,6 +1232,7 @@ theorem openDrop_to_its_call (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr
           (by omega))
     intro x hx hpx
     have hP : sb.mem x = sp8.mem x := by
+      rw [VerifyWrites.cardsStore_frame hk2 x (by omega) hd352]
       by_cases hc : (o.count != 0) = true
       · rw [if_pos hc] at hpics
         rcases hpx with h0 | ⟨hp64, hpx⟩

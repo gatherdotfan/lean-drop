@@ -1,7 +1,8 @@
 /**
  * The client library against the program itself, end to end: open drops, claim from them, be
- * refused where the program refuses, hand a collection back, and read everything back; and a drop of
- * random pictures, loaded in batches and claimed out.
+ * refused where the program refuses, hand a collection back, and read everything back; a drop of
+ * random pictures, loaded in batches and claimed out; and a drop of packs, its packs claimed, one sent
+ * on, and every one opened into its cards.
  *
  *   npm run e2e:local    in LiteSVM, with ../contract/build/lean_drop.so beside the real Metaplex Core
  *                        (../contract/tests/fixtures/mpl_core.so): `make test` in contract/ makes both
@@ -27,6 +28,13 @@ import {
   RECEIPT_SIZE,
   type Drop,
   type PictureInput,
+  assetSize,
+  cardOf,
+  isPackOf,
+  openPackInstructions,
+  openingCost,
+  rentFrom,
+  packUri,
   addPicturesInstruction,
   addPicturesInstructions,
   claimInstructions,
@@ -50,6 +58,7 @@ import {
   transactionSize,
 } from '../lib/lean-drop';
 
+const SYSTEM_ADDRESS = '11111111111111111111111111111111' as Address;
 /** The SPL Memo program: on every cluster, and in LiteSVM. */
 const MEMO = 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr' as Address;
 
@@ -526,9 +535,183 @@ async function main() {
   const five = await claimOn(5);
   check('a claim of five on a drop of random pictures fits in one transaction', fits === 5 && transactionSize(buyer, five.instructions) <= TRANSACTION_LIMIT, `${transactionSize(buyer, five.instructions)} bytes of ${TRANSACTION_LIMIT}`);
 
+  // ---- a drop of packs: three packs of two cards, drawn from three designs of 1, 2 and 3
+  const deck: PictureInput[] = [{ name: 'Ace', supply: 1 }, { name: 'King', supply: 2 }, { name: 'Queen', supply: 3 }];
+  const friend = await generateKeyPairSigner();
+  await client.sendTransaction([
+    getTransferSolInstruction({ source: payer, destination: buyer.address, amount: lamports(30_000_000n) }),
+    getTransferSolInstruction({ source: payer, destination: friend.address, amount: lamports(15_000_000n) }),
+  ]);
+  const packsKey = await generateKeyPairSigner();
+  const packsInput = {
+    program,
+    drop: packsKey,
+    payer,
+    treasury: treasury.address,
+    cap: 3n,
+    price: 1_000n,
+    namePrefix: 'Cards Pack #',
+    uriPrefix: 'https://example.com/cards/',
+    collectionName: 'Cards',
+    collectionUri: 'https://example.com/cards/collection.json',
+    dropRent,
+    pictureCount: 3,
+    picturesRent: BigInt(await client.getMinimumBalance(Number(picturesSize(3)))),
+    cardsPerPack: 2,
+  };
+  try {
+    await openDropInstructions({ ...packsInput, creator: payer.address });
+    check('the library will not open a drop of packs that names a creator', false, 'it made the instructions');
+  } catch (e) {
+    check('the library will not open a drop of packs that names a creator', /names no creator/.test(String(e)));
+  }
+  await client.sendTransaction(await openDropInstructions(packsInput));
+  const packs = packsKey.address;
+  const packsAddresses = await dropAddresses(program, packs);
+  const deckAddress = await picturesAddress(program, packs);
+  const readDeck = async () => {
+    const account = await data(deckAddress);
+    return account && account.owner === program ? decodePictures(account.data) : undefined;
+  };
+  let packsState = await readDrop(packs);
+  let deckState = await readDeck();
+  check(
+    'a drop of three packs of two cards opens, with three designs to add, no creator and none opened',
+    packsState.cardsPerPack === 2 && packsState.pictures === 3 && packsState.cap === 3n && packsState.creator === undefined &&
+      deckState?.count === 3 && deckState.loaded === 0 && deckState.opened === 0n,
+    packs,
+  );
+  const claimPacks = async (who: TransactionSigner, k: number) => {
+    const assets = await Promise.all(Array.from({ length: k }, () => generateKeyPairSigner()));
+    return { assets, instructions: await claimInstructions({ program, drop: packs, state: packsState, buyer: who, asset: assets[0]!, moreAssets: assets.slice(1) }) };
+  };
+  await refusedWith('a claim of a pack before the designs are added is refused', 6009, (await claimPacks(buyer, 1)).instructions);
+  for (const batch of await addPicturesInstructions({ program, drop: packs, loader: payer, pictures: deck })) await client.sendTransaction([batch]);
+  deckState = await readDeck();
+  check('the designs are added: 1, 2 and 3 of them, six cards for three packs of two', deckState?.loaded === 3 && deckState.sum === 6n);
+
+  // a claim of two packs, and one of a single pack with a Memo beside it, which a drop of packs takes
+  const fitPacks = await mostThatFit(program, packs, packsState, buyer, 5);
+  check('a claim of five packs fits in one transaction', fitPacks === 5);
+  const firstTwo = await claimPacks(buyer, 2);
+  await client.sendTransaction(firstTwo.instructions);
+  packsState = await readDrop(packs);
+  const memoNote: Instruction = { programAddress: MEMO, data: new TextEncoder().encode('a wallet’s own instruction') };
+  const third = await claimPacks(buyer, 1);
+  await client.sendTransaction([...third.instructions, memoNote]);
+  packsState = await readDrop(packs);
+  const packAssets = [...firstTwo.assets, ...third.assets];
+  const packNfts = await Promise.all(packAssets.map(async (k) => decodeAsset((await data(k.address))!.data)));
+  check(
+    'a claim of two packs and one of one beside a Memo mint "Cards Pack #1" to "#3", each with the pack’s URI',
+    packNfts.map((n) => n?.name).join() === 'Cards Pack #1,Cards Pack #2,Cards Pack #3' &&
+      packNfts.every((n) => n?.uri === 'https://example.com/cards/pack.json' && n.uri === packUri(packsState) && n.owner === buyer.address && n.collection === packsAddresses.collection && isPackOf(packsState, n)),
+    packNfts.map((n) => `${n?.name} ${n?.uri}`).join(', '),
+  );
+  deckState = await readDeck();
+  check(
+    'the drop counts three packs sold and their price, and no card is drawn yet',
+    packsState.minted === 3n && packsState.collected === 3_000n && deckState?.added.every((p) => p.minted === 0) === true && deckState.opened === 0n,
+  );
+  await refusedWith('a fourth pack is refused: sold out', 6001, (await claimPacks(buyer, 1)).instructions);
+
+  const opening = async (holder: TransactionSigner, pack: Address) => {
+    const cards = await Promise.all(Array.from({ length: packsState.cardsPerPack }, () => generateKeyPairSigner()));
+    return { cards, instructions: await openPackInstructions({ program, drop: packs, state: packsState, holder, pack, cards }) };
+  };
+  const refusedAs = async (what: string, pattern: RegExp, instructions: Instruction[]) => {
+    try {
+      await client.sendTransaction(instructions);
+      check(what, false, 'it went through');
+    } catch (e) {
+      const said = String(e) + ' ' + JSON.stringify(e, (_, v) => (typeof v === 'bigint' ? String(v) : v)) + ' ' + logsOf(e).join(' ');
+      check(what, pattern.test(said), (pattern.exec(said)?.[0] ?? said).slice(0, 200));
+    }
+  };
+  // someone else may not open the buyer's pack; nor may the buyer beside another program's instruction
+  await refusedAs('an opening by someone other than the pack’s holder is refused', /IllegalOwner|ILLEGAL_OWNER|owner is not allowed/i, (await opening(friend, packAssets[0]!.address)).instructions);
+  await refusedWith('an opening with a Memo instruction added to its transaction is refused', 6010, [...(await opening(buyer, packAssets[0]!.address)).instructions, memoNote]);
+  await refusedWith('an NFT of another drop given as the pack is refused', 6011, (await opening(buyer, asset1.address)).instructions);
+
+  // pack #3 is sent to the friend, with Core's TransferV1: it then opens for the friend, and no longer for the buyer
+  await client.sendTransaction([
+    {
+      programAddress: CORE,
+      accounts: [
+        { address: packAssets[2]!.address, role: 1 },
+        { address: packsAddresses.collection, role: 0 },
+        { address: buyer.address, role: 3, signer: buyer },
+        { address: CORE, role: 0 },
+        { address: friend.address, role: 0 },
+        { address: SYSTEM_ADDRESS, role: 0 },
+        { address: CORE, role: 0 },
+      ],
+      data: new Uint8Array([14, 0]),
+    } as Instruction,
+  ]);
+  check('pack #3 is sent to another wallet', decodeAsset((await data(packAssets[2]!.address))!.data)?.owner === friend.address);
+  await refusedAs('the wallet that sent it can no longer open it', /IllegalOwner|ILLEGAL_OWNER|owner is not allowed/i, (await opening(buyer, packAssets[2]!.address)).instructions);
+
+  // every pack opened by its holder: two cards each, numbered across the drop, owned by the holder, the pack burned
+  const cardNames: string[] = [];
+  let cardsRight = true;
+  let costRight = true;
+  const costs: string[] = [];
+  for (const [i, [holder, pack]] of ([[buyer, packAssets[0]!], [buyer, packAssets[1]!], [friend, packAssets[2]!]] as const).entries()) {
+    packsState = await readDrop(packs);
+    deckState = await readDeck();
+    const estimate = openingCost(packsState, deckState, rentFrom(BigInt(await client.getMinimumBalance(0)), BigInt(await client.getMinimumBalance(1))));
+    const before = (await data(holder.address))!.lamports;
+    const { cards, instructions } = await opening(holder, pack.address);
+    await client.sendTransaction(instructions);
+    const spent = before - (await data(holder.address))!.lamports;
+    // at most, and short of it only by the bytes of the longest names not drawn
+    costRight &&= spent <= estimate.cost && estimate.cost - spent < 40_000n;
+    costs.push(`${spent} of ${estimate.cost}`);
+    for (const [j, card] of cards.entries()) {
+      const account = await data(card.address);
+      const nft = account ? decodeAsset(account.data) : undefined;
+      const design = nft ? cardOf(packsState, nft) : undefined;
+      const number = 2 * i + j + 1;
+      cardsRight &&=
+        nft !== undefined && design !== undefined && nft.name === `${deck[design]!.name} #${number}` && nft.owner === holder.address &&
+        nft.collection === packsAddresses.collection && !isPackOf(packsState, nft) &&
+        BigInt(account!.data.length) === assetSize(new TextEncoder().encode(nft.name).length, new TextEncoder().encode(nft.uri).length);
+      cardNames.push(nft?.name ?? '?');
+    }
+    const burned = await data(pack.address);
+    cardsRight &&= burned !== undefined && burned.data.length === 1 && burned.data[0] === 0 && decodeAsset(burned.data) === undefined;
+    deckState = await readDeck();
+    cardsRight &&= deckState?.opened === BigInt(i + 1);
+    if (i === 0) await refusedWith('the pack just opened cannot be opened again', 6011, (await opening(buyer, pack.address)).instructions);
+    if (i === 0) await refusedWith('a card given as the pack is refused', 6011, (await opening(buyer, cards[0]!.address)).instructions);
+  }
+  check(
+    'each opening burns its pack and mints two cards to its holder, named after their designs and numbered 1 to 6 across the drop',
+    cardsRight && cardNames.length === 6,
+    cardNames.join(', '),
+  );
+  check('the friend opened the pack it was sent', cardNames.slice(4).length === 2);
+  check('each opening cost its holder no more than the library said, and close to it', costRight, costs.join('; '));
+  deckState = await readDeck();
+  const ofDesign = (name: string) => cardNames.filter((n) => n.startsWith(`${name} #`)).length;
+  check(
+    'with every pack opened, each design minted exactly its supply: one Ace, two Kings, three Queens',
+    ofDesign('Ace') === 1 && ofDesign('King') === 2 && ofDesign('Queen') === 3 && deckState?.added.map((p) => p.minted).join() === '1,2,3' && deckState.opened === 3n,
+  );
+  const packsCollection = decodeCollection((await data(packsAddresses.collection))!.data);
+  check('the collection counts three packs and six cards minted, and holds the six cards', packsCollection?.minted === 9 && packsCollection.held === 6, `${packsCollection?.minted} and ${packsCollection?.held}`);
+  try {
+    await client.sendTransaction([await handBackInstruction({ program, drop: packs, state: packsState, creator: payer })]);
+    check('the collection of a drop of packs is never handed back', false, 'it went through');
+  } catch (e) {
+    const after = decodeCollection((await data(packsAddresses.collection))!.data);
+    check('the collection of a drop of packs is never handed back', after?.updateAuthority === packsAddresses.authority, programError(e) ? `error ${programError(e)!.code}` : String(e).slice(0, 120));
+  }
+
   // on devnet, the test's own wallets hand back what they have left to the wallet that paid for them
   if (mode === 'devnet') {
-    for (const wallet of [buyer, treasury, partner]) {
+    for (const wallet of [buyer, treasury, partner, friend]) {
       const left = (await data(wallet.address))?.lamports ?? 0n;
       if (left > 0n) {
         await client.sendTransaction([getTransferSolInstruction({ source: wallet, destination: payer.address, amount: lamports(left) })]);

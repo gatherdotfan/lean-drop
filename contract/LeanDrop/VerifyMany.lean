@@ -50,7 +50,17 @@ bytes and its name and URI, at `r` lamports a byte, and Core's fee. The name and
 drop's prefixes, as its account at `d` has them in `s`, and the number. -/
 def nftCost (r : UInt64) (s : SvmState) (d : UInt64) (n : Nat) : UInt64 :=
   CoreModel.rent r (75 + ((s.readU8 (d + offNameLen)).toNat + (decimal n).length)
-    + ((s.readU8 (d + offUriLen)).toNat + (decimal n).length + 5)).toUInt64 + CoreModel.assetFee
+    + (VerifyNft.uriOf s d n).length).toUInt64 + CoreModel.assetFee
+
+/-- How long the URI of the drop's NFT numbered `n` is: the URI prefix, the number and ".json", or on
+a drop of packs the URI prefix and "pack.json". -/
+theorem uriOf_length (s : SvmState) (d : UInt64) (n : Nat) :
+    (VerifyNft.uriOf s d n).length =
+      if (s.readU8 (d + offCards)).toUInt64 = 0 then
+        (s.readU8 (d + offUriLen)).toNat + (decimal n).length + 5
+      else (s.readU8 (d + offUriLen)).toNat + 9 := by
+  unfold VerifyNft.uriOf
+  split <;> simp only [List.length_append, readBytes_length] <;> rfl
 
 /-- The cost, by the NFT's name and URI (`LeanDrop.VerifyNft.nameOf`, `uriOf`). -/
 theorem nftCost_eq (r : UInt64) (s : SvmState) (d : UInt64) (n : Nat) :
@@ -58,11 +68,8 @@ theorem nftCost_eq (r : UInt64) (s : SvmState) (d : UInt64) (n : Nat) :
       + (VerifyNft.uriOf s d n).length).toUInt64 + CoreModel.assetFee := by
   have hn : (VerifyNft.nameOf s d n).length = (s.readU8 (d + offNameLen)).toNat + (decimal n).length := by
     unfold VerifyNft.nameOf; rw [List.length_append, readBytes_length]
-  have hu : (VerifyNft.uriOf s d n).length
-      = (s.readU8 (d + offUriLen)).toNat + (decimal n).length + 5 := by
-    unfold VerifyNft.uriOf; rw [List.length_append, List.length_append, readBytes_length]; rfl
   unfold nftCost
-  rw [hn, hu]
+  rw [hn]
 
 /-- An entry `k` entries on from another is one entry. -/
 theorem skips_unique {s : SvmState} :
@@ -285,14 +292,18 @@ theorem Kept.made {r : UInt64} {s : SvmState} {c : ClaimAccounts} {sp : Splits} 
           = s.readU8 (AccountView.dataPtr c.drop + offUriLen) :=
         hdropT _ (by show _ ≤ (c.drop + 88 + 10).toNat; aw) (by show (c.drop + 88 + 10).toNat < _; aw)
           (by show (c.drop + 88 + 10).toNat < _ ∨ _; aw)
+      have r554 : t.readU8 (AccountView.dataPtr c.drop + offCards)
+          = s.readU8 (AccountView.dataPtr c.drop + offCards) :=
+        hdropT _ (by show _ ≤ (c.drop + 88 + 554).toNat; aw) (by show (c.drop + 88 + 554).toNat < _; aw)
+          (by show (c.drop + 88 + 554).toNat < _ ∨ _; aw)
       have hcost : CoreModel.rent r (75
             + ((t.readU8 (AccountView.dataPtr c.drop + offNameLen)).toNat
               + (decimal number.toNat).length)
-            + ((t.readU8 (AccountView.dataPtr c.drop + offUriLen)).toNat
-              + (decimal number.toNat).length + 5)).toUInt64 + CoreModel.assetFee
+            + (VerifyFrame.mintUri t (AccountView.dataPtr c.drop) number).length).toUInt64 + CoreModel.assetFee
           = nftCost r s (AccountView.dataPtr c.drop)
               ((u.readU64 (AccountView.dataPtr c.drop + offMinted)).toNat + 1) := by
-        unfold nftCost; rw [r9, r10, hnum]
+        unfold nftCost
+        rw [VerifyNft.mintUri_eq, uriOf_length, uriOf_length, r9, r10, r554, hnum]
       obtain ⟨er, e1, e2, e3⟩ := amounts_of_shares (s := s) (t := t)
         (d := AccountView.dataPtr c.drop) price fun k hk => by
           have hx : ∀ x : UInt64, x = AccountView.dataPtr c.drop + (offShares + k) →
@@ -439,15 +450,26 @@ theorem _root_.LeanDrop.VerifyCore.claim_mints_where_the_authority_is_not_the_bu
       = s.readU8 (AccountView.dataPtr c.drop + offNameLen) := hup _ (by omega)
   have r10 : t.readU8 (AccountView.dataPtr c.drop + offUriLen)
       = s.readU8 (AccountView.dataPtr c.drop + offUriLen) := hup _ (by omega)
-  rw [r9, r10, hnum] at F1
+  have e554 : (AccountView.dataPtr c.drop + offCards).toNat = c.drop.toNat + 642 := by
+    show (c.drop + 88 + 554).toNat = _; aw
+  have r554 : t.readU8 (AccountView.dataPtr c.drop + offCards)
+      = s.readU8 (AccountView.dataPtr c.drop + offCards) := hup _ (by omega)
+  have hmu : (VerifyFrame.mintUri t (AccountView.dataPtr c.drop) number).length
+      = (nftUri s (AccountView.dataPtr c.drop)).length := by
+    rw [VerifyNft.mintUri_eq, uriOf_length, r10, r554, hnum]
+    unfold nftUri
+    by_cases hc : (s.readU8 (AccountView.dataPtr c.drop + offCards)).toUInt64 = 0
+    · rw [if_pos hc, if_pos hc, List.length_append, List.length_append, readBytes_length]; rfl
+    · rw [if_neg hc, if_neg hc, List.length_append, readBytes_length]; rfl
+  rw [r9, hmu, hnum] at F1
   have hcost : CoreModel.rent r (75
         + ((t.readU8 (AccountView.dataPtr c.drop + offNameLen)).toNat
           + (decimal number.toNat).length)
-        + ((t.readU8 (AccountView.dataPtr c.drop + offUriLen)).toNat
-          + (decimal number.toNat).length + 5)).toUInt64 + CoreModel.assetFee
+        + (VerifyFrame.mintUri t (AccountView.dataPtr c.drop) number).length).toUInt64 + CoreModel.assetFee
       = nftCost r s (AccountView.dataPtr c.drop)
           ((s.readU64 (AccountView.dataPtr c.drop + offMinted)).toNat + 1) := by
-    unfold nftCost; rw [r9, r10, hnum]
+    unfold nftCost
+    rw [VerifyNft.mintUri_eq, uriOf_length, uriOf_length, r9, r10, r554, hnum]
   obtain ⟨-, -, -, -, ep⟩ := cuts_of_frame L hup (VerifyWindow.priceNow s (AccountView.dataPtr c.drop))
   have tlamB : t.readU64 (c.buyer + ABI.accLamportsOffset) = s.readU64 (c.buyer + ABI.accLamportsOffset) :=
     lamports_congr (by omega) fun x h1 h2 => hup x (by omega)
@@ -523,10 +545,6 @@ theorem _root_.LeanDrop.VerifyCore.claim_mints_where_the_authority_is_not_the_bu
       = (s.readU8 (AccountView.dataPtr c.drop + offNameLen)).toNat
         + (decimal ((s.readU64 (AccountView.dataPtr c.drop + offMinted)).toNat + 1)).length := by
     unfold nftName; rw [List.length_append, readBytes_length]
-  have hul : (nftUri s (AccountView.dataPtr c.drop)).length
-      = (s.readU8 (AccountView.dataPtr c.drop + offUriLen)).toNat
-        + (decimal ((s.readU64 (AccountView.dataPtr c.drop + offMinted)).toNat + 1)).length + 5 := by
-    unfold nftUri; rw [List.length_append, List.length_append, readBytes_length]; rfl
   have h0 := hall 0 (by omega)
   simp only [List.getElem_cons_zero, Nat.add_zero] at h0
   obtain ⟨o1, o2, o3⟩ := h0
@@ -583,7 +601,7 @@ theorem _root_.LeanDrop.VerifyCore.claim_mints_where_the_authority_is_not_the_bu
       (Or.inl (by omega)) h3).trans (hup x (by omega)))
   · -- the eight accounts
     intro x h1 h2 h3 h4 h5 h6 h7'
-    rw [hnl, hul] at h3
+    rw [hnl] at h3
     have e7 : s'.mem x = s7.mem x := by
       by_cases hw : c.collection.toNat + lenOf s c.collection + 10336 ≤ x.toNat ∧ x.toNat < c.sysProg.toNat
       · exact P2 x hw.1 hw.2

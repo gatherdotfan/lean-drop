@@ -12,7 +12,7 @@ import type { Picture } from '@/lib/image';
 import { idbDelete, idbDeleteAll, idbGet, idbSet } from '@/lib/idb';
 import { lamportsFromSol, secondsFromLocal, utf8Length } from '@/lib/format';
 export { oddsText } from '@/lib/format';
-import { MAX_CAP, MAX_COLLECTION_NAME, MAX_NAME_PREFIX, MAX_PICTURES, MAX_PICTURE_NAME } from '@/lib/lean-drop';
+import { MAX_CAP, MAX_CARDS, MAX_COLLECTION_NAME, MAX_NAME_PREFIX, MAX_PICTURES, MAX_PICTURE_NAME } from '@/lib/lean-drop';
 
 export type SplitRow = { address: string; share: string };
 export type PhaseRow = { start: string; price: string };
@@ -30,9 +30,12 @@ export type PictureFile = Picture & { hash: string };
 export type ShownPicture = PictureFile & { url: string };
 
 export type Draft = {
-  /** One picture on every NFT, numbered; or several, each NFT drawn at random among them. */
-  kind: 'one' | 'several';
+  /** One picture on every NFT, numbered; or several, each NFT drawn at random among them; or packs,
+   * each opened into `cards` cards drawn among the pictures, which are then the card designs. */
+  kind: 'one' | 'several' | 'packs';
   pictures: DraftPicture[];
+  /** A drop of packs: how many cards a pack has, 1 to 5, as typed. */
+  cards: string;
   name: string;
   description: string;
   supply: string;
@@ -54,6 +57,9 @@ export type Draft = {
     metadatas?: Record<string, StoredFor>;
     collection?: StoredFor;
     manifest?: StoredFor;
+    /** A drop of packs: the pack's art, as the app drew it, and the pack's metadata. */
+    packArt?: StoredFor;
+    packMetadata?: StoredFor;
   };
   /** A drop of several that is created but whose pictures are not all loaded yet. */
   opened?: { drop: string };
@@ -65,6 +71,7 @@ export type KeptPicture = Picture & { dataUrl: string };
 export const EMPTY: Draft = {
   kind: 'one',
   pictures: [],
+  cards: '3',
   name: '',
   description: '',
   supply: '100',
@@ -81,8 +88,21 @@ export const EMPTY: Draft = {
 
 export const STEPS = ['Picture', 'Name and description', 'How many and the price', 'Extras', 'Review and create'] as const;
 
-/** The steps' names for a draft: the first is "Pictures" for a drop of several. */
-export const stepsOf = (d: Pick<Draft, 'kind'>): readonly string[] => (d.kind === 'several' ? ['Pictures', ...STEPS.slice(1)] : STEPS);
+/** The steps' names for a draft: the first is "Pictures" for a drop of several, and "Cards" for a drop
+ * of packs, whose third is how many packs. */
+export const stepsOf = (d: Pick<Draft, 'kind'>): readonly string[] =>
+  d.kind === 'several' ? ['Pictures', ...STEPS.slice(1)]
+  : d.kind === 'packs' ? ['Cards', STEPS[1], 'How many packs and the price', STEPS[3], STEPS[4]]
+  : STEPS;
+
+/** Whether a draft has a list of pictures: a drop of several, or of packs (its card designs). */
+export const hasList = (d: Pick<Draft, 'kind'>) => d.kind !== 'one';
+
+/** How many cards a pack of a draft of packs has, or undefined while it is not 1 to 5. */
+export const cardsOf = (d: Pick<Draft, 'cards'>): number | undefined => (/^[1-5]$/.test(d.cards.trim()) ? Number(d.cards.trim()) : undefined);
+
+/** The name every pack has, before its number: "Name Pack #". */
+export const packPrefix = (name: string) => `${name} Pack #`;
 
 const DRAFT_KEY = 'lean-drop:create:draft';
 const PICTURE_KEY = 'lean-drop:create:picture';
@@ -105,7 +125,8 @@ export function loadDraft(): Draft | undefined {
     const record = (x: unknown) =>
       Object.fromEntries(Object.entries(x && typeof x === 'object' ? x : {}).filter(([, f]) => stored(f)).map(([k, f]) => [k, f as StoredFor]));
     return {
-      kind: v.kind === 'several' ? 'several' : 'one',
+      kind: v.kind === 'several' || v.kind === 'packs' ? v.kind : 'one',
+      cards: str(v.cards, EMPTY.cards),
       pictures: rows<DraftPicture>(v.pictures, ['id', 'name', 'supply']).slice(0, MAX_PICTURES),
       opened,
       name: str(v.name),
@@ -126,6 +147,8 @@ export function loadDraft(): Draft | undefined {
         metadatas: record(s.metadatas),
         collection: stored(s.collection),
         manifest: stored(s.manifest),
+        packArt: stored(s.packArt),
+        packMetadata: stored(s.packMetadata),
       },
     };
   } catch {
@@ -231,13 +254,18 @@ export function totalOf(pictures: DraftPicture[]): bigint | undefined {
 }
 
 /** What storing a drop of several takes from the free tier, roughly but never less: each picture and
- * its metadata, the collection's metadata and the manifest. */
-export function storageOf(pictures: DraftPicture[], files: Map<string, PictureFile>, description: string): number {
+ * its metadata, the collection's metadata and the manifest; on a drop of packs also the pack's art (at
+ * its largest, 100 KB) and its metadata. */
+export function storageOf(pictures: DraftPicture[], files: Map<string, PictureFile>, description: string, packs = false): number {
   const text = utf8Length(description);
   const perPicture = 2 * ITEM_OVERHEAD + 400 + text;
   const images = pictures.reduce((n, p) => n + (files.get(p.id)?.blob.size ?? 0), 0);
-  return images + pictures.length * perPicture + (ITEM_OVERHEAD + 600 + text + pictures.length * 220) + (ITEM_OVERHEAD + 100 + pictures.length * 60);
+  const pack = packs ? ITEM_OVERHEAD + PACK_ART_BYTES + ITEM_OVERHEAD + 600 + text : 0;
+  return images + pictures.length * perPicture + (ITEM_OVERHEAD + 800 + text + pictures.length * 220) + (ITEM_OVERHEAD + 160 + pictures.length * 60) + pack;
 }
+
+/** The most the pack's art takes: it is drawn to fit in 100 KB. */
+const PACK_ART_BYTES = 100 * 1024;
 
 export const megabytes = (bytes: number) => `${(bytes / (1024 * 1024)).toFixed(bytes < 1024 * 1024 ? 2 : 1)} MB`;
 
@@ -265,7 +293,7 @@ export function fingerprint(text: string): string {
 /** Whether a draft holds anything worth keeping, or offering to discard. */
 export const isBlank = (draft: Draft, picture: unknown) =>
   !picture && draft.step === 1 && draft.reached === 1 && draft.pictures.length === 0 && !draft.opened &&
-  (['name', 'description', 'supply', 'price', 'perWallet', 'start', 'stop'] as const).every((k) => draft[k] === EMPTY[k]) &&
+  (['name', 'description', 'supply', 'price', 'perWallet', 'start', 'stop', 'cards'] as const).every((k) => draft[k] === EMPTY[k]) &&
   draft.split.length === 0 && draft.phases.length === 0;
 
 /** Whether any of the optional extras is set. */
@@ -279,17 +307,21 @@ export type Problems = ReturnType<typeof problemsOf>;
 export function problemsOf(d: Draft, picture: unknown, me?: string, files?: Map<string, unknown>) {
   const name = d.name.trim();
   // an NFT is named with the name, " #" and its number
-  const namePrefix = `${name} #`;
+  // a pack is named "Name Pack #7"
+  const packs = d.kind === 'packs';
+  const namePrefix = packs ? packPrefix(name) : `${name} #`;
   const several = d.kind === 'several';
-  const total = several ? totalOf(d.pictures) : undefined;
+  const total = hasList(d) ? totalOf(d.pictures) : undefined;
   return {
-    picture: several ? picturesProblem(d, files) : picture ? '' : 'Choose a picture.',
+    picture: packs ? designsProblem(d, files) : several ? picturesProblem(d, files) : picture ? '' : 'Choose a picture.',
     name: !name
       ? 'Give the drop a name.'
       : utf8Length(namePrefix) > MAX_NAME_PREFIX || utf8Length(name) > MAX_COLLECTION_NAME
-        ? 'That name is too long: about 30 letters fit.'
+        ? `That name is too long: about ${packs ? 25 : 30} letters fit.`
         : '',
-    supply: several
+    supply: packs
+      ? packsProblem(d, total)
+      : several
       ? total !== undefined && total > MAX_CAP ? 'The pictures’ supplies add up to more than one drop can mint, 4,294,967,295.' : ''
       : /^\d+$/.test(d.supply) && BigInt(d.supply) >= 1n && BigInt(d.supply) <= MAX_CAP ? '' : 'How many: a whole number, 1 or more.',
     price: lamportsFromSol(d.price) === undefined ? 'The price: an amount of SOL, such as 0.05, or 0 for a free drop.' : '',
@@ -321,11 +353,34 @@ export function pictureProblems(d: Draft, files?: Map<string, unknown>): Map<str
   return out;
 }
 
+// a drop of packs: how many cards a pack has, and its designs, one to a hundred, each as a picture of a
+// drop of several is
+function designsProblem(d: Draft, files?: Map<string, unknown>): string {
+  if (cardsOf(d) === undefined) return `A pack has 1 to ${MAX_CARDS} cards.`;
+  if (d.pictures.length === 0) return 'Add the card designs, one or more.';
+  return picturesProblem(d, files).replace(/^Picture (\d+)/, 'Design $1');
+}
+
+// a drop of packs: how many packs, and the designs' supplies adding up to that many packs' cards
+function packsProblem(d: Draft, total: bigint | undefined): string {
+  const k = cardsOf(d);
+  if (!/^\d+$/.test(d.supply) || BigInt(d.supply) < 1n) return 'How many packs: a whole number, 1 or more.';
+  const packs = BigInt(d.supply);
+  if (k !== undefined && packs * BigInt(k + 1) > MAX_CAP) return 'That is more packs and cards than one collection can count.';
+  if (k === undefined || total === undefined) return '';
+  const cards = packs * BigInt(k);
+  if (total !== cards) {
+    return `The designs’ supplies add up to ${total.toLocaleString('en')} ${total === 1n ? 'card' : 'cards'}, and ${packs.toLocaleString('en')} ${packs === 1n ? 'pack' : 'packs'} of ${k} need ${cards.toLocaleString('en')}.`;
+  }
+  return '';
+}
+
 // the pictures of a drop of several: two to a hundred, each with its file, a name and a supply, and
-// all of them small enough to store for free
+// all of them small enough to store for free (a drop of packs may have one design)
 function picturesProblem(d: Draft, files?: Map<string, unknown>): string {
-  if (d.pictures.length < 2) return d.pictures.length === 0 ? 'Add the pictures, two or more.' : 'Add at least one more picture, or choose one picture for every NFT.';
-  if (d.pictures.length > MAX_PICTURES) return `A drop has at most ${MAX_PICTURES} pictures.`;
+  const least = d.kind === 'packs' ? 1 : 2;
+  if (d.pictures.length < least) return d.pictures.length === 0 ? 'Add the pictures, two or more.' : 'Add at least one more picture, or choose one picture for every NFT.';
+  if (d.pictures.length > MAX_PICTURES) return `A drop has at most ${MAX_PICTURES} ${d.kind === 'packs' ? 'designs' : 'pictures'}.`;
   const problems = pictureProblems(d, files);
   const at = d.pictures.findIndex((p) => problems.has(p.id));
   if (at >= 0) {
@@ -334,9 +389,9 @@ function picturesProblem(d: Draft, files?: Map<string, unknown>): string {
     return `Picture ${at + 1} ${what}.`;
   }
   if (files) {
-    const bytes = storageOf(d.pictures, files as Map<string, PictureFile>, d.description);
+    const bytes = storageOf(d.pictures, files as Map<string, PictureFile>, d.description, d.kind === 'packs');
     if (bytes > FREE_KEY_BYTES) {
-      return `The pictures come to ${megabytes(bytes)} with their metadata, and Arweave stores at most ${megabytes(FREE_KEY_BYTES)} for one drop for free. Remove some, or choose smaller ones.`;
+      return `The ${d.kind === 'packs' ? 'designs and the pack' : 'pictures'} come to ${megabytes(bytes)} with their metadata, and Arweave stores at most ${megabytes(FREE_KEY_BYTES)} for one drop for free. Remove some, or choose smaller ones.`;
     }
   }
   return '';

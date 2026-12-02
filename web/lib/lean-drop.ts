@@ -1,6 +1,6 @@
 /**
- * The Lean Drop contract, from the client's side: its four instructions, the addresses that go
- * with a drop, and how to read a drop, its pictures, an NFT and a collection back.
+ * The Lean Drop contract, from the client's side: its five instructions, the addresses that go
+ * with a drop, and how to read a drop, its pictures, an NFT, a pack and a collection back.
  *
  * Everything here is written from the layout in `contract/LeanDrop/Program.lean` (the header of
  * that file), and is checked against the program itself by `scripts/e2e.ts`. It depends on
@@ -65,6 +65,23 @@ export const MAX_PICTURE_NAME = 32;
 export const MAX_PICTURE_SUPPLY = 4294967295;
 /** The most bytes a transaction takes, over the wire. */
 export const TRANSACTION_LIMIT = 1232;
+/** The most cards a pack of a drop of packs has. */
+export const MAX_CARDS = 5;
+/** What Metaplex Core takes when it creates an asset, kept in the asset's account beside its rent. */
+export const CORE_FEE = 1_500_000n;
+/** What the network takes for each signature a transaction carries. */
+export const SIGNATURE_FEE = 5_000n;
+/** The path of a pack's metadata under a drop of packs' URI prefix: every pack's URI. */
+export const PACK_PATH = 'pack.json';
+
+/** How many bytes Core's account for an NFT in a collection holds, with no plugins: its key, owner,
+ * update authority (2 and the collection), name and URI (each a 32-bit length and its bytes), and an
+ * empty sequence number. */
+export const assetSize = (nameBytes: number, uriBytes: number): bigint => BigInt(75 + nameBytes + uriBytes);
+/** The rent-exempt minimum for an account of any size, from what the cluster asks for accounts of 0 and
+ * of 1 byte: it grows by the same amount for each byte. (Devnet asked 329,600 and 332,175 lamports on
+ * 2026-12-02, less than mainnet's 890,880 and 897,840.) */
+export const rentFrom = (zero: bigint, one: bigint) => (bytes: bigint): bigint => zero + (one - zero) * bytes;
 
 /** The pictures account of a drop of `n` pictures: 64 bytes, then 48 for each picture. */
 export const picturesSize = (n: number): bigint => 64n + 48n * BigInt(n);
@@ -81,8 +98,9 @@ export const ERRORS: Record<number, string> = {
   6008: 'Metaplex Core did not make the NFT that was asked for.',
   6009: 'This drop’s pictures are still being loaded. It takes no claims until every one of them is in.',
   6010:
-    'The transaction had an instruction of another program in it, and a drop of random pictures takes a claim only ' +
-    'when it is alone in its transaction, so that nobody can choose their picture. Nothing was minted or paid.',
+    'The transaction had an instruction of another program in it. A claim on a drop of random pictures, and the opening ' +
+    'of a pack, go through only alone in their transaction, so that nobody can choose what they draw. Nothing was minted or paid.',
+  6011: 'This is not a sealed pack of this drop: it may be a card, a pack of another drop, or a pack that was opened already. Nothing was opened.',
 };
 
 type Meta = AccountMeta | AccountSignerMeta;
@@ -190,6 +208,10 @@ export type OpenDropInput = {
    * account (`picturesSize`). Left out: a drop of one picture, its NFTs numbered. */
   pictureCount?: number;
   picturesRent?: bigint;
+  /** On a drop of packs, how many cards a pack has (1 to 5): its NFTs are then packs, `cap` is the
+   * number of packs, and its pictures are the card designs, whose supplies add up to `cap` times this.
+   * A drop of packs names no creator. Left out: a drop claimed directly. */
+  cardsPerPack?: number;
 };
 
 const ZERO_ADDRESS = new Uint8Array(32);
@@ -230,7 +252,14 @@ export async function openDropInstructions(input: OpenDropInput): Promise<Instru
   if (new Set(all).size !== all.length) throw new Error('a wallet can be named once in a split');
   const count = input.pictureCount ?? 0;
   if (!Number.isInteger(count) || count < 0 || count > MAX_PICTURES) throw new Error(`a drop has at most ${MAX_PICTURES} pictures`);
-  if (BigInt(count) > input.cap) throw new Error('a drop of pictures mints at least one of each');
+  const cards = input.cardsPerPack ?? 0;
+  if (!Number.isInteger(cards) || cards < 0 || cards > MAX_CARDS) throw new Error(`a pack has 1 to ${MAX_CARDS} cards`);
+  if (cards > 0) {
+    if (count === 0) throw new Error('a drop of packs needs its card designs');
+    if (input.creator) throw new Error('a drop of packs names no creator: its collection is never handed back');
+    if (input.cap * BigInt(cards + 1) > MAX_CAP) throw new Error('the packs and their cards together are more than Metaplex Core counts in a collection');
+  }
+  if (BigInt(count) > input.cap * BigInt(Math.max(1, cards))) throw new Error(cards ? 'a drop of packs has at most as many designs as cards' : 'a drop of pictures mints at least one of each');
   if (count > 0 && input.picturesRent === undefined) throw new Error('the rent for the pictures account is needed to make it');
 
   const a = await dropAddresses(input.program, input.drop.address);
@@ -266,6 +295,7 @@ export async function openDropInstructions(input: OpenDropInput): Promise<Instru
   });
   data[344] = 1 + phases.length;
   data[345] = count; // how many pictures: 0 for none
+  data[346] = cards; // how many cards a pack has: 0 for a drop claimed directly
   let at = 352;
   for (const part of [name, uri, collName, collUri]) {
     data.set(part, at);
@@ -409,8 +439,11 @@ export async function claimInstructions(input: ClaimInput): Promise<Instruction[
     { address: SYSTEM, role: AccountRole.READONLY },
     { address: CORE, role: AccountRole.READONLY },
   ];
-  // on a drop of random pictures: its pictures account, and the two sysvars the draw needs
-  if (state.pictures > 0) {
+  // on a drop of packs: its pictures account alone, only read (no draw is made when a pack is claimed)
+  if (state.cardsPerPack > 0) {
+    accounts.push({ address: await picturesAddress(program, drop), role: AccountRole.READONLY });
+  } else if (state.pictures > 0) {
+    // on a drop of random pictures: its pictures account, and the two sysvars the draw needs
     accounts.push(
       { address: await picturesAddress(program, drop), role: AccountRole.WRITABLE },
       { address: SLOT_HASHES, role: AccountRole.READONLY },
@@ -452,8 +485,9 @@ export async function claimInstructions(input: ClaimInput): Promise<Instruction[
   return instructions;
 }
 
-/** The most NFTs, from 1 to `most`, that one claim on a drop can mint in a transaction that fits: on
- * a drop with a limit per wallet and the receipt still to make, or with many treasuries, five may not.
+/** The most NFTs (on a drop of packs, packs), from 1 to `most`, that one claim on a drop can mint in a
+ * transaction that fits: on a drop with a limit per wallet and the receipt still to make, or with many
+ * treasuries, five may not.
  * Worked out with stand-in keypairs, which take the room real ones do. */
 export async function mostThatFit(program: Address, drop: Address, state: Drop, buyer: TransactionSigner, most: number, receiptExists = false): Promise<number> {
   const assets = await Promise.all(Array.from({ length: Math.max(1, most) }, () => generateKeyPairSigner()));
@@ -488,6 +522,75 @@ export async function handBackInstruction(input: HandBackInput): Promise<Instruc
   return { programAddress: input.program, accounts, data: new Uint8Array([2]) };
 }
 
+// ---------------------------------------------------------------- opening a pack
+
+export type OpenPackInput = {
+  program: Address;
+  drop: Address;
+  state: Drop;
+  /** Who holds the pack now: whoever claimed it, or whoever it was sent to. It signs and pays. */
+  holder: TransactionSigner;
+  /** The pack's address. */
+  pack: Address;
+  /** A new keypair for each card, exactly as many as the drop's packs have. Each signs the opening and
+   * is never needed again. */
+  cards: TransactionSigner[];
+};
+
+/** OpenPack, `[4]`: Core burns the pack, and the program has Core create its cards, owned by the holder,
+ * each drawn among the designs with any left. It must be alone in its transaction, but for Compute
+ * Budget's instructions (6010). */
+export async function openPackInstructions(input: OpenPackInput): Promise<Instruction[]> {
+  const { program, drop, state, holder, pack, cards } = input;
+  if (state.cardsPerPack === 0) throw new Error('this drop does not sell packs');
+  if (cards.length !== state.cardsPerPack) throw new Error(`a pack of this drop opens into ${state.cardsPerPack} cards, and ${cards.length} keypairs were given`);
+  const a = await dropAddresses(program, drop);
+  const accounts: Meta[] = [
+    { address: holder.address, role: AccountRole.WRITABLE_SIGNER, signer: holder },
+    { address: drop, role: AccountRole.READONLY },
+    { address: a.authority, role: AccountRole.READONLY },
+    { address: state.collection, role: AccountRole.WRITABLE },
+    { address: pack, role: AccountRole.WRITABLE },
+    { address: SYSTEM, role: AccountRole.READONLY },
+    { address: CORE, role: AccountRole.READONLY },
+    { address: await picturesAddress(program, drop), role: AccountRole.WRITABLE },
+    { address: SLOT_HASHES, role: AccountRole.READONLY },
+    { address: INSTRUCTIONS, role: AccountRole.READONLY },
+    ...cards.map((c): Meta => ({ address: c.address, role: AccountRole.WRITABLE_SIGNER, signer: c })),
+  ];
+  return [{ programAddress: program, accounts, data: new Uint8Array([4]) }];
+}
+
+/** About what opening one pack of a drop costs its holder, in lamports, at most: each card's rent and
+ * Core's fee, and the fee for the holder's and the cards' signatures, less what comes back from the
+ * pack, which Core burns to one byte and whose rent for the rest it sends the holder. The cards' names
+ * are taken at their longest (the longest design name, and the highest card number). */
+export function openingCost(drop: Drop, pictures: Pictures | undefined, rent: (bytes: bigint) => bigint): { cost: bigint; cards: bigint; back: bigint } {
+  const k = drop.cardsPerPack;
+  const longest = Math.max(1, ...(pictures?.added ?? []).map((p) => utf8(p.name).length));
+  const digits = (n: bigint) => n.toString().length;
+  const uri = utf8(drop.uriPrefix).length;
+  const card = rent(assetSize(longest + 2 + digits(drop.cap * BigInt(k)), uri + digits(BigInt(Math.max(0, drop.pictures - 1))) + 5)) + CORE_FEE;
+  const pack = assetSize(utf8(drop.namePrefix).length + digits(drop.cap), uri + PACK_PATH.length);
+  const back = rent(pack) - rent(1n);
+  const cards = card * BigInt(k);
+  return { cost: cards + SIGNATURE_FEE * BigInt(1 + k) - back, cards, back };
+}
+
+/** A pack's URI on a drop of packs: the URI prefix and "pack.json", the same for every pack. */
+export const packUri = (drop: Drop) => `${drop.uriPrefix}${PACK_PATH}`;
+
+/** Whether an NFT is a sealed pack of a drop of packs: in its collection, with the pack's URI. While the
+ * collection is the program's, only packs have that URI. */
+export const isPackOf = (drop: Drop, asset: Asset): boolean => drop.cardsPerPack > 0 && asset.collection === drop.collection && asset.uri === packUri(drop);
+
+/** Which design a card of a drop of packs is, from 0, or undefined if the NFT is not one of its cards. */
+export const cardOf = (drop: Drop, asset: Asset): number | undefined =>
+  drop.cardsPerPack > 0 && asset.collection === drop.collection ? pictureOf(drop, asset.uri) : undefined;
+
+/** How many cards a drop of packs has in all: its packs times the cards a pack has. */
+export const cardsOf = (drop: Drop): bigint => drop.cap * BigInt(drop.cardsPerPack);
+
 // ---------------------------------------------------------------- reading a drop
 
 export type Drop = {
@@ -518,6 +621,9 @@ export type Drop = {
   /** How many pictures its NFTs are drawn among: 0 for a drop of one picture, its NFTs numbered; 1 to
    * 100 for a drop of random pictures, whose NFTs are named after the picture each one drew. */
   pictures: number;
+  /** How many cards a pack has: 0 for a drop claimed directly; 1 to 5 for a drop of packs, whose NFTs
+   * are packs, each opened into that many cards drawn among its pictures, the card designs. */
+  cardsPerPack: number;
 };
 
 const MAGIC = utf8('LEANDROP');
@@ -565,6 +671,7 @@ export function decodeDrop(data: ReadonlyUint8Array): Drop | undefined {
     creator: creator.some((b) => b !== 0) ? key(288) : undefined,
     hasAllowlist: root.some((b) => b !== 0),
     pictures: bytes[553] ?? 0,
+    cardsPerPack: bytes[554] ?? 0,
   };
 }
 
@@ -578,6 +685,8 @@ export type Pictures = {
   sum: bigint;
   /** The pictures added so far, in order: each one's name, supply, and how many of it are minted. */
   added: { name: string; supply: number; minted: number }[];
+  /** On a drop of packs, how many packs have been opened. */
+  opened: bigint;
 };
 
 const PICS_MAGIC = utf8('LEANPICS');
@@ -602,6 +711,7 @@ export function decodePictures(data: ReadonlyUint8Array): Pictures | undefined {
     count,
     loaded,
     added,
+    opened: view.getBigUint64(56, true),
   };
 }
 

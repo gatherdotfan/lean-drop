@@ -1,7 +1,10 @@
 /** Reading drops from the chain, for the pages. */
 import { type Address, type Base58EncodedBytes, type Signature, fetchEncodedAccount, getBase64Encoder } from '@solana/kit';
 import type { AppClient } from '@/app/providers';
-import { CORE, DROP_SIZE, type Collection, type Drop, type Pictures, decodeCollection, decodeDrop, decodePictures, picturesAddress } from './lean-drop';
+import {
+  type Asset, CORE, DROP_SIZE, type Collection, type Drop, type Pictures, decodeAsset, decodeCollection, decodeDrop, decodePictures, isPackOf,
+  picturesAddress, rentFrom,
+} from './lean-drop';
 import { PROGRAM } from './config';
 import { sol } from './format';
 
@@ -24,20 +27,102 @@ export async function loadDrop(client: AppClient, address: Address): Promise<Loa
   return { address, drop, collection, pictures };
 }
 
-/** Every drop that recorded `creator` as its creator. */
-export async function loadDropsBy(client: AppClient, creator: Address): Promise<{ address: Address; drop: Drop }[]> {
-  const accounts = await client.rpc
-    .getProgramAccounts(PROGRAM, {
-      encoding: 'base64',
-      filters: [{ dataSize: DROP_SIZE }, { memcmp: { offset: 288n, bytes: creator as unknown as Base58EncodedBytes, encoding: 'base58' } }],
-    })
-    .send();
-  const found: { address: Address; drop: Drop }[] = [];
-  for (const { pubkey, account } of accounts) {
+/** Every drop that `wallet` created with the app: those that recorded it as their creator, and the
+ * drops of packs that pay it as their first treasury. A drop of packs records no creator (it never
+ * hands its collection back), so the app finds it by its treasury, which is the wallet that created it. */
+export async function loadDropsBy(client: AppClient, wallet: Address): Promise<{ address: Address; drop: Drop }[]> {
+  const at = (offset: bigint) =>
+    client.rpc
+      .getProgramAccounts(PROGRAM, {
+        encoding: 'base64',
+        filters: [{ dataSize: DROP_SIZE }, { memcmp: { offset, bytes: wallet as unknown as Base58EncodedBytes, encoding: 'base58' } }],
+      })
+      .send();
+  const [byCreator, byTreasury] = await Promise.all([at(288n), at(48n)]);
+  const found = new Map<Address, Drop>();
+  for (const { pubkey, account } of byCreator) {
     const drop = decodeDrop(getBase64Encoder().encode(account.data[0]));
-    if (drop) found.push({ address: pubkey, drop });
+    if (drop) found.set(pubkey, drop);
   }
-  return found.sort((a, b) => (a.address < b.address ? -1 : 1));
+  for (const { pubkey, account } of byTreasury) {
+    const drop = decodeDrop(getBase64Encoder().encode(account.data[0]));
+    if (drop && drop.cardsPerPack > 0) found.set(pubkey, drop);
+  }
+  return [...found].map(([address, drop]) => ({ address, drop })).sort((a, b) => (a.address < b.address ? -1 : 1));
+}
+
+/** The rent-exempt minimum for an account of any size on the app's cluster. */
+export async function rentOnCluster(client: AppClient): Promise<(bytes: bigint) => bigint> {
+  const [zero, one] = await Promise.all([rentFor(client, 0n), rentFor(client, 1n)]);
+  return rentFrom(zero, one);
+}
+
+// ---------------------------------------------------------------- the packs a wallet holds
+
+const PACKS_KEY = (drop: string) => `lean-drop:packs:${drop}`;
+
+/** The packs of a drop this browser claimed, kept so they can be found again if the cluster will not
+ * list a wallet's NFTs. */
+export function rememberPacks(drop: string, packs: string[]) {
+  try {
+    const was = rememberedPacks(drop);
+    localStorage.setItem(PACKS_KEY(drop), JSON.stringify([...new Set([...was, ...packs])].slice(-200)));
+  } catch {}
+}
+
+export function rememberedPacks(drop: string): string[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(PACKS_KEY(drop)) ?? '[]') as unknown;
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+export type HeldPack = { address: Address; asset: Asset };
+
+/**
+ * The sealed packs of a drop that `owner` holds, oldest number first. Two ways, both used:
+ * - Core's accounts, asked of the cluster with `getProgramAccounts` and two filters, the owner at byte 1
+ *   and the collection at byte 34 (devnet's public server answers this in about a quarter of a second);
+ *   this finds packs claimed anywhere, and packs sent to the wallet.
+ * - the packs this browser claimed, read one by one, in case the server refuses or fails that call.
+ * Each is kept only if it is Core's, a pack of this drop by its URI, and held by `owner` now.
+ * `listed` says whether the first way answered.
+ */
+export async function loadPacksOf(client: AppClient, drop: Address, state: Drop, owner: Address): Promise<{ packs: HeldPack[]; listed: boolean }> {
+  const found = new Map<Address, Asset>();
+  let listed = true;
+  try {
+    const accounts = await client.rpc
+      .getProgramAccounts(CORE, {
+        encoding: 'base64',
+        filters: [
+          { memcmp: { offset: 0n, bytes: '2' as Base58EncodedBytes, encoding: 'base58' } }, // an asset (1)
+          { memcmp: { offset: 1n, bytes: owner as unknown as Base58EncodedBytes, encoding: 'base58' } },
+          { memcmp: { offset: 34n, bytes: state.collection as unknown as Base58EncodedBytes, encoding: 'base58' } },
+        ],
+      })
+      .send();
+    for (const { pubkey, account } of accounts) {
+      const asset = decodeAsset(getBase64Encoder().encode(account.data[0]));
+      if (asset && asset.owner === owner && isPackOf(state, asset)) found.set(pubkey, asset);
+    }
+  } catch {
+    listed = false;
+  }
+  const kept = rememberedPacks(drop).filter((a) => !found.has(a as Address)) as Address[];
+  for (let i = 0; i < kept.length; i += 100) {
+    const { value } = await client.rpc.getMultipleAccounts(kept.slice(i, i + 100), { encoding: 'base64' }).send();
+    value.forEach((account, j) => {
+      if (!account || account.owner !== CORE) return;
+      const asset = decodeAsset(getBase64Encoder().encode(account.data[0]));
+      if (asset && asset.owner === owner && isPackOf(state, asset)) found.set(kept[i + j]!, asset);
+    });
+  }
+  const number = (a: Asset) => Number(/#(\d+)$/.exec(a.name)?.[1] ?? 0);
+  const packs = [...found].map(([address, asset]) => ({ address, asset })).sort((a, b) => number(a.asset) - number(b.asset));
+  return { packs, listed };
 }
 
 export async function exists(client: AppClient, address: Address): Promise<boolean> {

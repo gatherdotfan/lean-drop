@@ -983,7 +983,7 @@ theorem parseIxOnly_ok {input : Ptr} {s s' : SvmState} {r : UInt64 × AccountVie
   obtain ⟨rfl, rfl⟩ := pure_ok h
   exact ⟨rfl, after, h1, rfl⟩
 
-/-- **The entry point runs one of the four instructions.** A run of `entrypoint` that goes through,
+/-- **The entry point runs one of the five instructions.** A run of `entrypoint` that goes through,
 from a state `s` to a state `s'`, is exactly this: lean-svm's parser of the input returned, changing
 nothing, a number of accounts `n`, the first account `a0`, the instruction's data `ix` and the
 program's address `progId` (`parseIxOnly_ok` says what they are); the data has at least one byte; and
@@ -994,9 +994,11 @@ by that first byte
 * 1, with eight accounts to nineteen: `claim a0 n progId ix.ptr ix.len` did (how many of those it
   takes is the drop's to say: `LeanDrop.pictureRule`, `LeanDrop.VerifyReceipts.walletRule_ok`);
 * 2, with six accounts: `handBack a0 progId` did;
-* 3, with three accounts: `addPictures a0 progId ix.ptr ix.len` did.
+* 3, with three accounts: `addPictures a0 progId ix.ptr ix.len` did;
+* 4, with eleven accounts to fifteen: `openPack a0 n progId` did (how many of those it takes is the
+  drop's to say: ten and one for each card of a pack, `LeanDrop.packAccounts`).
 
-There is no fifth: any other first byte, and any other number of accounts, is refused. -/
+There is no sixth: any other first byte, and any other number of accounts, is refused. -/
 theorem entrypoint_ok (input : Ptr) (s s' : SvmState) (h : entrypoint input s = .ok () s') :
     ∃ (n : UInt64) (a0 : AccountView) (ix : LeanSVM.ByteSlice) (progId : Ptr),
       Input.parseIxOnly input s = .ok (n, a0, ix, progId) s ∧
@@ -1004,7 +1006,8 @@ theorem entrypoint_ok (input : Ptr) (s s' : SvmState) (h : entrypoint input s = 
       ((s.readU8 ix.ptr = 0 ∧ (n = 6 ∨ n = 7) ∧ openDrop a0 n progId ix.ptr ix.len s = .ok () s') ∨
        (s.readU8 ix.ptr = 1 ∧ (8 ≤ n ∧ n ≤ 19) ∧ claim a0 n progId ix.ptr ix.len s = .ok () s') ∨
        (s.readU8 ix.ptr = 2 ∧ n = 6 ∧ handBack a0 progId s = .ok () s') ∨
-       (s.readU8 ix.ptr = 3 ∧ n = 3 ∧ addPictures a0 progId ix.ptr ix.len s = .ok () s')) := by
+       (s.readU8 ix.ptr = 3 ∧ n = 3 ∧ addPictures a0 progId ix.ptr ix.len s = .ok () s') ∨
+       (s.readU8 ix.ptr = 4 ∧ (11 ≤ n ∧ n ≤ 15) ∧ openPack a0 n progId s = .ok () s')) := by
   unfold entrypoint at h
   obtain ⟨r, s1, hparse, h⟩ := bind_ok h
   obtain ⟨hs1, -⟩ := parseIxOnly_ok hparse
@@ -1054,8 +1057,13 @@ theorem entrypoint_ok (input : Ptr) (s s' : SvmState) (h : entrypoint input s = 
         · next hop =>
           obtain ⟨_, s1, h1, h⟩ := bind_ok h
           obtain ⟨hn, rfl⟩ := require_ok' h1
-          exact Or.inr (Or.inr (Or.inr ⟨by simpa using hop, by simpa using hn, h⟩))
-        · cases h
+          exact Or.inr (Or.inr (Or.inr (Or.inl ⟨by simpa using hop, by simpa using hn, h⟩)))
+        · split at h
+          · next hop =>
+            obtain ⟨_, s1, h1, h⟩ := bind_ok h
+            obtain ⟨hn, rfl⟩ := require_ok' h1
+            exact Or.inr (Or.inr (Or.inr (Or.inr ⟨by simpa using hop, by simpa using hn, h⟩)))
+          · cases h
 
 /-- **And so it takes one of the three steps.** A run of `entrypoint` that goes through, from `s` to
 `s'`, did one of these, by the first byte of the instruction's data:
@@ -1086,10 +1094,11 @@ theorem entrypoint_step (input : Ptr) (s s' : SvmState) (h : entrypoint input s 
           (HandBackSetting s b →
             HandsBack (s.readBytes (AccountView.dataPtr b.drop) 560)
               (s'.readBytes (AccountView.dataPtr b.drop) 560))) ∨
-       (s.readU8 ix.ptr = 3 ∧ addPictures a0 progId ix.ptr ix.len s = .ok () s')) := by
+       (s.readU8 ix.ptr = 3 ∧ addPictures a0 progId ix.ptr ix.len s = .ok () s') ∨
+       (s.readU8 ix.ptr = 4 ∧ openPack a0 n progId s = .ok () s')) := by
   obtain ⟨n, a0, ix, progId, hparse, -, hrun⟩ := entrypoint_ok input s s' h
   refine ⟨n, a0, ix, progId, hparse, ?_⟩
-  rcases hrun with ⟨hop, -, hrun⟩ | ⟨hop, -, hrun⟩ | ⟨hop, -, hrun⟩ | ⟨hop, -, hrun⟩
+  rcases hrun with ⟨hop, -, hrun⟩ | ⟨hop, -, hrun⟩ | ⟨hop, -, hrun⟩ | ⟨hop, -, hrun⟩ | ⟨hop, -, hrun⟩
   · obtain ⟨o, ho, -⟩ := openDrop_ok a0 n progId ix.ptr ix.len s s' hrun
     exact Or.inl ⟨hop, o, ho, fun hd hpa =>
       ⟨a0, n, progId, ix.ptr, ix.len, s, s', o, hrun, ho, hd, hpa, rfl⟩⟩
@@ -1099,6 +1108,7 @@ theorem entrypoint_step (input : Ptr) (s s' : SvmState) (h : entrypoint input s 
   · obtain ⟨b, hb, -⟩ := handBack_ok a0 progId s s' hrun
     exact Or.inr (Or.inr (Or.inl ⟨hop, b, hb, fun hs =>
       ⟨a0, progId, s, s', b, hrun, hb, hs, rfl, rfl⟩⟩))
-  · exact Or.inr (Or.inr (Or.inr ⟨hop, hrun⟩))
+  · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨hop, hrun⟩)))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr ⟨hop, hrun⟩)))
 
 end LeanDrop.VerifyHistory

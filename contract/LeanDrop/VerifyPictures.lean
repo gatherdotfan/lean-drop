@@ -497,4 +497,120 @@ theorem priceNow_of_took {s t : SvmState} {m n : Nat} {d : Ptr} (T : TookC s t m
     rw [en, r64 (offPhase3 + 8) (by decide), r64 (offPhase2 + 8) (by decide), r64 offPrice (by decide)]
   · unfold rootNow; rw [en]
 
+/-! ## A claim's rule on a drop of packs -/
+
+/-- What a claim's checks found of a drop of packs' designs, in the state `s` the claim began in, `t`
+being the state the check of the pictures account's address left: the entry after Core's program, a
+full one, this program's, of the size for `count` designs, at the address derived from the drop's,
+opened and with every design added; and it stands for the two sysvars too, with no picture drawn. -/
+structure PackChecked (s t : SvmState) (c : ClaimAccounts) (n count : UInt64) (progId : Ptr)
+    (pp : Pictures) : Prop where
+  some : count ≠ 0
+  accounts : 9 ≤ n
+  pics : Follows s c.coreProg pp.pics ∧ Full s pp.pics
+  same : pp = ⟨pp.pics, pp.pics, pp.pics, 0⟩
+  owned : SameKey s (AccountView.ownerPtr pp.pics) progId
+  size : s.readU64 (pp.pics + ABI.accDataLenOffset) = picHeader + picEntry * count
+  key : isPicturesKey (AccountView.keyPtr pp.pics) (AccountView.keyPtr c.drop) progId s = .ok true t
+  magic : t.readU64 (AccountView.dataPtr pp.pics + 0) = picsMagic
+  loaded : (t.readU8 (AccountView.dataPtr pp.pics + picLoaded)).toUInt64 = count
+
+/-- **A claim's rule on a drop of packs, step by step**: it passed every check `PackChecked` lists. -/
+theorem packRule_run {c : ClaimAccounts} {n count : UInt64} {progId : Ptr} {pp : Pictures}
+    {s s' : SvmState} (h : packRule c n count progId s = .ok pp s') :
+    PackChecked s s' c n count progId pp := by
+  unfold packRule at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h
+  obtain ⟨hc, rfl⟩ := require_ok' h1
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h
+  obtain ⟨hn, rfl⟩ := require_ok' h1
+  obtain ⟨pics, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, hp1, hp2⟩ := nextDistinct_ok h1
+  obtain ⟨b, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, hown⟩ := pubkeyEq_ok h1
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h
+  obtain ⟨ho, rfl⟩ := require_ok' h1
+  obtain ⟨len, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := dataLen_ok h1
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h
+  obtain ⟨hlen, rfl⟩ := require_ok' h1
+  obtain ⟨b, t, hk, h⟩ := bind_ok h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h
+  obtain ⟨hb, hs1⟩ := require_ok' h1
+  subst hb
+  subst s1
+  dsimp only at h
+  obtain ⟨m, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU64_ok h1
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h
+  obtain ⟨hm, rfl⟩ := require_ok' h1
+  obtain ⟨ld, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU8_ok h1
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h
+  obtain ⟨hld, rfl⟩ := require_ok' h1
+  obtain ⟨rfl, rfl⟩ := pure_ok' h
+  exact ⟨by simpa using hc, by simpa using hn, ⟨hp1, hp2⟩, rfl, hown ho, by simpa using hlen, hk,
+    by simpa using hm, by simpa using hld⟩
+
+/-- **A claim's rule on a drop of packs changes only the 88 bytes of stack the check of the address
+takes.** -/
+theorem packRule_frame {c : ClaimAccounts} {n count : UInt64} {progId : Ptr} {pp : Pictures}
+    {s s' : SvmState} (h : packRule c n count progId s = .ok pp s') (hsp : 88 ≤ s.stackSp.toNat) :
+    TookC s s' 88 :=
+  (isPicturesKey_frame (packRule_run h).key hsp).1
+
+/-- **A claim's accounts for its pictures**: on a drop claimed directly, the rule on pictures; on a
+drop of packs, the rule on its designs. -/
+theorem claimPictures_run {c : ClaimAccounts} {n cards : UInt64} {progId : Ptr} {pp : Pictures}
+    {s s' : SvmState} (h : claimPictures c n cards progId s = .ok pp s') :
+    (cards = 0 ∧
+      pictureRule c n (s.readU8 (AccountView.dataPtr c.drop + offPictures)).toUInt64 progId s
+        = .ok pp s') ∨
+    (cards ≠ 0 ∧
+      packRule c n (s.readU8 (AccountView.dataPtr c.drop + offPictures)).toUInt64 progId s
+        = .ok pp s') := by
+  unfold claimPictures at h
+  obtain ⟨cb, s1, h1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU8_ok h1
+  dsimp only at h
+  by_cases hc : (cards == 0) = true
+  · rw [if_pos hc] at h
+    exact Or.inl ⟨by simpa using hc, h⟩
+  · rw [if_neg hc] at h
+    exact Or.inr ⟨by simpa using hc, h⟩
+
+/-- It changes only 88 bytes of stack, and on a drop with no pictures and no packs nothing. -/
+theorem claimPictures_frame {c : ClaimAccounts} {n cards : UInt64} {progId : Ptr} {pp : Pictures}
+    {s s' : SvmState} (h : claimPictures c n cards progId s = .ok pp s') (hsp : 88 ≤ s.stackSp.toNat) :
+    TookC s s' 88 ∧
+      ((s.readU8 (AccountView.dataPtr c.drop + offPictures)).toUInt64 = 0 → cards = 0 ∧ s' = s ∧
+        pp = ⟨c.coreProg, c.coreProg, c.coreProg, 0⟩) := by
+  rcases claimPictures_run h with ⟨hc, hr⟩ | ⟨hc, hr⟩
+  · refine ⟨(pictureRule_frame hr hsp).1, fun h0 => ?_⟩
+    rcases pictureRule_run hr with ⟨-, rfl, rfl⟩ | P
+    · exact ⟨hc, rfl, rfl⟩
+    · exact absurd h0 P.some
+  · exact ⟨packRule_frame hr hsp, fun h0 => absurd h0 (packRule_run hr).some⟩
+
+/-- On a drop that is not of pictures, a claim's rule on pictures does nothing: it is a drop of
+neither pictures nor packs. -/
+theorem claimPictures_none {c : ClaimAccounts} {n cards : UInt64} {progId : Ptr} {pp : Pictures}
+    {s s' : SvmState} (h : claimPictures c n cards progId s = .ok pp s')
+    (h0 : (s.readU8 (AccountView.dataPtr c.drop + offPictures)).toUInt64 = 0) :
+    cards = 0 ∧ s' = s ∧ pp = ⟨c.coreProg, c.coreProg, c.coreProg, 0⟩ := by
+  rcases claimPictures_run h with ⟨hc, hr⟩ | ⟨hc, hr⟩
+  · rcases pictureRule_run hr with ⟨-, rfl, rfl⟩ | P
+    · exact ⟨hc, rfl, rfl⟩
+    · exact absurd h0 P.some
+  · exact absurd h0 (packRule_run hr).some
+
+/-- A claim's rule on pictures leaves `count` 0, whatever the drop, unless it is a drop of pictures
+that is not of packs. -/
+theorem claimPictures_count {c : ClaimAccounts} {n cards : UInt64} {progId : Ptr} {pp : Pictures}
+    {s s' : SvmState} (h : claimPictures c n cards progId s = .ok pp s') (hc : cards ≠ 0) :
+    pp.count = 0 := by
+  rcases claimPictures_run h with ⟨hc', -⟩ | ⟨-, hr⟩
+  · exact absurd hc' hc
+  · rw [(packRule_run hr).same]
+
 end LeanDrop.VerifyPictures

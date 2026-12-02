@@ -1,7 +1,8 @@
 # Lean Drop: the web app
 
 A self-service launchpad on top of the [contract](../contract): someone uploads one image (or up to a
-hundred, drawn at random), fills in a few fields, and gets a drop of NFTs with a link to share. This file says what the first
+hundred, drawn at random, or the designs of the cards in sealed packs), fills in a few fields, and gets
+a drop of NFTs with a link to share. This file says what the first
 version is. It runs on your own machine against Solana devnet (`npm run dev`); it is not published
 anywhere yet.
 
@@ -22,12 +23,16 @@ anywhere yet.
    step is complete.
    1. **Picture**: one image, chosen or dropped in; or **several, drawn at random** (see
       [Random pictures](#random-pictures)): up to 100 images, added several at a time, each with its own
-      name and supply, its chance beside it, moved up or down and removed (with an undo).
+      name and supply, its chance beside it, moved up or down and removed (with an undo); or **packs**
+      (see [Pack drops](#pack-drops)): how many cards a pack has, 1 to 5, and the card designs, added and
+      edited as random pictures are. This step is then called "Cards".
    2. **Name and description**: the NFTs are named with the name and their number ("Name #7"), and
       the collection takes the name; the description is optional.
    3. **How many and the price**: the supply, and the price of one in SOL (0 for a free drop). For a
       drop of several pictures the supply is the sum of the pictures' supplies, shown here and changed
-      on step 1.
+      on step 1. For a drop of packs it is the number of packs, and the designs' supplies must add up
+      to the packs times the cards in a pack: the step shows that sum beside the designs', says what is
+      off if they differ, and offers the number of packs that makes them agree.
    4. **Extras**, all optional and skippable: split the price with up to three more wallets, sell in
       up to three phases at their own prices, and limits (how many one wallet may claim, when claims
       start and stop).
@@ -49,9 +54,13 @@ anywhere yet.
    have). One transaction mints them all, numbered one after another, or none. A drop that sells in
    phases shows the phase it is in and its price, when the next starts and at what price, and every
    phase in its facts.
-   It says plainly that the creator can take control of the collection once the drop is over.
+   It says plainly that the creator can take control of the collection once the drop is over. A drop
+   of packs' page sells packs instead, and lists the connected wallet's sealed packs, each with a
+   button that opens it (see [Pack drops](#pack-drops)).
 3. **My drops.** The drops the connected wallet created, each with how many were minted and how much
-   was collected, and a "take back the collection" button once a drop is sold out or past its end.
+   was collected, and a "take back the collection" button on the drop's page once a drop is sold out or
+   past its end. A drop of packs shows how many packs were sold and how many opened, and offers no
+   take-back: there is none.
 
 Not in the first version: allowlists, royalties, a public gallery of all drops, mainnet.
 
@@ -99,6 +108,66 @@ The contract's proofs of random pictures cover only part of it so far (the loadi
 checks every mint passes; see the contract's README). A drop of random pictures' page says so and lists
 those theorems instead of the ones a drop of one picture has.
 
+## Pack drops
+
+A drop can sell **packs** instead of NFTs claimed directly. A pack is an NFT like any other, in the drop's
+collection, which its holder can keep, send or sell. Whoever holds one can **open** it, at any time, for
+good: the pack is burned, and its cards are minted to the holder in the same collection. Each pack has the
+same number of cards, 1 to 5, set by the creator. The cards are drawn from up to 100 **designs**, each with
+a name and a supply, as [random pictures](#random-pictures) are, but when the pack is opened rather than
+when it is bought: a design with 3 left is three times as likely as one with 1 left. The designs' supplies
+add up to the packs times the cards in a pack, so every card of every pack has one. The drop's supply is
+the number of packs; its price, split, phases and limit per wallet (which counts packs) are as on any drop,
+and one claim buys up to five packs.
+
+A pack is named after the drop, "Pack" and its number ("Medals Pack #3"). A card is named after its design
+and its number among all the drop's cards ("Gold #5"), and its metadata is its design's.
+
+**The pack's picture is drawn by the app**, not uploaded: a sealed foil wrapper with the drop's name, how
+many cards it holds and, through a window, the first three designs in halftone
+([`lib/pack-art.ts`](lib/pack-art.ts)). The browser draws it on a canvas as a PNG under 100 KB. The create
+page shows it as the steps are filled in, the same picture is stored for the packs, and the drop's page
+shows the stored one.
+
+**Its collection is never handed back.** A drop of packs names no creator, so nobody, the creator
+included, can ever change a pack or a card, and every pack can always be opened. The create page says so
+on its review, before anything is stored or signed, and neither the drop's page nor My drops offers a
+take-back.
+
+**Opening a pack** is done on the drop's page, under "Your packs": the sealed packs of the drop the
+connected wallet holds, each with an Open button. They are found two ways, both used: Core's accounts
+asked of the cluster with `getProgramAccounts` and two filters, the owner at byte 1 and the collection at
+byte 34 (devnet's public server answered that in about a quarter of a second on 2026-12-02), which also
+finds packs bought in another browser or sent to the wallet; and the packs this browser bought, kept in
+`localStorage`, read one by one, in case the server refuses that call. Each is kept only if Core holds it
+as a pack of this drop, by its URI, owned by the wallet now.
+
+**Whoever opens a pack pays for its cards**: each card's rent and Metaplex Core's fee of 0.0015 SOL, and
+the network's fee for the holder's and each card's signature. They get back the pack's rent, all but the
+rent of one byte, which Core keeps in the burned pack's account with its fee. On devnet on 2026-12-02 that
+came to about 0.002 SOL a card. The page shows what an opening costs, worked out from what the cluster asks
+for rent and the drop's longest names, before the wallet is asked, and says what opening will cost before a
+pack is bought.
+
+**The opening is alone in its transaction**, with only Compute Budget's instructions beside it, as a mint
+of random pictures is: the contract refuses it otherwise (error 6010). A wallet that adds instructions of
+its own is told so plainly, and that the pack is still sealed. A pack sent to another wallet opens for that
+wallet only: the one that sent it is told it no longer holds it. Then the page **reveals the cards**, read
+back from the NFTs themselves: the wrapper tears along its perforation, and the cards are dealt out of it
+and turned over one after another. With reduced motion asked for, the cards are simply there, face up.
+
+**A claim of packs** may share its transaction with anything (no draw is made then), and is refused only
+until every design is loaded (6009), which goes exactly as for random pictures: in batches, with "Finish
+loading" on the create page or the drop's page.
+
+**On mainnet, a holder can choose their cards.** A card is drawn when its pack is opened, from the most
+recent slot hash, the drop's address and the count of cards minted before it: data on the chain, which
+the holder cannot change but can see. A pack has no deadline, so its holder, or a bot that sends its
+openings through Jito bundles, can wait for a slot whose draw suits it and open the pack then, and so
+choose its cards. That is accepted for now: the app runs on devnet only.
+
+Pack drops are proven only in part so far (that a pack drop is never handed back, what an opening was given, that each opening counts one pack, and each card's draw; see the contract's README). A drop of packs' page says so and lists those theorems.
+
 ## How it uses the contract
 
 | In the app | In the contract |
@@ -106,14 +175,19 @@ those theorems instead of the ones a drop of one picture has.
 | Create | `OpenDrop`, in one transaction with the creation of the drop's account. The treasury and the creator are both the connected wallet. "Sell in phases" adds up to two later phases, each from its own start at its own price. No allowlist, no royalties. |
 | Create, with several pictures | The same, with the pictures account created in the same transaction (`CreateAccountWithSeed` from the drop's address, seed "pictures"), OpenDrop's byte 345 the number of pictures and the pictures account its seventh account; then `AddPictures`, one transaction a batch, signed by the wallet that opened it. |
 | Mint | `Claim`, with a new keypair made in the browser for each NFT it mints: the first in the claim's sixth account, the others after all its other accounts. On a drop with a per-wallet limit, the buyer's receipt account is created first, in the same transaction, if it does not exist. On a drop of random pictures the pictures account, SlotHashes and Instructions come after Core's program, and the transaction holds nothing else but Compute Budget's instructions. The choice of how many to mint goes no higher than fits in one transaction. |
-| Take back the collection | `HandBack`, offered when the drop has minted its cap or its end time has passed. |
-| A drop's numbers | Read from the drop's 560-byte account: cap, price, minted, collected, limit, start, stop, the wallets the price is split among, the phases and how many pictures; on a drop of random pictures also from its pictures account: each picture's name, supply and count minted, and how many are loaded. |
-| My drops | The program's accounts whose recorded creator is the connected wallet. |
+| Create, with packs | The same as with several pictures, with OpenDrop's byte 346 the cards in a pack, no creator (32 zeros), the number of packs as the cap and `<name> Pack #` as the name prefix; then `AddPictures` for the designs. |
+| Buy packs | `Claim`, as a mint, with the pictures account alone (read only) after Core's program, and no sysvars. |
+| Open a pack | `OpenPack`, `[4]`: the holder, the drop, its authority, the collection, the pack, the System program, Core, the pictures account, SlotHashes, Instructions, then a new keypair made in the browser for each card. Alone in its transaction but for Compute Budget. |
+| Take back the collection | `HandBack`, offered when the drop has minted its cap or its end time has passed. Never on a drop of packs. |
+| A drop's numbers | Read from the drop's 560-byte account: cap, price, minted, collected, limit, start, stop, the wallets the price is split among, the phases, how many pictures and the cards in a pack; on a drop of random pictures or of packs also from its pictures account: each picture's name, supply and count minted, how many are loaded, and on a drop of packs how many packs are opened. |
+| Your packs | Core's accounts with the wallet as owner and the drop's collection, whose URI is the drop's pack URI; and the packs this browser bought. |
+| My drops | The program's accounts whose recorded creator is the connected wallet, and the drops of packs whose first treasury it is: a drop of packs records no creator, and the app makes the wallet that creates a drop its treasury. |
 
 The NFT a claim makes is named with the drop's name prefix and its number, and its metadata address is
 the URI prefix, the number and `.json`. On a drop of random pictures it is named with its picture's
 name and its number, and its metadata address is the URI prefix, the picture's index (from 0) and
-`.json`.
+`.json`. On a drop of packs a pack is named with the name prefix and its number, and its metadata
+address is the URI prefix and `pack.json`; a card is named and addressed as an NFT of random pictures.
 
 ## Storage
 
@@ -146,6 +220,21 @@ charge ([`lib/storage.ts`](lib/storage.ts)):
   metadata. This was checked on 2026-12-02 with a manifest of two paths uploaded through
   `lib/storage.ts`: Turbo's own gateway answered its paths at once, and `arweave.net` after about 17
   minutes (a plain file after about 7).
+
+**A drop of packs** stores the same as a drop of random pictures, for its designs, and with them:
+
+- **the pack's art**, the PNG the app drew, under 100 KB;
+- **the pack's metadata**: the drop's name and "Pack", the description, the pack's art and how many cards
+  a pack has;
+- **the collection's metadata** lists the designs as for random pictures, with the pack's art as its
+  picture, and says that it is a drop of packs of so many cards, with where the pack's art and metadata
+  are;
+- **the path manifest** has one more path, `pack.json`, which points at the pack's metadata. So every pack
+  is at `https://arweave.net/<manifest>/pack.json`, and a card of design 3 at
+  `https://arweave.net/<manifest>/3.json`.
+
+The create page counts the pack's art at its largest, 100 KB, and its metadata against the 10 MiB, as it
+counts the designs.
 
 Nothing is stored twice: a retry uses what an earlier try stored, file by file.
 
@@ -202,9 +291,12 @@ error if it failed, so a mint that landed is never reported as failed.
 in the contract's source and depending on `@solana/kit` alone, so it runs in the browser and in Node:
 
 - the instructions: opening a drop (with the creation of its account, and on a drop of random pictures
-  of its pictures account), adding its pictures in batches sized by the transaction they go in,
-  claiming (with the creation of the buyer's receipt on a drop with a per-wallet limit, and the three
-  more accounts of a drop of random pictures), and taking the collection back;
+  or of packs of its pictures account), adding its pictures in batches sized by the transaction they go
+  in, claiming (with the creation of the buyer's receipt on a drop with a per-wallet limit, the three
+  more accounts of a drop of random pictures, or the pictures account of a drop of packs), opening a
+  pack, and taking the collection back;
+- what fits: how many NFTs or packs one claim's transaction holds; and what opening a pack costs;
+- telling a pack of a drop from its cards, and which design a card is;
 - the addresses that go with a drop: its authority, its collection, its pictures account, a wallet's
   receipt;
 - reading a drop's account, its pictures account, an NFT and a collection as Core keeps them;
@@ -217,7 +309,16 @@ with one to a wallet, claims once and is refused the second. Then a drop of thre
 2 and 3 of them: a claim before they are loaded is refused (6009), they are loaded in two batches,
 all six are claimed in claims of 1, 3 and 2 with every NFT's name checked against the pictures and the
 count of each picture at the end (exactly 1, 2 and 3), and a claim with a Memo instruction added to
-its transaction is refused (6010).
+its transaction is refused (6010). Then a drop of three packs of two cards from designs of 1, 2 and 3:
+the library will not open it with a creator; a claim before the designs are loaded is refused (6009);
+two packs are bought in one claim and a third beside a Memo instruction, which a claim of packs takes,
+each named "Cards Pack #1" to "#3" at the pack's URI; an opening by someone else is refused, one with a
+Memo instruction (6010), and one of another drop's NFT, of the pack just opened and of a card (6011);
+pack #3 is sent to another wallet with Core's TransferV1, and its sender can no longer open it; every
+pack is opened by its holder, the new holder of #3 included, each into two cards named after their
+designs and numbered 1 to 6 across the drop, owned by the holder, the pack burned to one byte and each
+opening costing no more than the library says; at the end each design has minted exactly its supply,
+the collection counts 9 minted and 6 held, and a hand-back is refused.
 
 ```sh
 npm install
@@ -232,7 +333,8 @@ npm run e2e:devnet    # on devnet, against the deployed program (spends a little
 `WuQm7Zeh8VFtiW8YDbhhx4Tf4nbeZuAaDcQP4Ss6qVk`: 15 of 15 checks passed, the first drops this program
 opened and the first NFTs it minted on a real cluster. It was run again on 2026-12-02, after the
 program there was upgraded to the build with random pictures: 34 of 34 checks passed, the drop of three
-random pictures among them.
+random pictures among them. And again the same day after the upgrade to the build with pack drops: 55 of
+55, the drop of three packs of two cards among them.
 
 To run the app against a local validator with the contract's build:
 

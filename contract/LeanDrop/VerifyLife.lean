@@ -628,13 +628,19 @@ def namePrefix (b : List UInt8) : List UInt8 := (b.drop 112).take (byteAt b 9)
 (`offUriLen`) says. -/
 def uriPrefix (b : List UInt8) : List UInt8 := (b.drop 144).take (byteAt b 10)
 
+/-- The URI of the NFT with the number `number` of the drop whose account holds `b`: the drop's URI
+prefix, the number and `.json`; or, on a drop of packs (byte 554, `offCards`, not 0), the URI prefix
+and `pack.json`. -/
+def uriOfBytes (b : List UInt8) (number : Nat) : List UInt8 :=
+  if byteAt b 554 = 0 then uriPrefix b ++ decimal number ++ dotJson
+  else uriPrefix b ++ VerifyNames.packJson
+
 /-- **The NFT with the number `number` of the drop whose account holds `b`, owned by `owner`**, as
 Core's model makes an asset (`LeanDrop.VerifyCore.assetV1`): owned by `owner`, in the collection the
-drop records, named the drop's name prefix and the number in decimal, with the drop's URI prefix, the
-number and `.json` as its URI. -/
+drop records, named the drop's name prefix and the number in decimal, with the URI `uriOfBytes` says:
+the drop's URI prefix, the number and `.json`, or on a drop of packs the prefix and `pack.json`. -/
 def nftOf (b owner : List UInt8) (number : Nat) : List UInt8 :=
-  assetV1 owner (recordedCollection b) (namePrefix b ++ decimal number)
-    (uriPrefix b ++ decimal number ++ dotJson)
+  assetV1 owner (recordedCollection b) (namePrefix b ++ decimal number) (uriOfBytes b number)
 
 /-! ## The three kinds of step -/
 
@@ -999,18 +1005,36 @@ theorem nftName_readBytes (s : SvmState) (d : UInt64) (hl : Lengths s d) :
   rw [e9, en, minted_readBytes]
   rfl
 
-/-- And its URI (`LeanDrop.VerifyCore.nftUri`): the URI prefix, that number and `.json`. -/
+/-- Whether a drop is of packs, read from its account or from its bytes. -/
+theorem cards_readBytes (s : SvmState) (d : UInt64) :
+    (s.readU8 (d + offCards)).toUInt64 = 0 ↔ byteAt (s.readBytes d 560) 554 = 0 := by
+  rw [byteAt_readBytes s d 560 554 (by omega)]
+  show (s.mem (d + UInt64.ofNat 554)).toUInt64 = 0 ↔ (s.mem (d + UInt64.ofNat 554)).toNat = 0
+  constructor
+  · intro h
+    have := congrArg UInt64.toNat h
+    rw [UInt8.toNat_toUInt64] at this
+    exact this
+  · intro h
+    apply UInt64.toNat_inj.mp
+    rw [UInt8.toNat_toUInt64]
+    exact h
+
+/-- And its URI (`LeanDrop.VerifyCore.nftUri`): the URI prefix, that number and `.json`, or on a drop
+of packs the URI prefix and `pack.json` (`uriOfBytes`). -/
 theorem nftUri_readBytes (s : SvmState) (d : UInt64) (hl : Lengths s d) :
-    nftUri s d
-      = uriPrefix (s.readBytes d 560) ++ decimal (minted (s.readBytes d 560) + 1) ++ dotJson := by
+    nftUri s d = uriOfBytes (s.readBytes d 560) (minted (s.readBytes d 560) + 1) := by
   have hu : (s.mem (d + UInt64.ofNat 10)).toNat ≤ 128 := hl.uri
   have e10 := byteAt_readBytes s d 560 10 (by omega)
   have eu : ((s.readBytes d 560).drop 144).take (s.mem (d + UInt64.ofNat 10)).toNat
       = s.readBytes (d + UInt64.ofNat 144) (s.mem (d + UInt64.ofNat 10)).toNat := by
     rw [drop_readBytes s d (by omega), take_readBytes _ _ (by omega)]
-  unfold uriPrefix
+  have hc := cards_readBytes s d
+  unfold nftUri uriOfBytes uriPrefix
   rw [e10, eu, minted_readBytes]
-  rfl
+  by_cases h0 : (s.readU8 (d + offCards)).toUInt64 = 0
+  · rw [if_pos h0, if_pos (hc.mp h0)]; rfl
+  · rw [if_neg h0, if_neg (fun h => h0 (hc.mpr h))]; rfl
 
 /-- The NFT of a number depends on a drop's terms only: on the collection and the two prefixes it
 records, none of which is among the counts. -/
@@ -1024,8 +1048,11 @@ theorem nftOf_of_terms {b b' : List UInt8} (h : terms b = terms b') (owner : Lis
   have e3 : uriPrefix b = uriPrefix b' := by
     unfold uriPrefix
     rw [byteAt_of_terms h 10 (by omega), slice_of_terms h 144 _ (Or.inr (by omega))]
+  have e4 : uriOfBytes b number = uriOfBytes b' number := by
+    unfold uriOfBytes
+    rw [byteAt_of_terms h 554 (by omega), e3]
   unfold nftOf
-  rw [e1, e2, e3]
+  rw [e1, e2, e4]
 
 section claim
 
@@ -1045,17 +1072,21 @@ theorem nameOf_readBytes (s : SvmState) (d : UInt64) (hl : Lengths s d) (k : Nat
   rw [e9, en]
   rfl
 
-/-- And its URI (`LeanDrop.VerifyNft.uriOf`): the URI prefix, `k` and `.json`. -/
+/-- And its URI (`LeanDrop.VerifyNft.uriOf`): the URI prefix, `k` and `.json`, or on a drop of packs
+the URI prefix and `pack.json` (`uriOfBytes`). -/
 theorem uriOf_readBytes (s : SvmState) (d : UInt64) (hl : Lengths s d) (k : Nat) :
-    VerifyNft.uriOf s d k = uriPrefix (s.readBytes d 560) ++ decimal k ++ dotJson := by
+    VerifyNft.uriOf s d k = uriOfBytes (s.readBytes d 560) k := by
   have hu : (s.mem (d + UInt64.ofNat 10)).toNat ≤ 128 := hl.uri
   have e10 := byteAt_readBytes s d 560 10 (by omega)
   have eu : ((s.readBytes d 560).drop 144).take (s.mem (d + UInt64.ofNat 10)).toNat
       = s.readBytes (d + UInt64.ofNat 144) (s.mem (d + UInt64.ofNat 10)).toNat := by
     rw [drop_readBytes s d (by omega), take_readBytes _ _ (by omega)]
-  unfold uriPrefix
+  have hc := cards_readBytes s d
+  unfold VerifyNft.uriOf uriOfBytes uriPrefix
   rw [e10, eu]
-  rfl
+  by_cases h0 : (s.readU8 (d + offCards)).toUInt64 = 0
+  · rw [if_pos h0, if_pos (hc.mp h0)]; rfl
+  · rw [if_neg h0, if_neg (fun h => h0 (hc.mpr h))]; rfl
 
 /-- The count of a drop's treasuries, in a claim's input, as its bytes have it. -/
 theorem treasuries_readBytes (s : SvmState) (c : ClaimAccounts) :
@@ -1626,9 +1657,12 @@ theorem Life.nfts_are_text (h : Life w0 k ns w) {s : SvmState} {d : UInt64}
 
 /-- And of every number: the name and the URI of the NFT with that number (`nftOf`) are text. -/
 theorem Life.names_are_text (h : Life w0 k ns w) (number : Nat) :
-    Text (namePrefix w.drop ++ decimal number) ∧
-    Text (uriPrefix w.drop ++ decimal number ++ dotJson) :=
-  ⟨VerifyText.text_name h.text.name number, VerifyText.text_uri h.text.uri number⟩
+    Text (namePrefix w.drop ++ decimal number) ∧ Text (uriOfBytes w.drop number) := by
+  refine ⟨VerifyText.text_name h.text.name number, ?_⟩
+  unfold uriOfBytes
+  split
+  · exact VerifyText.text_uri h.text.uri number
+  · exact VerifyUtf8.text_append h.text.uri VerifyText.text_packJson
 
 /-- **A drop's collection stays its own.** Of any opening that left the world a life began with, and
 at every point of that life: the collection the drop records is the program's address for the seeds
@@ -1930,7 +1964,7 @@ theorem opening_can_hold (r : UInt64) :
       ⟨VerifyOwn.follows_full ?_ ?_, ?_⟩, ⟨VerifyOwn.follows_full ?_ ?_, ?_⟩,
       ⟨VerifyOwn.follows_full ?_ ?_, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
       ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, VerifyUtf8.text_nil, VerifyUtf8.text_nil, ?_, ?_, ?_,
-      ?_, ⟨?_, ?_⟩, ?_, ?_, Or.inl ⟨rfl, rfl⟩⟩
+      ?_, ⟨?_, ?_⟩, ?_, ?_, Or.inl ⟨rfl, rfl⟩, ⟨?_, Or.inl ?_⟩⟩
     all_goals first
       | decide
       | compute openBytes r

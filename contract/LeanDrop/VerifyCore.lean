@@ -79,7 +79,7 @@ namespace LeanDrop.VerifyCore
 open LeanSVM LeanSVM.CPI LeanDrop.Verify LeanDrop.VerifyChecks LeanDrop.VerifyReceipts
   LeanDrop.VerifyWindow LeanDrop.VerifyAllowlist LeanDrop.VerifyWrites LeanDrop.VerifyFrame
   LeanDrop.VerifyPayment
-open LeanDrop.VerifyNames (Lengths createV1 decimal dotJson)
+open LeanDrop.VerifyNames (Lengths createV1 decimal dotJson packJson)
 open LeanDrop.CoreModel (Patch)
 
 /-- Address arithmetic: sums of addresses read as natural numbers, then `omega`. -/
@@ -1778,10 +1778,13 @@ def nftName (s : SvmState) (d : UInt64) : List UInt8 :=
   s.readBytes (d + offName) (s.readU8 (d + offNameLen)).toNat
     ++ decimal ((s.readU64 (d + offMinted)).toNat + 1)
 
-/-- The URI a claim gives its NFT: the drop's URI prefix, the NFT's number and `.json`. -/
+/-- The URI a claim gives its NFT: the drop's URI prefix, the NFT's number and `.json`; or, on a drop
+of packs, the URI prefix and `pack.json`, the same for every pack. -/
 def nftUri (s : SvmState) (d : UInt64) : List UInt8 :=
-  s.readBytes (d + offUri) (s.readU8 (d + offUriLen)).toNat
-    ++ decimal ((s.readU64 (d + offMinted)).toNat + 1) ++ dotJson
+  if (s.readU8 (d + offCards)).toUInt64 = 0 then
+    s.readBytes (d + offUri) (s.readU8 (d + offUriLen)).toNat
+      ++ decimal ((s.readU64 (d + offMinted)).toNat + 1) ++ dotJson
+  else s.readBytes (d + offUri) (s.readU8 (d + offUriLen)).toNat ++ packJson
 
 /-- The name of the drop's NFT numbered `k`: the name prefix the drop's account at `d` has in `s`,
 and `k` in decimal. (`nftName s d` is the one numbered one more than the drop has minted:
@@ -1789,9 +1792,22 @@ and `k` in decimal. (`nftName s d` is the one numbered one more than the drop ha
 def _root_.LeanDrop.VerifyNft.nameOf (s : SvmState) (d : UInt64) (k : Nat) : List UInt8 :=
   s.readBytes (d + offName) (s.readU8 (d + offNameLen)).toNat ++ decimal k
 
-/-- The URI of the drop's NFT numbered `k`: the URI prefix, `k` in decimal and ".json". -/
+/-- The URI of the drop's NFT numbered `k`: the URI prefix, `k` in decimal and ".json"; on a drop of
+packs, the URI prefix and "pack.json", whatever `k`. -/
 def _root_.LeanDrop.VerifyNft.uriOf (s : SvmState) (d : UInt64) (k : Nat) : List UInt8 :=
-  s.readBytes (d + offUri) (s.readU8 (d + offUriLen)).toNat ++ decimal k ++ dotJson
+  if (s.readU8 (d + offCards)).toUInt64 = 0 then
+    s.readBytes (d + offUri) (s.readU8 (d + offUriLen)).toNat ++ decimal k ++ dotJson
+  else s.readBytes (d + offUri) (s.readU8 (d + offUriLen)).toNat ++ packJson
+
+/-- What a claim mints is given the URI of its number. -/
+theorem _root_.LeanDrop.VerifyNft.mintUri_eq (s : SvmState) (d number : UInt64) :
+    VerifyFrame.mintUri s d number = VerifyNft.uriOf s d number.toNat := rfl
+
+/-- What a claim mints, numbered one more than the drop has minted, is given the URI `nftUri`. -/
+theorem _root_.LeanDrop.VerifyNft.mintUri_of_number {s : SvmState} {d number : UInt64}
+    (h : number.toNat = (s.readU64 (d + offMinted)).toNat + 1) :
+    VerifyFrame.mintUri s d number = nftUri s d := by
+  unfold VerifyFrame.mintUri nftUri; rw [h]
 
 theorem _root_.LeanDrop.VerifyNft.nftName_eq (s : SvmState) (d : UInt64) :
     nftName s d = VerifyNft.nameOf s d ((s.readU64 (d + offMinted)).toNat + 1) := rfl
@@ -3544,7 +3560,10 @@ theorem openDrop_around_its_call (a0 : AccountView) (n : UInt64) (progId ixPtr :
   obtain ⟨_, d2, hA, h⟩ := bind_ok h
   obtain ⟨_, d3, hB, h⟩ := bind_ok h
   obtain ⟨_, sp8, hP8, h⟩ := bind_ok h
-  obtain ⟨sb, hpics, h⟩ := when5_ok h
+  obtain ⟨sbx, hpics, h⟩ := when6_ok h
+  obtain ⟨kb, sk, hk1, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU8_ok hk1
+  obtain ⟨_, sb, hk2, h⟩ := bind_ok h
   obtain ⟨_, d4, h3, h⟩ := bind_ok h
   obtain ⟨_, d5, h4, h⟩ := bind_ok h
   obtain ⟨_, d6, h5, h⟩ := bind_ok h
@@ -3621,6 +3640,7 @@ theorem openDrop_around_its_call (a0 : AccountView) (n : UInt64) (progId ixPtr :
           (by omega))
     intro x hx hpx
     have hP : sb.mem x = sp8.mem x := by
+      rw [cardsStore_frame hk2 x (by omega) hd352]
       by_cases hc : (o.count != 0) = true
       · rw [if_pos hc] at hpics
         rcases hpx with h0 | ⟨hp64, hpx⟩

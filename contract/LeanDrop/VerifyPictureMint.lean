@@ -499,6 +499,9 @@ theorem mint_run_pics {c : ClaimAccounts} {pp : Pictures} {number : UInt64} {t s
   obtain ⟨data, t1, ha, h⟩ := bind_ok h
   obtain ⟨hdata, hsp1, hmem1, hh1⟩ := stackAlloc_ok (k := 224) ha (by decide) rfl (by omega)
   clear ha
+  obtain ⟨kb, t1', hk, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := loadU8_ok hk
+  clear hk
   dsimp only at h
   rw [if_neg (by simpa using hpp)] at h
   obtain ⟨dataLen, t2, hcd, h⟩ := bind_ok h
@@ -864,7 +867,7 @@ structure PicsSetting (s : SvmState) (c : ClaimAccounts) (sp : Splits) (pics : A
 
 open LeanDrop.VerifyFrame (Setting SystemModelled claim_around_its_calls layout isSystem_of_frame) in
 set_option maxHeartbeats 4000000 in
-/-- **The NFT a claim on a drop of pictures asks for.** On the machine a claim runs on (`Setting`), on
+/-- **The NFT a claim on a drop of pictures, not of packs, asks for.** On the machine a claim runs on (`Setting`), on
 a drop whose lengths are a drop's and whose pictures account is where `PicsSetting` says, with the
 System program as lean-svm models it or a free claim with nothing at the asset's address: a claim on
 a drop of pictures that goes through found its pictures account at the entry after Core's
@@ -877,6 +880,7 @@ theorem claim_names_its_picture (a0 : AccountView) (n : UInt64) (progId ixPtr : 
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧ ∀ sp : Splits, SplitChecked s c sp →
       (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) →
         (s.readU8 (AccountView.dataPtr c.drop + offPictures)).toUInt64 ≠ 0 →
+        (s.readU8 (AccountView.dataPtr c.drop + offCards)).toUInt64 = 0 →
         (SystemModelled s ∨ (VerifyWindow.priceNow s (AccountView.dataPtr c.drop) = 0 ∧
           s.readU64 (c.asset + ABI.accLamportsOffset) = 0)) →
         ∃ pp : Pictures, (∃ t, VerifyPictures.PicturesChecked s t c n
@@ -893,15 +897,17 @@ theorem claim_names_its_picture (a0 : AccountView) (n : UInt64) (progId ixPtr : 
             t.readBytes data dataLen.toNat = createV1 (pictureName s e number)
               (pictureUri s d i.toNat))) := by
   obtain ⟨c, hc, hrun⟩ := claim_around_its_calls a0 n progId ixPtr ixLen s s' h
-  refine ⟨c, hc, fun sp hsp hs hl hnz hm => ?_⟩
+  refine ⟨c, hc, fun sp hsp hs hl hnz hk hm => ?_⟩
   obtain ⟨pp, t0, s3, -, number, hpr0, hpm, hnum, Lt, hroom, hstack, hlt', wh, hup, -, -, -,
     ⟨tsp1, tsp2, -⟩, -⟩ := hrun sp hsp hs hl
   obtain ⟨s1, hpr⟩ := hpr0
   have P : VerifyPictures.PicturesChecked s s1 c n
       (s.readU8 (AccountView.dataPtr c.drop + offPictures)).toUInt64 progId pp := by
-    rcases VerifyPictures.pictureRule_run hpr with ⟨h0, -, -⟩ | P
-    · exact absurd h0 hnz
-    · exact P
+    rcases VerifyPictures.claimPictures_run hpr with ⟨-, hr⟩ | ⟨hk', -⟩
+    · rcases VerifyPictures.pictureRule_run hr with ⟨h0, -, -⟩ | P
+      · exact absurd h0 hnz
+      · exact P
+    · exact absurd hk hk'
   refine ⟨pp, ⟨s1, P⟩, fun PS => ?_⟩
   have hpp : pp.count ≠ 0 := by rw [P.count_eq]; exact hnz
   have L := layout hc hsp hs
@@ -1028,6 +1034,7 @@ theorem claim_counts_its_picture (a0 : AccountView) (n : UInt64) (progId ixPtr :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧ ∀ sp : Splits, SplitChecked s c sp →
       (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) →
         (s.readU8 (AccountView.dataPtr c.drop + offPictures)).toUInt64 ≠ 0 →
+        (s.readU8 (AccountView.dataPtr c.drop + offCards)).toUInt64 = 0 →
         n = VerifyWrites.fixedOf s c →
         (SystemModelled s ∨ (VerifyWindow.priceNow s (AccountView.dataPtr c.drop) = 0 ∧
           s.readU64 (c.asset + ABI.accLamportsOffset) = 0)) →
@@ -1047,15 +1054,17 @@ theorem claim_counts_its_picture (a0 : AccountView) (n : UInt64) (progId ixPtr :
                 (AccountView.dataPtr pp.pics + picHeader + picEntry * i).toNat + 8 ≤ x.toNat) →
               s'.mem x = s.mem x))) := by
   obtain ⟨c, hc, hrun⟩ := claim_around_its_calls a0 n progId ixPtr ixLen s s' h
-  refine ⟨c, hc, fun sp hsp hs hl hnz hone hm => ?_⟩
+  refine ⟨c, hc, fun sp hsp hs hl hnz hk hone hm => ?_⟩
   obtain ⟨pp, t0, s3, s7, number, hpr0, hpm, hnum, Lt, hroom, hstack, hlt', wh, hup, -, -, -,
     ⟨tsp1, tsp2, -⟩, hfr7, ⟨nc, -, hm7, -⟩, -, -, xs, rd, hlen, -, -, hmints, -⟩ := hrun sp hsp hs hl
   obtain ⟨s1, hpr⟩ := hpr0
   have P : VerifyPictures.PicturesChecked s s1 c n
       (s.readU8 (AccountView.dataPtr c.drop + offPictures)).toUInt64 progId pp := by
-    rcases VerifyPictures.pictureRule_run hpr with ⟨h0, -, -⟩ | P
-    · exact absurd h0 hnz
-    · exact P
+    rcases VerifyPictures.claimPictures_run hpr with ⟨-, hr⟩ | ⟨hk', -⟩
+    · rcases VerifyPictures.pictureRule_run hr with ⟨h0, -, -⟩ | P
+      · exact absurd h0 hnz
+      · exact P
+    · exact absurd hk hk'
   refine ⟨pp, ⟨s1, P⟩, fun PS => ?_⟩
   -- a claim of one: no NFTs after the first
   have hx : xs = [] := by
@@ -1200,6 +1209,7 @@ theorem claim_keeps_what_is_left (a0 : AccountView) (n : UInt64) (progId ixPtr :
     ∃ c : ClaimAccounts, ClaimChecked s a0 progId c ∧ ∀ sp : Splits, SplitChecked s c sp →
       (Setting s c sp → Lengths s (AccountView.dataPtr c.drop) →
         (s.readU8 (AccountView.dataPtr c.drop + offPictures)).toUInt64 ≠ 0 →
+        (s.readU8 (AccountView.dataPtr c.drop + offCards)).toUInt64 = 0 →
         n = VerifyWrites.fixedOf s c →
         (SystemModelled s ∨ (VerifyWindow.priceNow s (AccountView.dataPtr c.drop) = 0 ∧
           s.readU64 (c.asset + ABI.accLamportsOffset) = 0)) →
@@ -1219,8 +1229,8 @@ theorem claim_keeps_what_is_left (a0 : AccountView) (n : UInt64) (progId ixPtr :
                 = VerifyDraw.leftOf s (AccountView.dataPtr pp.pics + picHeader
                   + picEntry * UInt64.ofNat j))) := by
   obtain ⟨c, hc, k⟩ := claim_counts_its_picture a0 n progId ixPtr ixLen s s' h
-  refine ⟨c, hc, fun sp hsp hs hl hnz hone hm => ?_⟩
-  obtain ⟨pp, hP, k2⟩ := k sp hsp hs hl hnz hone hm
+  refine ⟨c, hc, fun sp hsp hs hl hnz hk hone hm => ?_⟩
+  obtain ⟨pp, hP, k2⟩ := k sp hsp hs hl hnz hk hone hm
   refine ⟨pp, hP, fun PS => ?_⟩
   obtain ⟨i, hi, hpos, hup, hmint, hfr⟩ := k2 PS
   have hfit := PS.fits
